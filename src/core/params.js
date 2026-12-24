@@ -138,7 +138,8 @@ export function resolveParams(overrides) {
       if (Object.prototype.hasOwnProperty.call(overrides, k)) out[k] = clampParam(k, overrides[k]);
     }
   }
-  return out;
+  // structural copy: gives the hot-path world.P the engine's fast property layout (see attributes.derive)
+  return Object.fromEntries(Object.entries(out));
 }
 
 /** Only the entries that differ from defaults (for compact PlayConfig.params storage). */

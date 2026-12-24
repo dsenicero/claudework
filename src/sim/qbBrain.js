@@ -96,6 +96,10 @@ export const FIRST_READ_PATIENCE_SEC = 1.8;
 export const LANE_DECISIVE_SEC = 0.9;
 /** ...unless the defender in it is settled there: perceived speed below this (yd/s). */
 export const LANE_SETTLED_SPEED = 2.5;
+/** A scrambling quarterback re-reads his running lane this often (ticks). */
+export const RUN_COMMIT_TICKS = 15;
+/** Finding an outlet when the clock is up costs this long (s) before the throwing motion starts. */
+export const OUTLET_LOOK_SEC = 0.15;
 /** Half-width (yd) of the tackle box around the ball's lateral spot: outside it a throwaway is always legal. */
 export const TACKLE_BOX_HALF = 5;
 
@@ -967,6 +971,8 @@ function leaveRead(world, e, outcome, textOverride) {
     startRead(world, pos >= 0 ? pos : 0, `${p.id} comes back to`);
   } else if (q.cycle < 1 && sinceSnap(world) + 0.6 < q.clock) {
     q.cycle = 1;
+    q.readTarget = -1;
+    if (tryOutlet(world, 1)) return;
     let pos = 0;
     while (pos < q.order.length - 1 && prog[q.order[pos]].kind === 'alert') pos++;
     startRead(world, pos, `${p.id} resets to`);
@@ -1016,10 +1022,10 @@ function commit(world, e, how) {
   let text;
   if (how === 'hot') {
     const rusher = q.felt.idx >= 0 ? world.players[q.felt.idx] : null;
-    text = `Free rusher${rusher ? ` ${rusher.id}` : ''} ${r1(q.felt.eta)}s away: ${p.id} throws hot to ${who} - ${type}, ${r1(e.dist)} yd, ${pct(e.compProb)} to complete.`;
+    text = `Free rusher${rusher ? ` ${rusher.id}` : ''} ${q.felt.eta.toFixed(1)}s away: ${p.id} throws hot to ${who} - ${type}, ${r1(e.dist)} yd, ${pct(e.compProb)} to complete.`;
   } else {
     text = `${p.id} commits to ${who}: ${r1(e.sep)} yd of separation, ${r1(e.projSep)} yd at arrival, ${type} ${r1(e.dist)} yd, `
-      + `${pct(e.compProb)} to complete, ${pct(e.intRisk)} interception risk${how === 'forced' ? ' (clock is up: takes what is there)' : ''}${e.reasons.indexOf('touch_over_lane') >= 0 && e.laneBlockerId ? `, over ${e.laneBlockerId}` : ''}.`;
+      + `${pct(e.compProb)} to complete, ${pct(e.intRisk)} interception risk${how === 'forced' ? ' (clock is up: takes what is there)' : how === 'outlet' ? ' (nothing on the progression: finds the outlet)' : ''}${e.reasons.indexOf('touch_over_lane') >= 0 && e.laneBlockerId ? `, over ${e.laneBlockerId}` : ''}.`;
   }
   emit(world, 'throw_commit', { actor: p, target: r, text, data });
 }
@@ -1054,7 +1060,7 @@ function release(world) {
     let ay;
     if (Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF) {
       ax = Math.max(world.losX + 6, p.x + 14);
-      ay = p.y < world.ballY ? -3.5 : FIELD.WIDTH + 3.5;
+      ay = p.y < world.ballY ? -6 : FIELD.WIDTH + 6;
     } else {
       let best = -1;
       let bd = Infinity;
@@ -1069,13 +1075,14 @@ function release(world) {
       if (best >= 0) {
         observe(world, q.idx, best, OBS);
         ax = Math.max(OBS.x + 4, world.losX + 3);
-        ay = OBS.y < FIELD.WIDTH / 2 ? -3 : FIELD.WIDTH + 3;
+        ay = OBS.y < FIELD.WIDTH / 2 ? -6 : FIELD.WIDTH + 6;
       } else {
         ax = world.losX + 12;
-        ay = p.y < world.ballY ? -3.5 : FIELD.WIDTH + 3.5;
+        ay = p.y < world.ballY ? -6 : FIELD.WIDTH + 6;
       }
     }
-    throwBall(world, { targetIdx: -1, aimX: ax, aimY: ay, type: 'touch', throwaway: true });
+    // Driven, and high enough at the boundary that nobody under it has a play on the ball.
+    throwBall(world, { targetIdx: -1, aimX: ax, aimY: ay, aimZ: 3.2, type: 'bullet', throwaway: true });
   } else {
     OPTS.windup = 0;
     OPTS.hurry = 0;
@@ -1391,6 +1398,65 @@ function startScramble(world, why) {
   });
 }
 
+// One look around for the best outlet when the progression has come up empty: the checkdown first, then anybody.
+// He has seen the whole field by now; each candidate is judged with his eyes on him. `relax` scales the thresholds
+// (1 = a normal window). The look costs OUTLET_LOOK_SEC on top of the throwing motion. Returns true when he throws.
+function tryOutlet(world, relax) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const f = q.felt;
+  if (world.tick < q.readReadyTick || world.tick < q.delayUntilTick || !feetReady(world)) return false;
+  if (f.idx >= 0 && f.eta <= p.d.releaseTime + OUTLET_LOOK_SEC) return false;
+  const prog = progOf(world);
+  windowThresholds(world, TH);
+  OPTS.windup = p.d.releaseTime + OUTLET_LOOK_SEC;
+  OPTS.hurry = Math.max(0.3, hurryOf(q));
+  let best = -1;
+  let bestK = -1;
+  let bestScore = -9;
+  for (let pass = 0; pass < 2 && best < 0; pass++) {
+    for (let j = 0; j < (pass === 0 ? prog.length : world.eligible.length); j++) {
+      let idx;
+      let k = -1;
+      if (pass === 0) {
+        if (prog[j].kind !== 'checkdown') continue;
+        idx = entryTarget(world, j);
+        k = j;
+      } else {
+        idx = world.eligible[j];
+        for (let m = 0; m < prog.length; m++) if (entryTarget(world, m) === idx) k = m;
+      }
+      if (idx < 0) continue;
+      const e2 = evaluateTarget(world, idx, EV2, OPTS);
+      if (!e2.released || e2.laneBlocked || (e2.preBreak && !e2.anticipationAllowed)) continue;
+      if (e2.intRisk > TH.maxInt * relax || e2.compProb < TH.needComp / relax || e2.projSep < TH.needSep / relax) continue;
+      if (e2.score > bestScore) {
+        bestScore = e2.score;
+        best = idx;
+        bestK = k;
+      }
+    }
+  }
+  if (best < 0) return false;
+  closeRead(world, 'outlet_off', null);
+  const r = world.players[best];
+  q.readTarget = best;
+  q.readIdx = bestK >= 0 ? bestK : q.readIdx;
+  q.readId = r.id;
+  world.stats.readSequence.push(r.id);
+  q.reads.push({ id: r.id, k: bestK, kind: 'outlet', route: routeLabel(world, best, bestK), start: r2(sinceSnap(world)), end: null, dwell: 0, outcome: null, key: null });
+  observe(world, q.idx, best, OBS);
+  q.lookX = OBS.x;
+  q.lookY = OBS.y;
+  q.readReadyTick = world.tick;
+  const e3 = evaluateTarget(world, best, EV, OPTS);
+  commit(world, e3, 'outlet');
+  const extra = Math.round(OUTLET_LOOK_SEC / DT);
+  q.windup += extra * DT;
+  q.windupTotal = q.windup;
+  return true;
+}
+
 // Nothing is there and time is up (or the pocket is gone): take what is there, run, or throw it away.
 function bail(world, why) {
   const q = world.qb;
@@ -1408,6 +1474,7 @@ function bail(world, why) {
       return true;
     }
   }
+  if (tryOutlet(world, 1)) return true;
   if (canScramble(world)) {
     startScramble(world, why);
     return true;
@@ -1430,7 +1497,7 @@ function scrambleUpdate(world) {
     pickRunLane(world, !behind);
     q.runX = SPOT.x;
     q.runY = SPOT.y;
-    q.runTick = world.tick + 6;
+    q.runTick = world.tick + RUN_COMMIT_TICKS; // he commits to a direction: re-picking every step only dithers
   }
   setIntent(p, q.runX, q.runY, p.d.maxSpeed, 'run');
   if (!behind) {
@@ -1642,6 +1709,11 @@ export function update(world) {
     const why = `${defLabel(rusher)} is ${r1(f.eta)}s from him`;
     if (canScramble(world)) {
       startScramble(world, why);
+      look.x = q.lookX;
+      look.y = q.lookY;
+      return;
+    }
+    if (tryOutlet(world, 1.2)) {
       look.x = q.lookX;
       look.y = q.lookY;
       return;

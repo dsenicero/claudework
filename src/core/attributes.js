@@ -695,7 +695,7 @@ export function makeAttrs(archetypeId, overrides) {
     }
     out[k] = v;
   }
-  return out;
+  return Object.fromEntries(Object.entries(out)); // fast property layout (see derive)
 }
 
 /** Fresh mutable body {heightIn, weightLb, armIn} for an archetype, with clamped overrides. */
@@ -868,11 +868,15 @@ export function derive(player, params, opts) {
   d.routeBreakPenalty = penalty;
 
   // 6. convenience closures over the numbers above (pure; equivalent module-level functions take `d`)
-  d.cutSpeedRetention = (angleRad, routeDepthClass) => cutSpeedRetention(d, angleRad, routeDepthClass);
-  d.turnRateAtSpeed = (v) => turnRate(d.lateralAccel, d.maxTurnRate, v);
-  d.accelAtSpeed = (v) => accelAt(d.accel, d.maxSpeed, d.accelCurveExp, v);
-  d.accuracySigmaAt = (dist) => sigmaAtDistance(d.accSigmaShort, d.accSigmaMedium, d.accSigmaDeep, dist);
-  return d;
+  // The numbers above were stored under computed keys, which leaves the object in the engine's slow "dictionary"
+  // representation; the simulation reads these fields millions of times per batch. A structural copy (same keys,
+  // same order, same values) gets the ordinary fast layout back. No semantic difference.
+  const f = Object.fromEntries(Object.entries(d));
+  f.cutSpeedRetention = (angleRad, routeDepthClass) => cutSpeedRetention(f, angleRad, routeDepthClass);
+  f.turnRateAtSpeed = (v) => turnRate(f.lateralAccel, f.maxTurnRate, v);
+  f.accelAtSpeed = (v) => accelAt(f.accel, f.maxSpeed, f.accelCurveExp, v);
+  f.accuracySigmaAt = (dist) => sigmaAtDistance(f.accSigmaShort, f.accSigmaMedium, f.accSigmaDeep, dist);
+  return f;
 }
 
 /**

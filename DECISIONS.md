@@ -385,3 +385,42 @@ Design choices, simplifications and known limitations. Each area appends a secti
   cross, YAC in the rule-11 `catchAndRun` lab is ~1-2 yd (was ~7 with frequent 25-yd runs), which leaves the `pur` / `tak`
   sensitivity cases no room (they were noisy before as well: one long run decides the mean). The cases for `mcv`, `rrc`,
   `zcv`, `rea`, `prc`, `prs`, `rcv`, `bsk` pass.
+
+## Phase-2 integration (integrator pass)
+
+- **Line play, overload pickup.** `zone_blitz` sacked the quarterback on ~75% of snaps: a slide lineman refused any
+  rusher behind the slide, and a back already matched to a rusher never gave him up. Now a declared rusher up to
+  3.4 yd behind the slide can be taken (extra cost), and one sorting-out round lets a back trade his man to a free
+  lineman who fits him. Only a back trades; a lineman-for-lineman swap broke max protection.
+- **Pursuit angle.** Defenders extrapolated a crossing receiver's velocity for the whole intercept time and ran to the
+  far sideline while he turned upfield (22 of 100 completions vs Cover 3 Sky went for 20+ after the catch). The
+  expected course now bends to 85% upfield (scaled by pursuit skill). Lead fraction and the rest are as the YAC
+  engineer left them. A lower lead fraction and a fixed-horizon lead were both tried and rejected (they produced
+  30-yard runs by a checkdown back through four defenders).
+- **Known pursuit weakness (not fixed).** Defenders who have driven downhill on a short throw are slow to turn and
+  get back up to speed; roughly 5-9% of completions against two-high zone still gain 20+ after the catch.
+- **Contested catch.** When the defender's hands arrive first the receiver's chance to still win the ball now scales
+  with his contested-catch rating (0.25 + 0.7 x rating, was a flat 0.6). Average receivers are unchanged.
+- **QB interception estimate.** The share of "defender at the catch point" that counts as interception risk is now
+  quadratic in how completely he gets there. Before, a zone defender drifting a step and a half from an open curl
+  vetoed every anticipation throw, so the anticipation rating did nothing (rule 11 `ant`).
+- **Throwaway.** Driven and high, 6 yd out of bounds; the old floated ball was being tipped and picked at the sideline.
+- **Rule 11 `catchAndRun` lab (test scenario changed, thresholds unchanged).** With underneath defenders walling the
+  shallow cross the stock play left 1-2 yd of YAC and nothing for `pur` / `tak` / `oft` / `hit` to act on. The lab now
+  parks WILL, MIKE, SS and NB at 9-11 yd so the catch is made in space and tacklers have to come to the carrier.
+- **`tests/yac/realplay.test.js` goal-line test** skips a seed where a defender is within 4 yd at the catch (he may
+  already have the carrier wrapped up before the test teleports him to the 2).
+- **QB progression left as tuned.** On the default Dagger the dig is almost never thrown: the hook defender sits in the
+  lane under the deepest route and forced late dig throws are in fact poor (13 INT in 37 vs Cover 1, 24 in 63 vs
+  Cover 2), so the QB's pessimism matches the simulation. A "wait on the first read" variant was tried and reverted
+  (Cover 1 completion fell to 8-32% with 25%+ sacks). Result: targets concentrate on X vs man, H vs single-high zone,
+  the back vs two-high zone, with ~3.1-3.2 s to throw and pressure on ~70% of two-high snaps.
+- **Cover 0 blitz** holds the default play to ~39% completions: the only hot route is the shallow cross, which runs
+  through the blitzing linebackers' lanes; the QB knows it is a ~40% throw and takes it over the sack.
+- **Performance.** runPlayLight went from ~75 to ~105-115 plays/s (target 150 not reached). Changes are pure
+  memoisation / object-layout fixes with bit-identical output (the 100-seed matrix is unchanged before and after):
+  fast-property copies of `player.d`, `world.P`, `attrs`; trajectory cache for the QB's route projections;
+  memoised perception-noise hashes and drive acceleration; flat-array broad phase in body separation. The profile
+  is now flat (perception.observe ~8%, separation ~7%, kinematics ~6%); further gains need structural changes
+  (evaluating fewer QB targets per tick, spatial partitioning), which were not attempted.
+

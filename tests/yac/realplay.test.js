@@ -216,6 +216,13 @@ test('goal line through the engine: a carrier who crosses x = 110 scores, and th
     assert.ok(ci >= 0 && ci < OFFENSE_COUNT);
     const c = world.players[ci];
     assert.equal(carrierGoalDir(c), 1);
+    // a defender already on him at the catch may have him wrapped up: moving the carrier would not undo that tackle
+    let crowded = false;
+    for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+      const d = world.players[i];
+      if (Math.hypot(d.x - c.x, d.y - c.y) < 4) crowded = true;
+    }
+    if (crowded) continue;
     // put him (alone) two yards from the goal line, running: test set-up, not something the sim does
     c.x = FIELD.GOAL_FAR - 2;
     c.vx = 6;

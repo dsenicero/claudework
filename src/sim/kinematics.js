@@ -81,10 +81,20 @@ function turnTo(cur, target, maxStep) {
 // Capability functions (pure functions of player.d)
 // ---------------------------------------------------------------------------------------------------------------------
 
+// driveOf is a pure function of d.accel and is asked for several times per player per tick: a small direct-mapped
+// memo (keyed on the exact accel value) saves the Math.pow. Same value, bit for bit.
+const DRIVE_KEY = new Float64Array(256).fill(-1);
+const DRIVE_VAL = new Float64Array(256);
+
 function driveOf(d) {
   const a = d.accel;
   if (!(a > 0)) return 0;
-  return DRIVE_REF * Math.pow(a / DRIVE_REF, DRIVE_EXP);
+  const k = ((a * 4099) | 0) & 255;
+  if (DRIVE_KEY[k] === a) return DRIVE_VAL[k];
+  const v = DRIVE_REF * Math.pow(a / DRIVE_REF, DRIVE_EXP);
+  DRIVE_KEY[k] = a;
+  DRIVE_VAL[k] = v;
+  return v;
 }
 
 function gripOf(d, v) {
@@ -536,28 +546,48 @@ function stepPlayer(p, slow) {
   }
 }
 
+// Scratch for separate(): positions / radii / flags of the bodies, so the all-pairs rejection test runs on flat
+// arrays (the objects are only touched for the few pairs actually in contact).
+const SEP_MAX = 64;
+const SEP_X = new Float64Array(SEP_MAX);
+const SEP_Y = new Float64Array(SEP_MAX);
+const SEP_R = new Float64Array(SEP_MAX);
+const SEP_OK = new Uint8Array(SEP_MAX);
+const SEP_BUSY = new Uint8Array(SEP_MAX);
+
 function separate(world, slow) {
   const players = world.players;
-  const n = players.length;
+  const n = players.length < SEP_MAX ? players.length : SEP_MAX;
   const drag = 1 - slow * DT;
-  for (let i = 0; i < n - 1; i++) {
+  for (let i = 0; i < n; i++) {
     const a = players[i];
-    if (!a || !a.d || a.state === 'down') continue;
-    const ra = num(a.d.bodyRadius, BODY_RADIUS_DEFAULT);
-    const aEng = a.engagedWith >= 0;
+    if (!a || !a.d || a.state === 'down') {
+      SEP_OK[i] = 0;
+      continue;
+    }
+    SEP_OK[i] = 1;
+    SEP_X[i] = a.x;
+    SEP_Y[i] = a.y;
+    SEP_R[i] = num(a.d.bodyRadius, BODY_RADIUS_DEFAULT);
+    SEP_BUSY[i] = a.engagedWith >= 0 ? 1 : 0;
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (SEP_OK[i] === 0) continue;
+    const ra = SEP_R[i];
+    const aBusy = SEP_BUSY[i] === 1;
     for (let j = i + 1; j < n; j++) {
-      const b = players[j];
-      if (!b || !b.d || b.state === 'down') continue;
-      const aBusy = aEng;
-      const bBusy = b.engagedWith >= 0;
+      if (SEP_OK[j] === 0) continue;
+      const bBusy = SEP_BUSY[j] === 1;
       if (aBusy && bBusy) continue; // engaged bodies are positioned by line play
-      const rr = ra + num(b.d.bodyRadius, BODY_RADIUS_DEFAULT);
-      let nx = b.x - a.x;
+      const rr = ra + SEP_R[j];
+      let nx = SEP_X[j] - SEP_X[i];
       if (nx >= rr || nx <= -rr) continue;
-      let ny = b.y - a.y;
+      let ny = SEP_Y[j] - SEP_Y[i];
       if (ny >= rr || ny <= -rr) continue;
       const dd = nx * nx + ny * ny;
       if (dd >= rr * rr) continue;
+      const a = players[i];
+      const b = players[j];
       let dist = Math.sqrt(dd);
       if (dist < 1e-6) {
         // coincident centres: fixed, index-independent-of-history direction
@@ -606,6 +636,10 @@ function separate(world, slow) {
       }
       a.speed = Math.sqrt(a.vx * a.vx + a.vy * a.vy);
       b.speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+      SEP_X[i] = a.x;
+      SEP_Y[i] = a.y;
+      SEP_X[j] = b.x;
+      SEP_Y[j] = b.y;
     }
   }
 }

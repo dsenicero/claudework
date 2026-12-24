@@ -51,7 +51,7 @@ const DEFS = [
   {
     id: 'flood', name: 'Flood',
     doc: 'Three receivers flood one side at three depths: a go clears the top, a deep out attacks the intermediate sideline and a flat route stretches the bottom; a backside crosser trails into the flood.',
-    drop: 'deep', progressionMode: 'high_low', protection: 'slide_weak',
+    drop: 'deep', progressionMode: 'high_low', protection: 'half_slide_weak',
     jobs: [
       job('clear', 'go', ['S1']),
       job('deep_out', 'out', ['S2', 'S3'], { depth: 12 }),
@@ -93,7 +93,7 @@ const DEFS = [
   {
     id: 'stick', name: 'Stick',
     doc: 'Quick-game triangle: the inside receiver sticks at 6 and works away from the nearest defender, a flat route widens the flat defender and the outside receiver clears with a fade. Backside slants are the alert.',
-    drop: 'quick', progressionMode: 'defender_key', protection: 'slide_weak',
+    drop: 'quick', progressionMode: 'defender_key', protection: 'half_slide_weak',
     jobs: [
       job('stick', 'option', ['S3', 'S2'], { depth: 6, width: 4 }),
       job('flat', 'flat', ['S2', 'RB', 'B2'], { depth: 2 }, { side: 'strong', byRole: { S2: { route: 'speed_out', opts: { depth: 3 } } } }),
@@ -162,7 +162,7 @@ const DEFS = [
   {
     id: 'sail', name: 'Sail',
     doc: 'Three-level outside stretch: go by #1, a 12-yard sail route by #2 angling to the sideline, and a flat underneath. The quarterback reads the flat defender high to low.',
-    drop: 'deep', progressionMode: 'high_low', protection: 'slide_weak',
+    drop: 'deep', progressionMode: 'high_low', protection: 'half_slide_weak',
     jobs: [
       job('go', 'go', ['S1']),
       job('sail', 'sail', ['S2', 'S3'], { depth: 12 }),
@@ -217,7 +217,7 @@ const DEFS = [
   {
     id: 'spacing', name: 'Spacing',
     doc: 'Five quick stops spread 5 yards deep across the field: snag by #1, hitch by #2, flat by #3 or the back, with a hitch and a sit on the weak side. Horizontal stretch for a fast, rhythm throw.',
-    drop: 'quick', progressionMode: 'coverage', protection: 'slide_weak',
+    drop: 'quick', progressionMode: 'coverage', protection: 'half_slide_weak',
     jobs: [
       job('snag', 'sit', ['S1'], { depth: 5, width: 5 }),
       job('mid', 'hitch', ['S2'], { depth: 5 }),

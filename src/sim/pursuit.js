@@ -112,7 +112,7 @@ const TRACK_RANGE = 10; // yd: inside this a converted pursuer is locked onto th
 const TRACK_DELAY_FRAC = 0.5; // ... and follows him with this share of his reaction delay (continuous tracking)
 const COMMON_DELAY_TICKS = 15; // the "team picture" of the carrier used to hand out leverage roles (0.25 s old)
 const MAX_INTERCEPT_SEC = 6;
-const BEND_FWD = 0.45; // a carrier with less than this share of his speed going upfield is expected to turn up
+const BEND_FWD = 0.85; // a carrier with less than this share of his speed going upfield is expected to turn up
 const CUTOFF_DEPTH = 1; // yd on the goal side of the carrier's expected spot a cut-off pursuer aims for
 const ANTICIPATE_SPEED = 8.2; // yd/s a pursuer expects any ball carrier to reach (generic)
 const ANTICIPATE_ACCEL = 4.5; // yd/s^2 he expects a carrier to gain (generic)
@@ -322,10 +322,12 @@ function solve(world, i, ci, o) {
   if (est > 1) {
     const fwd = (dir * cvx) / est;
     if (fwd < BEND_FWD) {
-      cvx += dir * est * (BEND_FWD - fwd) * (0.5 + 0.5 * q);
-      const k = est / Math.sqrt(cvx * cvx + cvy * cvy);
-      cvx *= k;
-      cvy *= k;
+      // the share of his speed expected upfield moves from what is seen toward BEND_FWD (further for a better
+      // pursuer); the rest stays on the side he is running to
+      const f2 = fwd + (BEND_FWD - fwd) * (0.5 + 0.5 * q);
+      const lat = Math.sqrt(1 - f2 * f2);
+      cvx = dir * est * f2;
+      cvy = cvy >= 0 ? est * lat : -est * lat;
     }
   }
   const ok = interceptFromHere(p, cx, cy, cvx, cvy);

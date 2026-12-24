@@ -994,7 +994,9 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
     const horizon = WINDUP_READ_FRAC * windup + flight;
     const there = clamp01(1 - projSep / (2.5 + HORIZON_RISK_YD_PER_SEC * (horizon > 0.7 ? horizon - 0.7 : 0)));
     const pos = SCAN.relU > 0.5 ? 0.34 : SCAN.relU > -0.5 ? 0.16 : 0.07;
-    intCatch = there * pos * intScale;
+    // (squared: a defender projected a step and a half off the ball at arrival is a breakup threat at most -
+    // the pick needs him AT the catch point)
+    intCatch = there * there * pos * intScale;
     if (SCAN.second < 2) intCatch += 0.06 * (1 - SCAN.second / 2); // a second defender in the picture
   }
   // Accuracy: the sigma ball.js will use (distance x pressure) times platform and trajectory difficulty.

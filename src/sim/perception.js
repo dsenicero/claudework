@@ -240,11 +240,29 @@ function hashNormal(hv) {
   return (u1 + u2 - 1) * 2.449489742783178;
 }
 
+// The two hash values a (observer, target, axis) triple interpolates between change only once per bucket: they are
+// memoised per triple (keyed on the seed and the bucket), so the hot path is one smoothstep. Same values, bit for bit.
+const VN_SLOTS = 64 * 64 * 2;
+const VN_SEED = new Float64Array(VN_SLOTS).fill(-1);
+const VN_BUCKET = new Int32Array(VN_SLOTS).fill(-1);
+const VN_A = new Float64Array(VN_SLOTS);
+const VN_B = new Float64Array(VN_SLOTS);
+
 function velocityNoise(h, observerIdx, targetIdx, sampleTick, axis) {
   const bucket = Math.floor(sampleTick / NOISE_BUCKET_TICKS);
   let f = sampleTick / NOISE_BUCKET_TICKS - bucket;
   f = f * f * (3 - 2 * f);
   const pair = observerIdx * 64 + targetIdx + axis * 4096;
+  if (pair >= 0 && pair < VN_SLOTS) {
+    if (VN_BUCKET[pair] !== bucket || VN_SEED[pair] !== h.seed) {
+      VN_BUCKET[pair] = bucket;
+      VN_SEED[pair] = h.seed;
+      VN_A[pair] = hashNormal(hash3(h.seed, pair, bucket));
+      VN_B[pair] = hashNormal(hash3(h.seed, pair, bucket + 1));
+    }
+    const a0 = VN_A[pair];
+    return a0 + (VN_B[pair] - a0) * f;
+  }
   const a = hashNormal(hash3(h.seed, pair, bucket));
   const b = hashNormal(hash3(h.seed, pair, bucket + 1));
   return a + (b - a) * f;

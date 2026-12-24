@@ -180,6 +180,11 @@ function catchAndRun() {
   p = withAttr(p, 'H', { spd: 90, acc: 90, agi: 88, cod: 86, str: 70, cth: 95 });
   p = withRating(p, OL_IDS, ['pbk', 'str', 'anc', 'awr', 'agi', 'ftw'], 92);
   p = withRating(p, RUSH_IDS, ['pmv', 'fmv', 'str', 'bsh', 'spd', 'acc'], 65);
+  // Integration fix of the SCENARIO (thresholds unchanged): against the stock Cover 3 drops the hook defender is
+  // standing on the catch point, YAC is 1-2 yd whoever is chasing and one long run decides the mean. The underneath
+  // defenders are parked a few yards deeper / wider so the catch is made in space and the play becomes what the
+  // pursuit and tackling ratings are about: angles to a runner in the open field and one-on-one tackles.
+  p = withOverrides(p, { WILL: parkedZone(10, 2, 3), MIKE: parkedZone(10, -8, 3), SS: parkedZone(11, 13, 3), NB: parkedZone(9, -16, 3) });
   return p;
 }
 

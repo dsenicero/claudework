@@ -1,7 +1,10 @@
 # GRIDIRON LAB — Simulation subsystems (work orders)
 
-The engine skeleton is in place and the whole loop runs end to end on **baseline stubs**. Ten files in `src/sim/` start
-with `// BASELINE STUB - to be replaced`; each is one work order. Replace a stub **file by file**: keep its exported
+> Status (Phase-2 integration): every stub below has been replaced by its real subsystem and no stub header is left
+> in `src/`. This document remains the shared contract; see "Phase-2 integration notes" at the end for what changed.
+
+The engine skeleton was built to run end to end on **baseline stubs**. Ten files in `src/sim/` started
+with a stub header; each was one work order. Replace a stub **file by file**: keep its exported
 function names and signatures (the engine and the other stubs import them), keep the world fields it owns, and keep
 `node --test "tests/sim/*.test.js"` green. This document is the shared contract between the six owners; the doc comment
 at the top of each stub repeats its part.
@@ -147,7 +150,7 @@ pursue, down`. `qb_windup` is public (defenders may react to the throwing motion
 
 `world.rng` is the only mutable randomness; draw with `core/rng.js` functions. Draws must be tied to a physical event or a
 seeded mental error, computed from geometry and attributes, and logged in the event's `data` (`prob`, `roll`). Current
-consumers: `ball.throwBall` (4 draws per throw), `catch.resolve` (1 per attempt). Never draw in a loop whose length
+consumers: `ball.throwBall` (3 Gaussian draws = 6 uniforms per throw), `catch.resolve` (1 per attempt). Never draw in a loop whose length
 depends on something cosmetic. Module-level scratch objects are fine, but they must not carry state between calls (tests
 interleave two worlds).
 
@@ -353,7 +356,7 @@ Signatures are exact. "Stub does" is what runs today; "Must add" is the work ord
   `dead_presnap → snap → held → air → held | loose` (`dead` is the engine's).
 - **Reads** `P.gravity, airDrag, windEffect`, `play.situation.weather`, `world.qb.pressure`, the passer's `d.throwVelMax,
   accuracySigmaAt, pressurePenalty, heightIn`, `player.variance.qbAccuracy`.
-- **Writes** `world.ball`, the throw stats (§5), 4 `world.rng` draws per throw.
+- **Writes** `world.ball`, the throw stats (§5), 3 Gaussian `world.rng` draws (6 uniforms) per throw.
 - **Events** `throw_release` (`data: { type, speed, angleDeg, dist, eta, aimX, aimY, errX, errY, sigma, pressure,
   inRange }`), `throwaway`, `incomplete` + `endPlay(world, 'incomplete')`, `tip`.
 - **Exports for others**
@@ -441,3 +444,34 @@ Helpers (`recording.js`): `frameAt(rec, tick)`, `interpolateFrame(rec, tFloat, o
   legitimately changes that behaviour, update the assertion in the same change and say so in `DECISIONS.md`.
 - Add your own `tests/sim/<module>.test.js`. Build worlds with `engine.createWorld(defaultPlay(...), { seed })` or the
   hand-built helpers in `tests/sim/helpers.js`.
+
+## Phase-2 integration notes
+
+Contract changes and clarifications made while integrating the subsystems (details and reasons in `DECISIONS.md`):
+
+- **Memoisation is allowed, hidden state is not.** Three hot-path memos exist; each is keyed on every input of the pure
+  function it caches, so results are bit-identical to recomputing: `routeRunner` planning-simulation trajectory cache
+  (per runner; key = world, tick, waypoints, derived-number object and all start values), `perception.velocityNoise`
+  (per observer/target/axis; key = seed, noise bucket), `kinematics.driveOf` (key = accel). Do not add caches that are
+  not fully keyed.
+- **`attributes.derive`, `attributes.makeAttrs`, `params.resolveParams`** return structurally identical objects as
+  before, rebuilt with `Object.fromEntries` so the JS engine gives them a fast property layout (they are read millions
+  of times per batch). `player.d` convenience closures now close over the returned object.
+- **`ball.throwBall`** consumes three Gaussian draws (six uniforms) per throw, not four uniforms.
+- **Line play** (`linePlay.updateBlockers`): a zone blocker may now take a rusher who has declared up to `SLIDE_BACK_YD`
+  behind the slide (at a cost), and after the greedy matching one sorting-out round lets a pass-protecting back trade
+  his man to a free lineman who fits him (`SWAP_FIT_MAX`) so the back can take an otherwise unblocked rusher.
+- **Pursuit** (`pursuit.solve`): the carrier's expected course bends toward the goal line up to `BEND_FWD` = 0.85 of
+  his speed (was 0.45, additive). Pursuers no longer extrapolate a crossing receiver to the far sideline.
+- **Catch** (`catch.js`): when the defender's hands get there first, the receiver's chance to still win the ball is
+  `pRecv x level x (WREST_BASE + WREST_SKILL x contestedCatch)` (was a flat 0.6).
+- **QB evaluation** (`qbEval`): interception share of a defender at the catch point is quadratic in his arrival
+  ("there" squared): a defender a step and a half off the ball at arrival is a breakup threat, not a pick threat.
+- **Throwaway** (`qbBrain.release`): a driven ball 3.2 yd high aimed 6 yd out of bounds (was a floated touch pass that
+  could be tipped or intercepted near the sideline).
+- **Not recorded per frame:** `metrics.rusherTime` / `metrics.rusherFree` exist on `world.metrics` but are not in
+  `recording.METRIC_FIELDS`. `linePlay.reachOf` is exported but `ball.js` / `catch.js` do not call it.
+- **Tools:** `node scripts/trace.mjs [--coverage id] [--concept id] [--formation id] [--seed n] [--ascii] [--defense]
+  [--routes] [--all-events] [--at 1.5,2.5] [--quiet]` prints the decision / event log and field snapshots of one play;
+  `node scripts/batch.mjs [--n 200] [--seed 1000] [--coverages a,b] [--json]` prints the coverage comparison matrix and
+  plays per second, and exits 1 if a row is degenerate.

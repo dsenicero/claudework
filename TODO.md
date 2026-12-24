@@ -18,18 +18,19 @@ Legend: `- [ ]` open · `- [x]` done and verified by automated tests. Contract: 
 - [ ] Gate: all Phase-1 tests green; commit + push  (verified green by the Phase-1 gate: `npm test` 394/394, build + smoke OK, `tests/integration/` matrix / determinism / bundle / contract lint / football sanity; commit + push still to do by the integrator)
 
 ## Phase 2 — Simulation systems
-- [ ] Route runner: stems, sharp/round/speed cuts with decel-plant-redirect by COD/route running, release delay, press release, option routes
-- [ ] Coverage brain: man (press/off/trail, leverage), zone drops with threat recognition, deep zones, robber, spy, break on ball
-- [ ] Pattern matching: receiver numbering, vertical/under/out recognition after delay, carry thresholds, pass-offs, comm errors (Quarters, Cover 3 match, Cover 6)
-- [ ] Line play: man/slide/half-slide/max protection assignment, rush lanes, engagement contests (strength/anchor/footwork vs power/finesse/shed), stunts, blitz pickup, RB/TE check-release
-- [ ] Pocket: pressure metric, time-to-pressure, pocket integrity, QB hit/sack contact
-- [ ] QB brain: pre-snap read (shell, leverage, blitz, disguise-susceptible), dropback, progression modes, read timing, anticipation, hot, checkdown, scramble, throwaway, step-up/slide
-- [ ] QB evaluator: projected catch point, defender closing, throwing-lane obstruction, INT/deflection risk, sticks awareness, YAC potential → explainable decision log
-- [ ] Ball physics: 3D flight, throw types (bullet/touch/lob/back-shoulder/high/low/lead), accuracy error from attributes + pressure, wind
-- [ ] Catch: reach/timing contest, tips, PBU, INT, drops, catch-in-traffic
-- [ ] YAC: carrier lane-finding, pursuit angles, tackles / broken / missed, sideline, TD, INT returns
-- [ ] Telemetry inputs captured each tick (separation, window, lane obstruction, pressure)
-- [ ] Gate: the 12 Simulation Integrity tests (`tests/integrity/`) all green; demo play produces sane outcomes vs Cover 3 / Tampa 2 / Quarters; commit + push
+- [x] Route runner: stems, sharp/round/speed cuts with decel-plant-redirect by COD/route running, release delay, press release, option routes
+- [x] Coverage brain: man (press/off/trail, leverage), zone drops with threat recognition, deep zones, robber, spy, break on ball
+- [x] Pattern matching: receiver numbering, vertical/under/out recognition after delay, carry thresholds, pass-offs, comm errors (Quarters, Cover 3 match, Cover 6)
+- [x] Line play: man/slide/half-slide/max protection assignment, rush lanes, engagement contests (strength/anchor/footwork vs power/finesse/shed), stunts, blitz pickup, RB/TE check-release
+- [x] Pocket: pressure metric, time-to-pressure, pocket integrity, QB hit/sack contact
+- [x] QB brain: pre-snap read (shell, leverage, blitz, disguise-susceptible), dropback, progression modes, read timing, anticipation, hot, checkdown, scramble, throwaway, step-up/slide
+- [x] QB evaluator: projected catch point, defender closing, throwing-lane obstruction, INT/deflection risk, sticks awareness, YAC potential → explainable decision log
+- [x] Ball physics: 3D flight, throw types (bullet/touch/lob/back-shoulder/high/low/lead), accuracy error from attributes + pressure, wind
+- [x] Catch: reach/timing contest, tips, PBU, INT, drops, catch-in-traffic
+- [x] YAC: carrier lane-finding, pursuit angles, tackles / broken / missed, sideline, TD, INT returns
+- [x] Telemetry inputs captured each tick (separation, window, lane obstruction, pressure)
+- [x] Gate: the 12 Simulation Integrity tests (`tests/integrity/`) all green; demo play produces sane outcomes vs Cover 3 / Tampa 2 / Quarters (see `scripts/batch.mjs`, `scripts/trace.mjs`). Commit + push left to the orchestrator.
+- [ ] Follow-ups found in integration: runPlayLight is ~105-115 plays/s (target 150); the Dagger dig is rarely thrown; Cover 0 blitz holds the default play under 40% completions; 5-9% of completions vs two-high zone break for 20+ YAC (pursuers slow to redirect); `metrics.rusherTime/rusherFree` not recorded per frame; `return` motion snap timing; fronts emit no stunts
 
 ## Phase 3 — Laboratory UI & analysis
 - [ ] Canvas field renderer (proportional field, hashes, numbers, end zones), camera zoom/pan/follow/overview, portrait rotation

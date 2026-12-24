@@ -58,14 +58,30 @@ export const EXTEND_SEC = 0.22;
 /** Seconds of tracking before the feet leave the ground. */
 export const GATHER_SEC = 0.08;
 /** A deflection within this distance (yd) of an eligible receiver is logged as a pass breakup, otherwise as a tip. */
+/** Share of a both-hands-on ball the receiver still comes down with after the defender got there first: BASE + SKILL x contestedCatch. */
+export const WREST_BASE = 0.25;
+export const WREST_SKILL = 0.7;
 export const PBU_RANGE = 3;
+/** A defender tracking the ball who gets both hands to an easy one holds on to INT_HANDS_BASE + INT_HANDS_SKILL x ballSkill
+ * of them (defensive backs drop far more of these than receivers do: most hands-on balls are breakups). */
+export const INT_HANDS_BASE = 0.08;
+export const INT_HANDS_SKILL = 0.62;
 /** A closing defender who reaches the catcher within this many seconds of the ball delivers a hit at the catch. */
 export const HIT_WINDOW_SEC = 0.25;
 /** Tracking time (s) under which a catch is a pure reaction catch (full penalty at 0). */
 export const REACTION_CATCH_SEC = 0.3;
+/** A running player catches up to this far (yd) in front of his body without stretching: per yd/s of speed, capped. */
+export const STRIDE_LEAD_PER_SPEED = 0.09;
+export const STRIDE_LEAD_YD = 0.7;
+/** Relative ball speed (yd/s) above which the pace of the ball itself makes the catch harder (a firm 25 yd/s pass is routine). */
+export const FAST_BALL_SPEED = 24;
 
-/** A receiver can have his eyes on the passer when the passer is within this angle (rad, ~130 deg) of where he faces. */
-export const LOOK_BACK_HALF_ANGLE = 2.3;
+/** A receiver can have his eyes on the passer when the passer is within this angle (rad, ~155 deg) of where he
+ * runs: a swing or flat route looks back over the shoulder; only a man running straight away down the field cannot. */
+export const LOOK_BACK_HALF_ANGLE = 2.7;
+/** A receiver no further downfield than this (yd past the line: a back on a swing, flare or screen) runs with his
+ * head and shoulders turned to the passer whatever his direction - the ball is thrown to him out of the backfield. */
+export const BACKFIELD_LOOK_DX = 1.5;
 
 const TIER_BODY = 0;
 const TIER_HANDS_UP = 1;
@@ -236,11 +252,22 @@ function ballEase(p, bx, by, bz, bvx, bvy, bvz, timeAvailable, skill, g) {
   const dy = by - p.y;
   const off = Math.sqrt(dx * dx + dy * dy);
   const R = d.catchRadius > 1e-6 ? d.catchRadius : 1;
-  const o = clamp01(off / R);
+  const sp = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+  // A running player's hands meet the ball IN FRONT of him: the comfortable spot moves up to STRIDE_LEAD_YD ahead
+  // along his velocity (a pass led half a step in front of a crosser is in stride, not a stretch).
+  let ex = dx;
+  let ey = dy;
+  if (sp > 1.5) {
+    const lead = STRIDE_LEAD_PER_SPEED * sp < STRIDE_LEAD_YD ? STRIDE_LEAD_PER_SPEED * sp : STRIDE_LEAD_YD;
+    const along = (dx * p.vx + dy * p.vy) / sp;
+    const take = along < 0 ? 0 : along < lead ? along : lead;
+    ex = dx - (p.vx / sp) * take;
+    ey = dy - (p.vy / sp) * take;
+  }
+  const o = clamp01(Math.sqrt(ex * ex + ey * ey) / R);
   // outstretched: free inside 35% of the reach (the frame), then quadratic to the fingertips
   const stretch = o > 0.35 ? (o - 0.35) / 0.65 : 0;
   // behind a moving receiver: he has to reach back against his momentum
-  const sp = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
   let behind = 0;
   if (sp > 1.5 && off > 1e-6) {
     const along = (dx * p.vx + dy * p.vy) / (sp * R);
@@ -252,7 +279,7 @@ function ballEase(p, bx, by, bz, bvx, bvy, bvz, timeAvailable, skill, g) {
   const rvx = bvx - p.vx;
   const rvy = bvy - p.vy;
   const rel = Math.sqrt(rvx * rvx + rvy * rvy + bvz * bvz);
-  const fast = clamp01((rel - 20) / 16);
+  const fast = clamp01((rel - FAST_BALL_SPEED) / 16);
   let tf = 1;
   if (typeof timeAvailable === 'number' && timeAvailable === timeAvailable) {
     tf = timeAvailable <= 0 ? 0.15 : 0.15 + 0.85 * clamp01(timeAvailable / REACTION_CATCH_SEC);
@@ -328,7 +355,7 @@ function defenderProb(world, p, bx, by, bz, bvx, bvy, bvz, timeAvailable, recvCo
   const bs = clamp01(d.ballSkill);
   const ease = ballEase(p, bx, by, bz, bvx, bvy, bvz, timeAvailable, bs * 0.8, g);
   const near = nearestOpponent(world, p);
-  let prob = (0.1 + 0.75 * bs) * interceptionPosFactor(p) * Math.pow(ease, 1.7 - 0.8 * bs);
+  let prob = (INT_HANDS_BASE + INT_HANDS_SKILL * bs) * interceptionPosFactor(p) * Math.pow(ease, 1.7 - 0.8 * bs);
   const diff = world.P && world.P.catchDifficulty > 0 ? world.P.catchDifficulty : 1;
   if (diff !== 1) prob = Math.pow(clamp01(prob), diff);
   if (recvContest > 0) prob *= 1 - recvContest * (0.25 + 0.5 * clamp01(recvSkill));
@@ -379,10 +406,10 @@ function copyGeom(g, out) {
  *
  * Receiver:  p = pClean(hands) x ease^(1.5 - 0.9 hands) x traffic x contest x rain   (x 0.3..0.65 on a tipped ball)
  *   pClean   = 0.995 - 0.42 (1 - hands)^1.8
- *   ease     = (1 - 0.5 stretch^2)(1 - 0.45 behind)(1 - 0.5 high^1.5)(1 - 0.5 low)(1 - 0.35 fast (1.3 - hands)) x time     fast = clamp((relSpeed - 20) / 16)
+ *   ease     = (1 - 0.5 stretch^2)(1 - 0.45 behind)(1 - 0.5 high^1.5)(1 - 0.5 low)(1 - 0.35 fast (1.3 - hands)) x time     fast = clamp((relSpeed - 24) / 16)
  *   traffic  = 1 - traffic (0.42 - 0.36 trafficCatch) - hit (0.35 - 0.25 trafficCatch)
  *   contest  = 1 - handsOn x clamp(0.8 - 0.6 contestedCatch + 0.5 (defender ballSkill - 0.5), 0.05, 0.95)
- * Defender:  p = (0.10 + 0.75 ballSkill) x pos (DB 1, LB 0.8, DL 0.5) x ease^(1.7 - 0.8 ballSkill), ^ P.catchDifficulty,
+ * Defender:  p = (0.08 + 0.62 ballSkill) x pos (DB 1, LB 0.8, DL 0.5) x ease^(1.7 - 0.8 ballSkill), ^ P.catchDifficulty,
  *            x (1 - receiverHandsOn (0.25 + 0.5 contestedCatch)).
  */
 export function catchProbability(world, playerIdx, a, b, c, bvx, bvy, bvz, out) {
@@ -560,7 +587,7 @@ function reactTicksFor(p, th) {
 function receiverTrackTime(world, p, th) {
   let start = refTick(th) + reactTicksFor(p, th);
   if (!(typeof th.tipTick === 'number' && th.tipTick >= 0) && typeof th.windupTick === 'number' && th.windupTick >= 0
-    && inVisionCone(p, gazeAngle(world, p.idx), LOOK_BACK_HALF_ANGLE, th.fromX, th.fromY)) {
+    && (p.x < world.losX + BACKFIELD_LOOK_DX || inVisionCone(p, gazeAngle(world, p.idx), LOOK_BACK_HALF_ANGLE, th.fromX, th.fromY))) {
     let s2 = th.windupTick + reactionTicks(p);
     if (s2 < th.tick) s2 = th.tick;
     if (s2 < start) start = s2;
@@ -1108,7 +1135,8 @@ function attempt(world, p, th) {
   if (recv && rLevel > 0) {
     // the receiver also has his hands on it: he may come down with it
     const pRecv = receiverProb(world, recv, px, py, pz, b.vx, b.vy, b.vz, receiverTrackTime(world, recv, th), clamp01(1.6 * (1 - frac)), clamp01(p.d.ballSkill), tipped, GEOM2);
-    const q = pRecv * rLevel * 0.6;
+    // (0.6 at an average contested-catch rating: strong hands take a 50/50 ball back, weak ones lose it)
+    const q = pRecv * rLevel * (WREST_BASE + WREST_SKILL * clamp01(recv.d.contestedCatch));
     if (roll < prob + (1 - prob) * q) {
       markTried(th, rIdx);
       data.catchProb = r2(q);

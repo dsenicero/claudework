@@ -458,6 +458,28 @@ export function routeBreaks(world, idx) {
 // forward acceleration, brake for every break at ARRIVE_DECEL_FRAC x decel (exactly what the route brain asks for),
 // hold the cut speed for the plant plus the time the turn itself takes, wait out pauses.
 // Writes SIMOUT { x, y, t, leg, done, v, tBreak (time of the first break reached, -1 if none), breakLeg, tEnd }.
+let SIM_UNTIL_BREAK = false; // set by timeToBreak around its call: stop at the first break, skip the run-out
+
+// Trajectory cache of the planning simulation. The quarterback's evaluation projects the same receiver from the
+// same instant a dozen times per tick with different horizons; every one of those runs repeats the same full
+// SIM_H steps and differs only in its last, partial step. The states after each FULL step are kept per runner
+// (keyed on the world, the tick and every input of the run), so a later query resumes from the last state it
+// shares with the recorded run. Bit-identical to running from scratch: the resumed steps are the same arithmetic.
+const SIM_CACHE_CAP = 192;
+function makeSimCache() {
+  return {
+    world: null, tick: -1, wps: null, d: null, vm: 0, dec: 0, x0: 0, y0: 0, v0: 0, leg: 0, wait: 0, plant: 0, vHold: 0, n: 0,
+    st: new Float64Array(SIM_CACHE_CAP), sx: new Float64Array(SIM_CACHE_CAP), sy: new Float64Array(SIM_CACHE_CAP),
+    sv: new Float64Array(SIM_CACHE_CAP), sp: new Float64Array(SIM_CACHE_CAP), sh: new Float64Array(SIM_CACHE_CAP),
+    sb: new Float64Array(SIM_CACHE_CAP), se: new Float64Array(SIM_CACHE_CAP),
+    si: new Int32Array(SIM_CACHE_CAP), sl: new Int32Array(SIM_CACHE_CAP),
+  };
+}
+const SIM_CACHES = [];
+let SIM_CACHE = null; // the cache of the run in progress (null = uncached)
+let SIM_CACHE_WORLD = null;
+let SIM_CACHE_TICK = -1;
+
 function simulate(p, wps, after, x, y, v, leg, wait, plantLeft, vHold, horizon) {
   const o = SIMOUT;
   const d = p.d;
@@ -471,7 +493,56 @@ function simulate(p, wps, after, x, y, v, leg, wait, plantLeft, vHold, horizon) 
   o.tEnd = -1;
   if (wait > 0) t = wait;
   let steps = 0;
-  while (t < horizon && i < n && steps++ < SIM_MAX_STEPS) {
+  const untilBreak = SIM_UNTIL_BREAK;
+  const c = SIM_CACHE;
+  if (c !== null) {
+    if (c.world === SIM_CACHE_WORLD && c.tick === SIM_CACHE_TICK && c.wps === wps && c.d === d && c.vm === vm && c.dec === dec && c.x0 === x && c.y0 === y && c.v0 === v && c.leg === leg && c.wait === wait && c.plant === plantLeft && c.vHold === vHold && c.n > 0) {
+      // resume from the last recorded state this horizon shares with the recorded run
+      let k = 0;
+      const lim = c.n - 1;
+      while (k < lim && horizon - c.st[k] >= SIM_H) k++;
+      t = c.st[k];
+      x = c.sx[k];
+      y = c.sy[k];
+      v = c.sv[k];
+      plantLeft = c.sp[k];
+      vHold = c.sh[k];
+      o.tBreak = c.sb[k];
+      o.tEnd = c.se[k];
+      i = c.si[k];
+      o.breakLeg = c.sl[k];
+      steps = k;
+    } else {
+      c.world = SIM_CACHE_WORLD;
+      c.tick = SIM_CACHE_TICK;
+      c.wps = wps;
+      c.d = d;
+      c.vm = vm;
+      c.dec = dec;
+      c.x0 = x;
+      c.y0 = y;
+      c.v0 = v;
+      c.leg = leg;
+      c.wait = wait;
+      c.plant = plantLeft;
+      c.vHold = vHold;
+      c.n = 1;
+      c.st[0] = t;
+      c.sx[0] = x;
+      c.sy[0] = y;
+      c.sv[0] = v;
+      c.sp[0] = plantLeft;
+      c.sh[0] = vHold;
+      c.sb[0] = -1;
+      c.se[0] = -1;
+      c.si[0] = i;
+      c.sl[0] = -1;
+    }
+  }
+  while (t < horizon && i < n && steps < SIM_MAX_STEPS) {
+    if (untilBreak && o.tBreak >= 0) break; // the caller only wants the time of the next break
+    const s0 = steps++;
+    const full = horizon - t >= SIM_H;
     const w = wps[i];
     const dx = w.x - x;
     const dy = w.y - y;
@@ -531,8 +602,21 @@ function simulate(p, wps, after, x, y, v, leg, wait, plantLeft, vHold, horizon) 
       y += (dy / dist) * stepLen;
       t += h;
     }
+    if (c !== null && full && s0 === c.n - 1 && c.n < SIM_CACHE_CAP) {
+      const k = c.n++;
+      c.st[k] = t;
+      c.sx[k] = x;
+      c.sy[k] = y;
+      c.sv[k] = v;
+      c.sp[k] = plantLeft;
+      c.sh[k] = vHold;
+      c.sb[k] = o.tBreak;
+      c.se[k] = o.tEnd;
+      c.si[k] = i;
+      c.sl[k] = o.breakLeg;
+    }
   }
-  if (i >= n && t < horizon && after === 'continue' && n > 0) {
+  if (i >= n && t < horizon && after === 'continue' && n > 0 && !untilBreak) {
     // past the last point: he keeps running along the last leg until the field runs out
     const w = wps[n - 1];
     let left = horizon - t;
@@ -589,7 +673,15 @@ function simulateLive(world, p, rr, horizon, altIdx) {
     v = p.speed;
   }
   const wait = releaseWait(world, p, rr) + (rr.hold > 0 ? rr.hold : 0);
-  return simulate(p, wps, afterEndOf(p), p.x, p.y, v, leg, wait, rr.plant * DT, rr.vHold, horizon);
+  let c = SIM_CACHES[p.idx];
+  if (!c) c = SIM_CACHES[p.idx] = makeSimCache();
+  SIM_CACHE = c;
+  SIM_CACHE_WORLD = world;
+  SIM_CACHE_TICK = world.tick;
+  const out = simulate(p, wps, afterEndOf(p), p.x, p.y, v, leg, wait, rr.plant * DT, rr.vHold, horizon);
+  SIM_CACHE = null;
+  SIM_CACHE_WORLD = null;
+  return out;
 }
 
 /**
@@ -638,7 +730,9 @@ export function timeToBreak(world, idx) {
   const p = world.players[idx];
   const rr = p && p.brain ? p.brain.rr : null;
   if (!rr || rr.done || rr.tracking || rr.scr === 2) return Infinity;
+  SIM_UNTIL_BREAK = true;
   const s = simulateLive(world, p, rr, 20, -1);
+  SIM_UNTIL_BREAK = false;
   return s.tBreak >= 0 ? s.tBreak : Infinity;
 }
 

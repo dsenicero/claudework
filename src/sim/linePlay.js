@@ -183,6 +183,10 @@ const SLIDE_STEP = 0.6; // lateral first step of a sliding lineman (yd)
 const DOWN_DEPTH = 2.0; // a defender aligned this close to the ball (yd) counts as "on the line"
 const BOX_DEPTH = 7.5; // ... and this close as a box linebacker (a potential blitzer)
 const THREAT_OBS_TICKS = 10; // the protection reads who is coming from the picture 1/6 s ago
+const SLIDE_BACK_YD = 3.4; // an uncovered slide blocker comes back for a rusher at most this far behind his gap (yd) ...
+const SLIDE_BACK_COST = 2.5; // ... as a worse fit than anything in front of him
+const SWAP_FIT_MAX = 9; // a lineman takes over the back's rusher only when his own cost for that man is below this
+const IDLE_BACK_RECOG_MUL = 1.5; // a free back needs this multiple of his recognition time to take a rusher a lineman has called
 const DECLARE_TICKS = 36; // by 0.6 s a man on the line has shown whether he is rushing
 const GETOFF_FRAC = 0.8; // share of his reaction time a rusher needs to get off on the snap
 const LANE_DEPTH = 0.4; // rush-lane landmark this far behind the line (yd)
@@ -206,6 +210,8 @@ const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const OBS2 = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const BOBS = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, released: false, state: '', holder: -1, lookX: 0, lookY: 0, age: 0, ticks: 0 };
 const COST = new Float64Array(OFFENSE_COUNT * W);
+const COST0 = new Float64Array(OFFENSE_COUNT * W); // the matrix before the greedy match consumed it
+const TAKEN = new Uint8Array(W); // rusher idx -> matched this tick
 const BT = new Int8Array(W); // blocker idx -> rusher idx matched this tick (-1 none)
 const AVAIL = new Uint8Array(W);
 const THREAT = new Uint8Array(W);
@@ -828,7 +834,12 @@ function pairCost(world, line, b, lp, t, q) {
     if (own) cost -= 6;
   } else if (lp.kind === 'zone') {
     const off = e.y - lp.gapY;
-    if (off * line.slide < -1.4) return BIG; // behind his slide: the next man's gap (or the back's)
+    if (off * line.slide < -1.4) {
+      // behind his slide: the next man's gap (or the back's) - until the rush has declared. A slide man whose own
+      // gap has stayed empty then looks back for work: the nearest rusher coming through behind him.
+      if (world.tick - world.snapTick < DECLARE_TICKS || off * line.slide < -SLIDE_BACK_YD) return BIG;
+      cost += SLIDE_BACK_COST;
+    }
     cost += 1.2 * Math.abs(off);
     if (Math.abs(off) < 1.0) cost -= 4;
   } else {
@@ -885,6 +896,11 @@ export function updateBlockers(world) {
       COST[row + t] = pairCost(world, line, b, b.brain.lp, t, q);
     }
   }
+  for (let i = 0; i < nOff; i++) {
+    const row = i * W;
+    for (let t = OFFENSE_COUNT; t < n; t++) COST0[row + t] = COST[row + t];
+  }
+  for (let t = OFFENSE_COUNT; t < n; t++) TAKEN[t] = 0;
   for (;;) {
     let bi = -1;
     let ti = -1;
@@ -903,7 +919,46 @@ export function updateBlockers(world) {
     }
     if (bi < 0) break;
     BT[bi] = ti;
+    TAKEN[ti] = 1;
     for (let i = 0; i < nOff; i++) COST[i * W + ti] = BIG;
+  }
+  // One round of sorting it out ("I've got him, you take the next one"): a rusher nobody was matched to goes to a
+  // blocker who can reach him when a blocker with nothing to do can take over that man's rusher instead.
+  for (let t0 = OFFENSE_COUNT; t0 < n; t0++) {
+    if (!THREAT[t0] || TAKEN[t0] || players[t0].engagedWith >= 0) continue;
+    let done = false;
+    for (let b1 = 0; b1 < nOff && !done; b1++) {
+      const t1 = BT[b1];
+      // (only a back trades: he is the adjuster of the protection, and only for a lineman who is a real fit)
+      if (!AVAIL[b1] || t1 < 0 || players[b1].brain.lp.kind !== 'back' || COST0[b1 * W + t0] >= BIG * 0.5) continue;
+      for (let b2 = 0; b2 < nOff; b2++) {
+        if (!AVAIL[b2] || BT[b2] >= 0 || players[b2].pos !== 'OL' || COST0[b2 * W + t1] > SWAP_FIT_MAX) continue;
+        BT[b1] = t0;
+        BT[b2] = t1;
+        TAKEN[t0] = 1;
+        done = true;
+        break;
+      }
+    }
+  }
+  // A back left with nobody does not stand and watch: he steps to the most dangerous rusher who is still loose, even
+  // one a lineman has called (a lineman "matched" to a blitzer running around him may never get there; if he does,
+  // the two of them have him).
+  for (let b1 = 0; b1 < nOff; b1++) {
+    if (!AVAIL[b1] || BT[b1] >= 0 || players[b1].brain.lp.kind !== 'back') continue;
+    const row = b1 * W;
+    let bt = -1;
+    let bc = BIG * 0.5;
+    for (let t = OFFENSE_COUNT; t < n; t++) {
+      if (!THREAT[t] || players[t].engagedWith >= 0) continue;
+      // (a rusher somebody else has called takes him longer to sort out: IDLE_BACK_RECOG_MUL x his recognition time)
+      if (TAKEN[t] && tick - line.since[t] < players[b1].brain.lp.recog * IDLE_BACK_RECOG_MUL) continue;
+      if (COST0[row + t] < bc) {
+        bc = COST0[row + t];
+        bt = t;
+      }
+    }
+    if (bt >= 0) BT[b1] = bt;
   }
   for (let t = OFFENSE_COUNT; t < n; t++) HELPED[t] = -1;
 
