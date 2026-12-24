@@ -10,14 +10,17 @@
 //       check time he is still in the backfield while the pure route runner is already well on his way;
 //   (c) role 'check_release' with a six-man pressure (two blitzing linebackers: one more rusher than the five linemen
 //       can take): he has a man to block, so he stays in - he does not release into the route, and he is seen
-//       actually engaging a rusher. Without the blitz the very same back does release.
+//       actually engaging a rusher. Without the blitz the very same back does release. (Against six rushers a
+//       quarterback with receivers throws hot in about 1.2 s - before the check time is even over - so for (c) the
+//       four receivers wear ineligible numbers and the back is not a read: the ball stays in the pocket long enough to
+//       see what the back does. The defence cannot know that.)
 // A simulator that lets the back "count" as a protector while his marker runs the route fails (a) and (c); one that
 // ignores the check fails (b).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DT, defaultPlay, slowQb, withRoute, withRole, withoutRead, withOverrides, withCoverage, clonePlay, trace, runPlay,
+  DT, defaultPlay, slowQb, routeLab, withRoute, withRole, withoutRead, withOverrides, withCoverage, clonePlay, trace, runPlay,
   lastHeldTick, cleanRouteTick, firstTick, releaseTickOf, eventTick, recIdx, seedList, mean, fraction, fmt, ticksOf,
 } from './helpers.js';
 
@@ -115,9 +118,20 @@ test('rule 7b: check-release costs the check time - he crosses the line at least
 });
 
 test('rule 7c: with a six-man pressure the check-release back stays in and blocks; without it he releases', (t) => {
-  const base = slowQb(withoutRead(withBackRoute(defaultPlay(), 'check_release', CHECK_SEC), 'RB'));
-  const calm = base;
-  const blitz = sixManPressure(base);
+  const withBack = withBackRoute(defaultPlay(), 'check_release', CHECK_SEC);
+  const backCfg = withBack.offense.players.find((q) => q.id === 'RB');
+  // route lab for the four receivers; the back keeps his real number, role, route and protection rule
+  const lab = (play) => {
+    const p = routeLab(play, ['X', 'Z', 'H', 'Y']);
+    const rb = p.offense.players.find((q) => q.id === 'RB');
+    rb.role = backCfg.role;
+    rb.route = clonePlay(backCfg.route);
+    rb.block = clonePlay(backCfg.block);
+    return p;
+  };
+  const calm = lab(withBack);
+  const blitz = lab(sixManPressure(withBack));
+  assert.equal(blitz.offense.players.find((q) => q.id === 'RB').role, 'check_release');
   // premise: the pressure really is six rushers
   const rushers = blitz.defense.players.filter((d) => d.assignment.type === 'rush' || d.assignment.type === 'blitz').length;
   assert.equal(rushers, 6);

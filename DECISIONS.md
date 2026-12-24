@@ -154,3 +154,234 @@ Design choices, simplifications and known limitations. Each area appends a secti
 - **Known, deliberately left for Phase 2 (baseline stubs, not data errors):** the stub line never picks up a second-level blitzer
   (zone blitz / Cover 0 blitz sack nearly every time), first read is fixed at 2.5 s, pursuit after the catch is naive (long YAC).
   The kinematics note about re-anchoring core `accel` is still open (kinematics maps it; behaviour is calibrated either way).
+
+## Route runner (src/sim/routeRunner.js)
+- **Cuts are speed plans, never direction flips.** Sharp: brake (kinematics `arriveSpeed`) to `min(legTop x d.cutSpeedRetention,
+  maxCornerSpeed)`, plant for `plantTimeForCut(d.plantTime, angle)` x a technique factor (1.7 at cut skill 0 .. 0.3 at 1), keep
+  only 50..100 % of the cut speed through the plant, then redirect at no more than the cut speed until kinematics has swung the
+  momentum round. Round / speed cuts start the turn `lead` yd early (max 2.5 / 4 yd) and follow a carrot down the new leg, keeping
+  50 % / 85 % of the gap between the sharp-cut speed and full speed: a faster arc that drifts inside the drawn corner.
+  Direction changes under 0.2 rad are not breaks.
+- **Press release is a contact contest, not a dice roll:** jam time = clamp(0.3 + 0.9 x (pressSkill - releaseVsPress), 0, 0.9) s
+  while the bodies stay within 1.6 yd, speed capped at 3..23 % of top speed, stem pushed 0.1..1.1 yd wide. It uses the true
+  position / `d.pressSkill` of the defender he is touching (like the other contact resolvers). Only a free defender within 1.5 yd,
+  in his way, within 3.5 yd of the snap spot and not charging upfield counts. Simplification: no hand-fighting moves, no draw.
+- **Option routes:** one seeded draw per option route (wrong-read probability 0.3 x (1 - optionReadSkill)^1.5, x1.6 on an ambiguous
+  picture, logged with prob / roll). The read is taken about a braking distance before the break from perception samples
+  0.5 x recognitionTime older than his reaction time. "Man" is inferred physically (a defender within 5 yd moving with him), never
+  from assignments. The quarterback gets his own read (`expectedOption`), so miscommunication is possible.
+- **Check-release:** minimum 0.6 s in protection even if the route has no delay; no release once the ball is gone.
+- **Ball in the air:** the receiver nearest the landing point predicted from HIS delayed view of the flight (within 14 yd) plays it;
+  nobody reads the passer's aim point or target. Simplification: no jump / dive modelling here (catch.js owns the catch).
+- **Scramble drill** thresholds: deeper than 14 yd comes back ~7 yd, shallower than 6 yd runs with the quarterback, in between
+  slides with him; after a 0.3 x recognitionTime + reaction delay. Past the line of scrimmage everybody blocks.
+- **Snap-on-motion** men pace themselves to the snap count (the offense knows its own count) and get no get-off delay.
+- `projectRoutePosition` is a 1/30 s forward simulation along the drawn path (not the arc), so it is exact on stems (well under
+  1.5 yd over 0.5 s) and approximate (about a yard) inside a round cut.
+- **Ball / catch (phase 2, `notes/ball.md`).** Flight = gravity + quadratic drag + a simplified wind side force, one integrator
+  shared by the flight, the launch solver (bisection, lands on the aim point with drag) and `predictLanding`. Execution error is
+  physical: yaw / pace / pitch errors at the launch (6 uniform draws per throw, not the 4 in SUBSYSTEMS). Ball-physics defaults
+  were left alone: 99 thp carries ~61 yd, 50 thp ~44 yd; the limit is `throwVelMax`, not drag.
+- **Catch point simplifications (honest list).** One attempt per player per throw; a deflection's new velocity is a deterministic
+  function of the touch geometry (no extra draw), so two identical tips fly identically. "Seeing the ball" is a gaze cone plus
+  reaction time, not a head-turn animation; a receiver counts as looking back when the passer is within 130 degrees of his heading.
+  Feet in bounds = the catcher's body inside the lines now and 0.05-0.15 s later (agility), no two-feet model. The hit at the
+  catch lowers the catch probability (closing speed, `hitPower`, timing) rather than being a separate collision. Clean-catch
+  curve retuned to `0.995 - 0.42 (1 - hands)^1.8` (cth 90 > 95% on an uncontested accurate ball).
+- **Accuracy bucket by depth as well as air distance.** `ball.throwBall` looks the aim sigma up at (air distance + depth past the
+  line) / 2, so a wide hitch is a "short" throw (`sac`) although it flies 20+ yd. The sigma is still the miss in yards at the target.
+
+## Simulation Integrity suite (tests/integrity, one file per rule) + src/analysis/montecarlo.js
+- **Black-box only:** the suite drives PlayConfig builders, `createWorld / step / runPlay / runPlayLight`, recordings, public events
+  and results; it never reads brain scratch. Statistical rules use fixed seed lists (8-60 seeds), paired by seed.
+- **"Route lab" for anything that needs the ball held** (rules 1, 2, 3, 6a, 7c, 8, parts of 11): the observed receivers wear
+  ineligible numbers and the rest block, so the quarterback has no throw. Reason: the real quarterback throws hot in ~1.2 s against
+  pressure and a completion to a team-mate legitimately ends everybody's route; a "slow quarterback" was not enough.
+- **Rule 4 control is 10 yd off the lane, not 8:** at 8 yd a zone linebacker reading the quarterback's eyes still jumps the lane in
+  about a quarter of the seeds (the rule at work, but not a clean control). The lane event must NAME the parked linebacker; a rusher
+  with his hands up closing a lane for a moment is a different, legitimate lane event.
+- **Rule 6 uses controlled line talent** (OL pass-block ratings 90 vs rush ratings 75, man protection spelled out) so that the
+  blocked baseline is a clean pocket; the premise is asserted. With the stock ratings and the back released, the blocked baseline
+  was already disrupted in ~80 % of seeds, which hides the contrast the rule is about.
+- **Rule 11:** 42 of 43 attributes are verified through full simulation (one experiment each, attribute 40 vs 95, same play and
+  seeds, margin a coach would notice); `rbk` (run blocking) is derive()-only because the prototype has no run plays.
+  Thresholds were NOT relaxed for experiments the current tree fails; those are listed in the suite's report for the integrator.
+- **Monte Carlo:** "explosive" = completion or scramble of >= 20 yd (`EXPLOSIVE_YARDS`). Every statistic comes from
+  `aggregate(rows)` over completed-play rows; a cancelled batch reports exactly the completed rows. The async runner's only use
+  of a host timer is to yield to the event loop between chunks (never for simulation timing).
+
+## UI foundation (src/ui, docs/UI_GUIDE.md, tests/ui)
+- **Contract:** panels via `registerPanel`, overlays via `registerOverlay`, play edits via `actions.updatePlay(mutator)`, own
+  state via `store.registerReducer`. Only `store.js` calls the engine (`runPlay` on a clone); replay is recording + cursor and
+  the play / recording are deep-frozen, so a UI module that tries to write to them throws. A source scan in
+  `tests/ui/format.test.js` enforces the module rules for everything under `src/ui`.
+- **Layout switch is one media query** (`max-width: 899.98px` -> mobile shell). Tablets >= 900 px get the desktop layout with
+  narrower sidebars and the scrubber on its own row (900-1280 px). No dedicated tablet layout.
+- **Mobile sheet rises from behind the context bar** (not over it), so the replay transport stays usable while the Decision
+  Log sheet is open. Two snap heights (half / full) plus drag-to-close; no free-height sheet.
+- **Bottom panel has three fixed heights** (s / m / l buttons) instead of a draggable splitter. Sidebars are fixed width.
+- **Desktop ribbon labels are hidden below 1600 px** (the OFF / DEF tags and select contents carry the meaning; labels stay
+  for screen readers). On phones the ribbon is reduced to the coverage select + quick-switch buttons and scrolls sideways;
+  formation / personnel / concept live in the Design sheet.
+- **Draw-route tool:** a tap picks a player only when it lands on his marker (tight radius); anywhere else adds a point. In
+  select mode touch keeps the generous >= 22 px radius. Routes are polyline waypoints with a cut type per point; there is no
+  bezier editing.
+- **Moving a defender is stored as `defense.alignOverrides`** and survives coverage changes; "reset spot" removes it. Offense
+  moves are clamped behind the line and 1 yd inside the sidelines, but formation legality (7 on the line, covered tackles) is
+  NOT auto-repaired: pressing Run on an illegal formation simulates nothing and shows the first validation message as a toast.
+- **Auto play name** follows formation / concept / coverage until the user renames the play (fixed: a rename inside
+  `updatePlay` used to be overwritten).
+- **`compare` slot is state only** (`captureCompare` / `clearCompare`); the side-by-side UI is for the analysis engineer.
+- **Known gap:** after a very fast flick on the sheet handle, Chromium may swallow the next tap (fling tap-suppression). Seen
+  only with synthetic CDP touches; the smoke helper pauses before lifting the finger. Not reproduced by hand (no device here).
+- **Smoke checks never assert a specific play outcome** (the sim is still being tuned by others); they assert that a
+  recording exists, the badge shows the store's result text, and a same-seed coverage switch re-runs.
+
+## Line play (src/sim/linePlay.js: protection, pass rush, pocket; tests/line)
+- **The contest is continuous, not a roll per rep.** Bull rush = force ratio (powerRush x momentum at contact x fatigue vs
+  anchor) driving the PAIR toward the quarterback; finesse = lateral offset the blocker has to mirror (finesseRush vs
+  mirrorSkill), edge lost beyond his reach; shed progress accumulates from shedRate x (move skill / technique)^1.7. Randomness:
+  the per-play `player.variance.rush` plus ONE seeded rep-quality draw per lock-up (sigma 0.16 x `play.variance.rush`), and one
+  draw per sack attempt against a probability built from geometry and attributes.
+- **Calibration (pocket lab, quarterback holds the ball, 40 seeds):** default four-man rush 2.9 s mean to pressure
+  (`PRESSURE_EVENT_LEVEL` 0.5); elite line / weak rush: no pressure inside 5 s; weak line / elite rush 1.35 s; an unblocked
+  end is flagged at ~1.1 s and reaches a 7-yd drop at 1.7-2.0 s.
+- **Recognition is where blocking awareness (bwr) is paid for.** Rushers a blocker did not count before the snap cost
+  `0.04 + 0.75 x (1 - pickupAwareness)` s to pick up (less for his declared linebacker / a zone blocker's gap); coming off a
+  double team costs 0.7 of that again. A blocker with less than 0.45 s on his man at contact is "unset": the rusher starts with up
+  to 0.75 shed progress and the block is up to 50 % weaker for about a second; turned to at the last instant a rusher at speed
+  runs by (`rush_win` how `unseen`). Against a four-man rush that was counted before the snap bwr changes nothing - by design.
+- **Counter moves are real:** a stalled rusher (< 0.22 shed/s) switches move when the other is not hopeless, keeps 70 % of his
+  progress and gets a decaying change-up edge (30 %, reduced by the blocker's awareness). The baseline could never counter
+  because the better move was always the one already chosen.
+- **Piles.** A loose rusher steers around bodies that are already locked up (side kept for 0.4 s), and one wedged against an
+  occupied blocker's shoulder knifes through: the occupied pair gives way at 1.2 yd/s x power / anchor. Without this an A-gap
+  blitzer could stand behind two engaged pairs for seconds. Simplification: no real second-rusher-on-one-blocker contest.
+- **Backs in protection** set on the rusher -> quarterback line 2.6 yd in front of the quarterback instead of running up the
+  line at the blitzer (they used to miss a fast rusher by half a yard most of the time).
+- **Honest protection busts stay busts.** Half slide away from a two-man overload leaves the back with two; full slide puts the
+  back on a defensive end (he lasts about a second). No hot-read fix inside line play: that is the quarterback's job.
+- **Pressure telemetry is ground truth** (`world.qb.pressure`, `world.line.pocket`, `metrics.rusherTime / rusherFree`); "front"
+  is within 0.45 rad of straight ahead or less than a yard to either side, else left / right = edge. A loose rusher counts as
+  covered only after a blocker has stayed in his path for 0.15 s (no flicker), and never inside 2.2 yd.
+- **Sack range slider:** reach = `tackleRange x P.sackRange`, floored at body contact + 0.08 yd (at 0.4-0.7 the slider used to make
+  the quarterback untouchable because bodies cannot overlap). Rushers who are within 5 yd when they see the ball come out keep
+  coming for 0.4 s (late hits, `qbHitTick`), the rest chase the ball.
+- **Stunts:** `assignment.stunt = { lane, delay }` is honoured, but the front library does not emit any yet.
+- **Left engaged on a dead ball:** pairs still locked when the play ends on the same tick (sack, incompletion) keep
+  `engagedWith`; nothing reads it after the whistle.
+
+## Quarterback (src/sim/qbBrain.js, src/sim/qbEval.js, tests/qb)
+
+- **No omniscience, enforced twice:** both files see defenders only through `perception.observe` (plus a vision cone with
+  last-seen memory) and never touch assignments / the coverage call; `tests/qb/hygiene.test.js` scans the source and also
+  scrambles every defender's hidden assignment without moving anybody and requires an identical decision sequence.
+  `evaluateTarget(..., { omniscient: true })` exists for post-play analysis only; the brain never passes it.
+- **Defenders are modelled generically from what is visible** (position, velocity, body): one reaction time, one burst curve
+  (exponential, tau 0.35 s, top 1.2 x a generic closing speed), half of the wind-up counted as "he reads the passer". The QB
+  does not know a defender's speed or reaction ratings. Consequence: he is slightly conservative against slow defenders and
+  slightly optimistic against elite ones.
+- **Undercut path:** separation at arrival is measured to the last 5 yd of the ball's path, not only to the catch point, and
+  interception risk grows with the time the ball is "on show" (wind-up share + flight beyond 0.7 s). Added after comebacks
+  to the boundary were being jumped at 15-20 %; accepted interception risk is `(0.03 + 0.09 * riskTolerance) * qbRiskScale`.
+- **Throwing lane is space AND time:** a defender blocks when he can get a hand on the ball where it passes him (reach from
+  height + arm length + a small jump, lateral slide limited by the time the ball needs to reach him). Rushers at the line are a
+  separate class (narrow, no slide, hands up). A touch pass over an underneath defender is tried before the read is given up;
+  it costs flight time, which the same evaluation charges against the window.
+- **A blocked lane decides a read only when the throw is nearly on** (after the break, within 0.9 s of it, or the defender is
+  settled there at < 2.5 yd/s). Earlier the "lane" points at a spot the receiver reaches seconds later and a defender running
+  through it is in transit; logging that as lane_blocked produced false rule-4 events.
+- **No throws to a stem:** before the break a route is only thrown inside the passer's anticipation lead (derived
+  `anticipationLead` x plan slider, 0.4-1.6x). Otherwise the reason is `pre_break` and he waits (first read: up to 1.8 s of
+  patience) or moves on.
+- **Pre-snap read happens on the snap tick** (not 0.5 s earlier) so that nothing is emitted before the snap; it uses only the
+  alignment picture (deep count, cushions, box, rush threats). Post-snap he confirms at 0.42-0.62 s and takes one more glance
+  at 1.0 s that only asks "is the deep middle occupied" (a head count of deep players is meaningless once zones have sunk).
+  A changed shell costs 0.12-0.52 s by read skill, x1.4 when caught late. Known side effect: Tampa 2's middle runner is read
+  as a late rotation to single-high (which is what it looks like) and costs him the same re-set time.
+- **Hurry noise is a hash of tick and target, not an RNG draw,** so evaluating a target (UI, analysis, `evaluateAllTargets`)
+  never advances `world.rng` and cannot change the play.
+- **Sticks:** on 3rd / 4th down an open throw short of the marker is passed up once ("defer") while a later read can get the
+  first down; if nothing better shows he comes back to it. The value multiplier also rewards a catch in the end zone.
+- **Throwaway = intentional-grounding-safe by construction** (outside the pocket or toward an eligible receiver's area); the
+  grounding rule itself is not simulated.
+- **Not done / honest gaps:** no pump fakes, no look-offs beyond the eyes following the progression, no audibles or protection
+  changes from the pre-snap read (it only orders reads / picks the side), scramble is run-or-throwaway (no throw on the run
+  to a scramble-drill receiver beyond the normal evaluation). Versus two-deep zones the default Dagger call checks down a lot
+  (about two thirds of throws go to the back) because the generic defender model rates the dig window as marginal.
+
+## After the catch: carrier.js / pursuit.js (tests/yac)
+- **Tackle = one logged draw.** `tackleProbability` is a logistic (base 2.05) of tackler skill (tak/oft, carrying the
+  `tackleDifficulty` exponent from `derive`) against the carrier's better answer (elusiveness or break-tackle), approach
+  angle, relative momentum (mass x speed, hit power), tackler control, depth into his reach, fatigue, balance and help. It is
+  soft-squashed into [0.04, 0.975] (0.996 with help) so every attribute still matters at the extremes. Measured 1-on-1 in the
+  open field (all-70 players): ~8% of attempts fail; tackler 40 -> 99: 12% -> 5%; carrier 40 -> 99: 6% -> 13.5%; elite
+  runner vs poor tackler ~21%, the reverse ~4.5%.
+- **Going down is physics, not a ruling.** A made tackle is an inelastic collision: both bodies take the momentum-weighted
+  velocity and the carrier is down FALL_SEC later; the spot is where he lies (250 lb into a 185-lb DB falls ~0.5 yd forward,
+  the reverse ~0). No separate forward-progress spot, **no fumbles**.
+- **Broken / missed tackles** cost the carrier speed and balance (he asks for less speed until `player.balance` recovers);
+  the tackler is shed to the side and stunned ~1.1-1.7 s. Last-ditch dives (out of reach, losing ground or stuck a step
+  behind for 0.3 s) are allowed and fail often by design - they push the all-attempt failure rate on real plays to ~15-20%.
+- **Pursuit is perception-only:** delayed carrier state, conversion delay of one reaction time (35% of it for a defender
+  already playing that man, more when he could not see the catch), lead fraction from pur/awr (capped at 1: over-leading
+  opened the cutback), anticipation of the carrier's acceleration, an accel-aware intercept, a cut-off mode when no
+  intercept exists, force / inside-out / last-man / chase leverage.
+- **Carrier:** lanes scored from perceived defenders only (generic pursuit speed - he does not know ratings); a man about to
+  run into him counts as contact in every lane; for `CATCH_SECURE_SEC x (1.5 - hands)` after the catch he runs at 82% speed
+  (securing the ball), and a hit inside 0.8 s of the catch is easier to finish. Both are deliberate "catch tax" simplifications
+  that replaced the 60-yd catch-and-run on shallow crossers.
+- **Quarterback:** `carrier.runWithBall` gives a scrambling QB lanes and a slide (contact within ~1 s and the man inside
+  4.5 yd, or anybody inside 2.6 yd). qbBrain currently runs its own scramble/slide and does not call it; the path is tested
+  synthetically only.
+- **Stalk blocks** exist only for an interception returner's team-mates; receivers downfield after a catch stay with
+  routeRunner (no downfield blocking by the offense after a completion).
+- **Where it stands (default play, 100 seeds per coverage, numbers move as other modules change):** median YAC cover 3 ~7,
+  cover 1 ~5, cover 2 ~7.5, tampa 2 ~12, quarters ~13 yd; catch-and-run touchdowns 0-1 per 100. YAC against soft zones is
+  still on the generous side (defenders 6-9 yd off at the catch and equal-speed tail chases); a defender in tight trail
+  (1.2 yd) with no help brings the receiver down at once only ~60% of the time in the synthetic scene.
+
+## Coverage: coverageBrain.js / matchRules.js (tests/coverage)
+- **Information model.** A defender knows an opponent only as `perception.observe()` gives him (position / velocity one
+  reaction time ago, velocity noise from `perceptionNoise`) and believes he is at *seen position + seen velocity x age*
+  (dead reckoning). Release reads in matchRules use the same believed position, so a receiver running straight is read
+  "vertical" as he passes the carry depth, while any change of direction is invisible for one reaction time. Zone defenders
+  notice receivers only inside their vision cone or an awr-sized "feel" radius.
+- **Man.** Cut = the seen direction leaves the stem by more than 35 degrees (the reference holds while he bends, so the
+  rounded cuts of routeRunner count) or a runner who sits down. Then: freeze on the old stem for
+  0.4 x routeRecogTime x variance.recognition, then - if he is already turned and running - a speed turn of
+  0.5 x plantTime + 0.22 x (1 - manSkill) s, then drive. One seeded bite draw per recognised break (max 2 per receiver):
+  a bite is an overcommit to that break at 80% of the receiver's pre-cut speed (this is what a double move punishes), not a
+  canned animation. One seeded wrong-leverage draw at the snap (awr). Off-man gives up 0.5 yd of cushion per yard of stem
+  down to 3 yd and sits instead of backing away from a receiver who throttles down. Kinematics turns in wide arcs at speed,
+  so the brain plants (stop intent) before reversing direction - a brain-level stand-in for a plant step. On a 12-yd dig a
+  solid off corner starts driving ~0.7 s after the break (0.3 s of that is seeing a rounded cut become a cut).
+- **Zone.** Landmark drop, then: deep players stay over the deepest threat and split two verticals; underneath players sink
+  under a route behind them, wall a crosser where he is GOING (lead 0.05 + 0.5 x zoneSkill s), flat players leave the
+  curl for a route in the flat. Zone skill is modelled as anticipation (how early a route heading into the zone is picked
+  up: 0.2 + 0.7 x zoneSkill s ahead) plus tighter sink / squeeze. QB-eye lean = zoneBreakAggression x (1.5 + 5 x zoneSkill)
+  yd, ramped in 0.6-1.2 s after the snap, x 1.8 on a perceived windup; it never pulls an underneath defender against the
+  motion of the route he is walling (the robber is the exception). Zone exchange: a receiver seen leaving the zone is passed
+  to the next zone with one seeded communication draw (awr / dis / prc x defCommErrorRate); a blown call leaves the receiving
+  defender blind to that receiver for ~1 s. Corners do not travel with motion in zone; a man defender follows it.
+- **Match rules** are data from `defense/coverages.matchRuleSpec` played by a small rule engine: numbering from the snap
+  alignment, one read per defender latched after `matchRecognitionTicks` (0.7 x recognition / route-recognition time),
+  conversions replace `player.assignment` (mode / targetId / trigger). Simplifications: one hook defender; pass-offs go to a
+  same-side defender except to the hook; a call to a defender who already has that receiver is logged without a draw; a
+  walled crosser is released by distance from the rule's landmark; the "solo" trips check is played by the weak safety only
+  (poach #3 at 0.75 x carry depth); banjo re-numbers #1 / #2 once, inside 2.2 s and the carry depth; a sinking MOD corner
+  takes #2 only if he comes within 4 yd of the corner's landmark width (a seam stays with the safety) and re-locks #1 if he
+  turns back up. An out that breaks at the top of a short vertical stem is first read as vertical by the apex / seam-curl-flat
+  player (their carry depth is short) - he recovers late; that is intended, not a bug.
+- **Ball in the air.** Break after the defender's own reaction time and only once he has seen the ball (a trail-man with his
+  back turned reacts off the receiver's hands, ~0.4 s before arrival, a little earlier with ball skills). Landing point is
+  estimated from the observed flight (never the aim point). Undercut if he can arrive within a ball-skill margin, otherwise
+  drive through the catch point; a defender under a low flight path steps into the lane.
+- **Tests.** tests/coverage: man, zone, match, ball, integrity (rule 8). The real-play rule-8 tests found that the
+  quarterback's eyes and drop differ slightly from tick ~27 when only FUTURE waypoints differ (he knows the routes): zone
+  defenders may use that one reaction time later, so the byte-identical guarantee is asserted against "anything observable"
+  (bodies, eyes, windup, ball) and, for man defenders, against the receivers' bodies for the whole shared stem (> 1 s).
+- **Knock-on effects seen in other suites (not mine to edit):** with underneath defenders now walling the stock shallow
+  cross, YAC in the rule-11 `catchAndRun` lab is ~1-2 yd (was ~7 with frequent 25-yd runs), which leaves the `pur` / `tak`
+  sensitivity cases no room (they were noisy before as well: one long run decides the mean). The cases for `mcv`, `rrc`,
+  `zcv`, `rea`, `prc`, `prs`, `rcv`, `bsk` pass.

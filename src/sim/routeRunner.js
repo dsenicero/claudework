@@ -99,15 +99,19 @@ export const GETOFF_FRAC = 0.4;
 export const PRESS_RANGE = 1.5;
 /** The jam lasts only while the two stay within this distance (yd). */
 export const JAM_CONTACT_RANGE = 1.6;
-/** A press can only start this long after the release (ticks). */
+/** A press can only start this long after the release (ticks) ... */
 export const PRESS_WINDOW_TICKS = 72;
+/** ... and only while he is still within this distance (yd) of his snap spot: a jam happens at the line. */
+export const PRESS_ZONE = 3.5;
+/** A defender moving upfield into the backfield faster than this (yd/s) is rushing, not jamming. */
+export const PRESS_RUSH_SPEED = 2.5;
 /** Jam duration (s) = clamp(PRESS_BASE_SEC + PRESS_SWING_SEC x (pressSkill - releaseVsPress), 0, PRESS_MAX_SEC). */
-export const PRESS_BASE_SEC = 0.22;
-export const PRESS_SWING_SEC = 0.6;
-export const PRESS_MAX_SEC = 0.75;
+export const PRESS_BASE_SEC = 0.3;
+export const PRESS_SWING_SEC = 0.9;
+export const PRESS_MAX_SEC = 0.9;
 /** Speed cap while jammed = maxSpeed x (JAM_SPEED_MIN + JAM_SPEED_SWING x win), win = clamp01(0.5 + rel - press). */
-export const JAM_SPEED_MIN = 0.06;
-export const JAM_SPEED_SWING = 0.3;
+export const JAM_SPEED_MIN = 0.03;
+export const JAM_SPEED_SWING = 0.2;
 /** Extra width (yd) he is forced round the defender while jammed = PRESS_WIDEN_MIN + PRESS_WIDEN_SWING x (1 - win). */
 export const PRESS_WIDEN_MIN = 0.1;
 export const PRESS_WIDEN_SWING = 1.0;
@@ -914,16 +918,30 @@ function decideOption(world, p, rr) {
 // Pre-snap motion
 // ---------------------------------------------------------------------------------------------------------------------
 
+// The motion man runs his ball-frame path at world.MOTION_SPEED once everybody has been set for PRESNAP_SET_TICKS.
+//   shift-type motion (snapOnMotion false): he stops ON the last point and is set (state 'stance') before the snap.
+//   snap-on-motion: he knows the count (world.snapTick is his own team's snap), so he paces the last stretch to be AT the
+//     last point (his snap spot, player.homeX / homeY) on the snap, still moving, and keeps running along the motion
+//     if the snap is late - he never stops or doubles back.
 function runMotion(world, p) {
   const mo = p.brain.mo;
-  if (!mo || mo.done) return;
+  if (!mo) return;
+  if (mo.done) {
+    p.state = 'stance';
+    return;
+  }
   if (world.tick < PRESNAP_SET_TICKS) return;
   const pts = p.motion.points;
+  if (!Array.isArray(pts) || pts.length === 0) {
+    mo.done = true;
+    return;
+  }
+  const last = pts.length - 1;
   let tx = world.losX + pts[mo.i].dx;
   let ty = world.ballY + pts[mo.i].dy;
   let dx = tx - p.x;
   let dy = ty - p.y;
-  if (mo.i < pts.length - 1 && dx * dx + dy * dy < 1) {
+  if (mo.i < last && dx * dx + dy * dy < 1) {
     mo.i++;
     tx = world.losX + pts[mo.i].dx;
     ty = world.ballY + pts[mo.i].dy;
@@ -931,13 +949,65 @@ function runMotion(world, p) {
     dy = ty - p.y;
   }
   p.state = 'motion';
-  if (mo.i === pts.length - 1) {
-    if (p.motion.snapOnMotion) setIntent(p, tx, ty, MOTION_SPEED, 'run');
-    else arriveIntent(p, tx, ty, MOTION_SPEED, 'run', p.x + 10, p.y);
-    if (!p.motion.snapOnMotion && dx * dx + dy * dy < 0.04) mo.done = true;
-  } else {
-    setIntent(p, tx, ty, MOTION_SPEED, 'run');
+  if (!p.motion.snapOnMotion) {
+    if (mo.i === last) {
+      arriveIntent(p, tx, ty, MOTION_SPEED, 'run', p.x + 10, p.y);
+      if (dx * dx + dy * dy < 0.04 && p.speed < 0.5) mo.done = true;
+    } else {
+      setIntent(p, tx, ty, MOTION_SPEED, 'run');
+    }
+    return;
   }
+  // snap on the motion: path left to the snap spot against the time left on the count
+  let left = Math.sqrt(dx * dx + dy * dy);
+  for (let k = mo.i; k < last; k++) {
+    const ex = pts[k + 1].dx - pts[k].dx;
+    const ey = pts[k + 1].dy - pts[k].dy;
+    left += Math.sqrt(ex * ex + ey * ey);
+  }
+  const secs = (world.snapTick - world.tick) * DT;
+  let pace = MOTION_SPEED;
+  if (secs > 0.05 && left / secs < pace) pace = left / secs;
+  if (pace < 0.5 * MOTION_SPEED) {
+    // far too early to go: wait in his stance so that he is at motion pace on the snap
+    const lead = left / (0.8 * MOTION_SPEED) + 0.45; // run time at a comfortable pace + the time to get going
+    if (p.speed < 0.5 && secs > lead) {
+      p.state = 'stance';
+      stopIntent(p, p.x + 10, p.y);
+      return;
+    }
+    pace = 0.5 * MOTION_SPEED;
+  }
+  if (mo.i === last) {
+    // run THROUGH the snap spot along the direction of the motion
+    let ux;
+    let uy;
+    if (last > 0) {
+      ux = pts[last].dx - pts[last - 1].dx;
+      uy = pts[last].dy - pts[last - 1].dy;
+    } else {
+      ux = tx - p.homeX;
+      uy = ty - p.homeY;
+    }
+    let ul = Math.sqrt(ux * ux + uy * uy);
+    if (ul < 1e-6) {
+      ux = dx;
+      uy = dy;
+      ul = Math.sqrt(ux * ux + uy * uy);
+    }
+    if (ul > 1e-6) {
+      const along = (dx * ux + dy * uy) / ul;
+      if (along < 0.5) {
+        // at / past the spot and the ball is not snapped yet: keep going the same way
+        tx = clamp(p.x + (ux / ul) * 4, 1.5, FIELD.LENGTH - 1.5);
+        ty = clamp(p.y + (uy / ul) * 4, 1.5, FIELD.WIDTH - 1.5);
+      } else {
+        tx += (ux / ul) * 3;
+        ty += (uy / ul) * 3;
+      }
+    }
+  }
+  setIntent(p, tx, ty, pace, 'run');
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1022,12 +1092,17 @@ function pressContest(world, p, rr, w) {
   const players = world.players;
   let pr = rr.press;
   if (!pr) {
+    const hx = p.x - p.homeX;
+    const hy = p.y - p.homeY;
+    if (hx * hx + hy * hy > PRESS_ZONE * PRESS_ZONE) return false; // off the line: bodies are kinematics' business
     let best = -1;
     let bestD = PRESS_RANGE;
     let bestCross = 0;
     for (let j = OFFENSE_COUNT; j < players.length; j++) {
       const dfn = players[j];
       if (!dfn || dfn.state === 'down') continue;
+      if (dfn.engagedWith >= 0) continue; // locked up with a blocker: his hands are busy
+      if (dfn.vx < -PRESS_RUSH_SPEED) continue; // charging into the backfield: a rusher going past, not a jam
       const ox = dfn.x - p.x;
       const oy = dfn.y - p.y;
       if (ox * w.dirX + oy * w.dirY < -0.2) continue; // not in his way

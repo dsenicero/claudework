@@ -9,7 +9,10 @@
 //   - LANE version: the MIKE sits in a small custom zone 4 yd downfield EXACTLY on the line from the quarterback's
 //     set point to the spot where Y sits. He is not covering Y (he is 7-8 yd short of him) - he is just in the way
 //     of the ball, the classic "underneath linebacker in the throwing lane".
-//   - CONTROL version: identical, but the MIKE's zone is 8 yd to the side, off the line.
+//   - CONTROL version: identical, but the MIKE's zone is 10 yd to the side, off the line. (Measured while writing the
+//     suite: at 8 yd a zone linebacker who reads the quarterback's eyes still drives into the lane before the release
+//     in roughly a quarter of the seeds and the quarterback pulls the ball down - which is the rule at work, but not
+//     a clean "lane clear" control. At 10 yd he cannot get there.)
 //
 // The rule is proven by the DIFFERENCE between the two versions over many seeds:
 //   control: the quarterback throws his first read, Y, in the large majority of seeds;
@@ -17,8 +20,9 @@
 //            answers are: a different target / no throw, a throw to Y only once the lane has physically cleared
 //            (the linebacker is >= 2 yd off the ball's line at the release), or an arcing throw (touch / lob / high)
 //            over him. A flat throw to Y with the linebacker standing on the line is the failure.
-//   log:     the decision log explains it with a lane-related event about Y in the lane version, and is silent about
-//            lanes to Y in the control version.
+//   log:     the decision log explains it with a lane-related event about Y that NAMES THE LINEBACKER in the lane
+//            version; in the control version no such event names him (a pass rusher with his hands up may still
+//            close a lane for a moment - that is a different, equally physical, lane event).
 // A quarterback who only looks at receiver separation (Y has the same separation in both versions) cannot pass.
 
 import { test } from 'node:test';
@@ -58,7 +62,7 @@ function scenario(mikeOffsetY) {
 }
 
 const LANE = scenario(0);
-const CONTROL = scenario(8);
+const CONTROL = scenario(10);
 
 /** Perpendicular distance from point p to segment a-b. */
 function segDist(p, a, b) {
@@ -80,6 +84,14 @@ function aboutY(e) {
   return e.target === 'Y' || (e.data && (e.data.from === 'Y' || e.data.receiver === 'Y' || e.data.targetId === 'Y')) || /\bY\b/.test(e.text || '');
 }
 
+/** The lane event names the parked linebacker as the body in the lane (in its data or in its sentence). */
+function namesMike(e) {
+  if (/\bMIKE\b/.test(e.text || '')) return true;
+  if (!e.data) return false;
+  for (const k of Object.keys(e.data)) if (e.data[k] === 'MIKE') return true;
+  return false;
+}
+
 function analyse(row) {
   const rec = row.recording;
   const rel = releaseTickOf(row.events);
@@ -92,7 +104,7 @@ function analyse(row) {
     target,
     releaseTick: relEvent ? rel : -1,
     type: relEvent && relEvent.data ? relEvent.data.type : null,
-    laneEventAboutY: row.events.some((e) => isLaneEvent(e) && aboutY(e)),
+    laneEventAboutY: row.events.some((e) => isLaneEvent(e) && aboutY(e) && namesMike(e)),
     clearance: NaN,
     ySeparation: NaN,
   };
@@ -148,11 +160,11 @@ test('rule 4: the decision log explains it - a lane event about the first read, 
   const logged = fraction(lane, (r) => r.laneEventAboutY);
   const falseAlarm = fraction(ctrl, (r) => r.laneEventAboutY);
   t.diagnostic(`lane-related decision event about Y: lane version ${fmt(100 * logged, 0)} %, control ${fmt(100 * falseAlarm, 0)} %`);
-  assert.ok(logged >= 0.85, `only ${fmt(100 * logged, 0)} % of lane-version plays logged a throwing-lane event about Y`);
-  assert.ok(falseAlarm <= 0.15, `${fmt(100 * falseAlarm, 0)} % of control plays logged a blocked lane to Y although nobody is in it`);
+  assert.ok(logged >= 0.85, `only ${fmt(100 * logged, 0)} % of lane-version plays logged a throwing-lane event about Y naming the linebacker`);
+  assert.ok(falseAlarm <= 0.15, `${fmt(100 * falseAlarm, 0)} % of control plays blamed the linebacker for a blocked lane to Y although he is 10 yd off it`);
   // The event is a real QB decision record: timestamped, plain English, with numbers.
   for (const r of lane) {
-    const e = r.events.find((x) => isLaneEvent(x) && aboutY(x));
+    const e = r.events.find((x) => isLaneEvent(x) && aboutY(x) && namesMike(x));
     if (!e) continue;
     assert.equal(typeof e.text, 'string');
     assert.ok(e.text.length > 10, 'the lane event needs a plain-English sentence');

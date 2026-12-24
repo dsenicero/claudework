@@ -26,11 +26,19 @@
 // his pre-snap responsibility after his recognition time (blocking awareness, d.pickupAwareness): that is what makes
 // second-level blitzers, stunts and pass-offs cost time, and what leaves a rusher FREE when the count is wrong.
 // A lineman with nobody to block helps on the nearest engaged rusher (double team); a check_release back with nobody
-// to block is released to routeRunner after his check time (hasBlockingDuty).
+// to block is released to routeRunner after his check time (hasBlockingDuty). Coming off a double team to a new
+// rusher costs recognition time again, and a helper cannot stop a man he has not turned to.
+// A blocker who has had less than SET_SEC on his man at contact is NOT SET (rusher.brain.lp.unset 0..1): he concedes a
+// head start and part of his anchor / mirror for about a second; one who turns at the very last instant to a rusher
+// arriving at speed does not stop him at all (rush_win 'unseen'). This is where blocking awareness is paid for.
+// A back meets his blitzer ON the rusher -> quarterback line a couple of yards in front of the quarterback.
 //
 // RUSH. Get-off after a reaction time, a track through the assigned lane, then to the quarterback as he is PERCEIVED
 // (delayed). A contain rusher keeps outside leverage and closes to the quarterback's upfield shoulder. Nobody in the
-// way = a straight sprint (integrity rule 6).
+// way = a straight sprint (integrity rule 6). A loose rusher works around a pile (bodies already locked up) instead
+// of running into its back, and one wedged against the shoulder of somebody else's block knifes through the gap
+// (the occupied pair gives way at a rate set by his power against the blocker's anchor). When the ball comes out a
+// rusher who is nearly home finishes his rush for a moment (the late hit); the others turn and chase the ball.
 //
 // THE CONTEST (resolveEngagements, true positions: contact is physical). No dice per rep. Every tick, for a locked pair:
 //   bull rush   powerRush (pmv, str, mass) x momentum at contact x fatigue  vs  anchor (anc, str, mass): the force ratio
@@ -38,19 +46,30 @@
 //   finesse     finesseRush (fmv, acc, agi) vs mirrorSkill (ftw, agi): the rusher works toward the blocker's edge; the
 //               blocker slides to stay square. Lateral offset beyond the blocker's reach = the edge is lost.
 //   shed        progress accumulates at shedRate (bsh, str) x (move skill / blocker technique)^k, faster with leverage
-//               (edge) or while the blocker is being walked back; a counter move keeps only part of it.
+//               (edge) or while the blocker is being walked back. A stalled rusher counters with his other move:
+//               he keeps COUNTER_KEEP of his progress and gains a short change-up edge that the blocker's awareness
+//               reduces.
 // One seeded draw per lock-up (rep quality, a few percent, scaled by play.variance.rush) plus the per-play
 // player.variance.rush are the only randomness. A second blocker adds his resistance (double team).
 // The blocker is kept on the rusher -> quarterback line at body contact distance, so pairs never interpenetrate.
 //
 // POCKET. world.qb.pressure / metrics.qbPressure (0..1) and world.line.pocket (see pocketInfo) are GROUND TRUTH; the
-// quarterback brain applies its own perception (pocket awareness, blind side) on top.
+// quarterback brain applies its own perception (pocket awareness, blind side) on top. Per rusher: metrics.rusherDist,
+// rusherTime (s to the quarterback), rusherFree (loose with nobody in his path; a blocker must stay in the path for
+// COVER_CONFIRM_TICKS to take a loose rusher off the read).
+//
+// QUARTERBACK CONTACT. A loose defender within reach (d.tackleRange x P.sackRange, never less than body contact) of a
+// quarterback holding the ball behind the line: one seeded draw against a probability built from tackleSkill,
+// hitPower x closing speed, the quarterback's breakTackle / elusiveness, whether he is mid-throw and whether he saw
+// it coming -> sack (endPlay), missed sack (the rusher's momentum carries him by), or qb_hit while throwing. A
+// defender arriving within QB_HIT_WINDOW_TICKS of the release still hits him (qbHitTick).
 //
 // Reads:  alignments, own-team state, opponents through perception in the two brain hooks, d.{passBlockPower, anchor,
 //         mirrorSkill, pickupAwareness, powerRush, finesseRush, shedRate, pursuitAngleSkill, tackleSkill, hitPower,
 //         tackleRange, bodyRadius, reach, reactionTime, staminaSusceptibility}, player.variance.rush, the QB's
-//         d.{breakTackle, elusiveness}, world.P.sackRange (rushWinRateScale / blockStrengthScale are already inside
-//         player.d; contactSlowdown acts in kinematics).
+//         d.{breakTackle, elusiveness}, world.P.sackRange, world.P.blockStrengthScale (mirror; rushWinRateScale /
+//         blockStrengthScale are otherwise already inside player.d; contactSlowdown acts in kinematics;
+//         pressureSensitivity belongs to the quarterback: d.pressurePenalty, read by ball.js / qbBrain).
 // Writes: intent / state / brain.lp of blockers and rushers, player.engagedWith (symmetric), positions through
 //         pushPlayer, velocity of locked bodies (zeroed), world.qb.pressure, world.line, metrics.{rusherDist,
 //         rusherTime, rusherFree, qbPressure}, stats.{pressureTick, pocketEndTick, pressured, sacked, qbHit, tacklerIdx}.
@@ -99,9 +118,15 @@ export const BLOCK_WIN_SEC = 2.5;
 /** A rusher re-thinks his move this often (s); a counter keeps COUNTER_KEEP of his shed progress. */
 export const COUNTER_SEC = 1.1;
 export const COUNTER_KEEP = 0.7;
-/** He only counters when he is gaining less than COUNTER_STALL shed per second and the other move looks this much quicker. */
+/**
+ * He counters when he is gaining less than COUNTER_STALL shed per second and his other move is not hopeless (its
+ * expected time is within COUNTER_ALT of the current one). The change-up is worth COUNTER_SURPRISE (x what the
+ * blocker's awareness leaves of it) for about COUNTER_TAU seconds.
+ */
 export const COUNTER_STALL = 0.22;
-export const COUNTER_EDGE = 0.8;
+export const COUNTER_ALT = 1.6;
+export const COUNTER_SURPRISE = 0.3;
+export const COUNTER_TAU = 0.9;
 /** A defender arriving within this long after the release still hits the quarterback (ticks). */
 export const QB_HIT_WINDOW_TICKS = 18;
 /** After a missed sack the rusher cannot try again for this long (ticks). */
@@ -132,6 +157,27 @@ const CONTACT_EASE = 0.04; // yd per tick the pair is eased to exact body contac
 const HELP_RANGE = 2.6; // a free lineman helps on an engaged rusher within this distance (yd)
 const OL_LATERAL = 3.2; // a lineman does not chase a rusher who is not his further than this laterally (yd)
 const BLOCK_LEAD_SEC = 0.12; // a blocker sets to where the rusher is about to be
+const RECOG_MIN = 0.04; // s: recognition time of a rusher who is not his own, at perfect awareness ...
+const RECOG_SPAN = 0.75; // ... plus this at none (d.pickupAwareness, from bwr)
+const HELP_PASSOFF = 0.7; // share of his recognition time a helper needs to come off a double team
+const BLOWBY_UNSET = 0.7; // a blocker this unprepared (0..1) ...
+const BLOWBY_SPEED = 3.5; // ... does not stop a rusher closing at least this fast (yd/s)
+const UNSET_HEADSTART = 0.75; // shed progress a fully unset blocker concedes at contact
+const FINISH_DIST = 5; // a loose rusher this close to the quarterback when he sees the ball come out (yd) ...
+const FINISH_TICKS = 24; // ... keeps coming this long before he turns to the ball
+const UNSEEN_SHARE = 0.5; // share of his blocking width that stops a rusher he has not recognised
+const SET_SEC = 0.45; // a blocker needs this long on a man before contact to be set for him ...
+const UNSET_LOSS = 0.5; // ... caught earlier he gives up this share of his anchor / mirror at first (x how unset) ...
+const UNSET_TAU = 1.0; // ... recovering over this many seconds
+const AVOID_LOOK = 1.9; // a loose rusher looks this far down his path for a pile to go around (yd)
+const AVOID_MARGIN = 0.1; // clearance beyond the two body radii (yd)
+const AVOID_KEEP_TICKS = 24; // he sticks with the side he chose this long
+const AVOID_MIN_DIST = 1.6; // no side-stepping this close to the quarterback: go get him
+const SPLIT_GAP = 0.08; // a loose rusher this close (beyond the radii) to an occupied blocker is wedged on him (yd)
+const SPLIT_STEP = 0.02; // yd per tick the occupied pair gives way at even power / anchor
+const SACK_TOUCH = 0.08; // yd beyond the two body radii that always counts as contact with the quarterback
+const EST_LEAD_SHARE = 0.3; // a back's dead reckoning never leads the rusher by more than this share of the gap
+const BACK_SET_DIST = 2.6; // a back in protection meets his man this far in front of the quarterback (yd)
 const KICK_LEAD = 0.8; // yd a lineman keeps between the rusher and the quarterback while he sets
 const SLIDE_STEP = 0.6; // lateral first step of a sliding lineman (yd)
 const DOWN_DEPTH = 2.0; // a defender aligned this close to the ball (yd) counts as "on the line"
@@ -144,7 +190,12 @@ const COVER_HALF = 0.9; // a blocker within this lateral distance of a rusher's 
 const ENGAGED_NEAR = 1.5; // a locked-up rusher this close is felt (pocket collapse), ENGAGED_FAR is not
 const ENGAGED_FAR = 3.6;
 const ENGAGED_MAX = 0.55;
+const FRONT_TAN = Math.tan(0.45); // half-angle of the 'front' sector (rad)
+const FRONT_HALF_WIDTH = 1.0; // a rusher less than this to either side of the quarterback is in his face (yd)
 const COVERED_SHARE = 0.12; // threat of a loose rusher who still has a blocker in his path
+const PILE_HALF = 0.6; // a locked-up blocker fills this much of a loose rusher's path to either side (yd)
+const COVER_CONFIRM_TICKS = 9; // once loose, a rusher is "covered" again only after a blocker has been in his path this long
+const COVERED_MIN_DIST = 2.2; // ... closer than this nobody is "in his path" any more: he is on the quarterback
 const THROW_RELEASE_SEC = 0.15; // locked pairs let go this long (+ reaction) after the ball is released
 const CLEAR_TICKS = 30; // a beaten blocker is turned out of the rusher's path for this long ...
 const CLEAR_STEP = 0.045; // ... at this many yards per tick
@@ -152,6 +203,7 @@ const BIG = 1e9;
 const W = 32; // column stride of the blocker x rusher cost matrix
 
 const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+const OBS2 = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const BOBS = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, released: false, state: '', holder: -1, lookX: 0, lookY: 0, age: 0, ticks: 0 };
 const COST = new Float64Array(OFFENSE_COUNT * W);
 const BT = new Int8Array(W); // blocker idx -> rusher idx matched this tick (-1 none)
@@ -272,14 +324,25 @@ function ensureRushLp(world, line, r) {
     s: 1, // which way he works around the blocker (sign along the pair's lateral axis)
     mom: 0,
     rep: 1,
+    unset: 0, // 0..1: how unprepared his blocker was at contact (late recognition)
+    ctr: 0, // edge a counter move gave him (the blocker was sitting on the other move), decaying from ctrTick
+    ctrTick: -1,
+    ctrNow: 0,
     move: 'power',
     cTick: 0,
+    cNext: 0,
+    counters: 0,
     cShed: 0,
     wins: 0,
     past: -1, // the blocker he has just beaten (cleared out of his path for a moment)
     bw: false,
     freeTick: -1,
     missUntil: -1,
+    cov: COVER_CONFIRM_TICKS, // consecutive ticks with a blocker in his path (starts covered: the line is in front of him)
+    relTick: -1, // when he saw the ball come out
+    stuntY: NaN, // lane landmark of assignment.stunt, resolved on first use
+    avSide: 0, // which way he is working around a pile (0 = not)
+    avUntil: -1,
   };
   r.brain.lp = lp;
   return lp;
@@ -383,10 +446,11 @@ export function init(world) {
       gapY: p.homeY + dir * 0.55,
       setX: isOl ? Math.min(p.homeX, world.losX - 0.5) - PASS_SET_DEPTH : p.onLine ? p.homeX - 0.8 : p.homeX,
       setY: p.homeY + (kind === 'zone' ? dir * SLIDE_STEP : 0),
-      recog: Math.round(((1 - aw) * 0.55 + 0.04) / DT), // ticks to recognise a rusher who is not his own
+      recog: Math.round(((1 - aw) * RECOG_SPAN + RECOG_MIN) / DT), // ticks to recognise a rusher who is not his own
       stay: p.role === 'block' || scheme === 'max',
       checkTicks: p.role === 'check_release' ? secondsToTicks(rel) : 0,
       tgt: -1,
+      tgtTick: -1, // when he took his current target (how long he has had to set on him)
       cand: -1,
       candTick: 0,
       help: -1,
@@ -530,6 +594,15 @@ export function isBlocking(player) {
 /** Current pocket pressure 0..1 (ground truth; what qbBrain reads and then filters through his own awareness). */
 export function pressureOn(world) {
   return world.qb.pressure;
+}
+
+/**
+ * Tick at which a defender got a hand on the quarterback while he was throwing or just after the release (-1 = he
+ * was not hit). Public physical fact: ball.js / qbBrain may read it (the throw itself already sees
+ * world.qb.pressure = 1 on the tick of a hit during the motion).
+ */
+export function qbHitTick(world) {
+  return world.line ? world.line.hitTick : -1;
 }
 
 /** Alias of pressureOn. */
@@ -710,8 +783,23 @@ function markThreats(world, line) {
 
 function estimate(world, bIdx, tIdx) {
   observe(world, bIdx, tIdx, OBS);
-  EST.x = OBS.x + OBS.vx * (OBS.age + BLOCK_LEAD_SEC);
-  EST.y = OBS.y + OBS.vy * (OBS.age + BLOCK_LEAD_SEC);
+  // dead reckoning from the delayed picture. A back meeting a blitzer at speed never leads him by more than a share
+  // of the gap between them: a rusher who is about to arrive is blocked where he IS, not where a straight line says
+  // he will be after running through (linemen set at arm's length, where the full lead is what keeps them in front)
+  const b = world.players[bIdx];
+  let lx = OBS.vx * (OBS.age + BLOCK_LEAD_SEC);
+  let ly = OBS.vy * (OBS.age + BLOCK_LEAD_SEC);
+  const ll = lx * lx + ly * ly;
+  const gx = OBS.x - b.x;
+  const gy = OBS.y - b.y;
+  const cap = EST_LEAD_SHARE * EST_LEAD_SHARE * (gx * gx + gy * gy);
+  if (b.pos !== 'OL' && ll > cap && ll > 1e-9) {
+    const k = Math.sqrt(cap / ll);
+    lx *= k;
+    ly *= k;
+  }
+  EST.x = OBS.x + lx;
+  EST.y = OBS.y + ly;
   return EST;
 }
 
@@ -747,7 +835,7 @@ function pairCost(world, line, b, lp, t, q) {
     if (own) cost -= 4;
     cost += 0.35 * Math.abs(e.y - line.centerY) + 0.15 * dqT; // scan inside-out, most dangerous first
   }
-  if (lp.tgt === t) cost -= 1.5;
+  if (lp.tgt === t) cost -= 3.5; // commitment: a pickup already made is not traded tick by tick
   return cost;
 }
 
@@ -858,14 +946,32 @@ export function updateBlockers(world) {
     if (t !== lp.tgt) {
       const old = lp.tgt;
       const oldLive = old >= OFFENSE_COUNT && THREAT[old] && players[old].engagedWith < 0 && COST_OK(world, line, p, lp, old, q);
-      if (oldLive) {
+      // coming off a double team is a pass-off too: his eyes and hands are on the man he is helping with
+      const offHelp = old < 0 && t >= 0 && lp.help >= 0 && players[lp.help].engagedWith >= 0;
+      if (offHelp) {
+        if (lp.cand !== t) {
+          lp.cand = t;
+          lp.candTick = tick;
+        }
+        if (tick - lp.candTick < lp.recog * HELP_PASSOFF) t = -1;
+        else {
+          lp.tgt = t;
+          lp.tgtTick = tick;
+        }
+      } else if (oldLive) {
         if (lp.cand !== t) {
           lp.cand = t;
           lp.candTick = tick;
         }
         if (tick - lp.candTick < lp.recog) t = old;
-        else lp.tgt = t;
-      } else lp.tgt = t;
+        else {
+          lp.tgt = t;
+          lp.tgtTick = tick;
+        }
+      } else {
+        lp.tgt = t;
+        lp.tgtTick = tick;
+      }
     } else lp.cand = -1;
     if (t !== lp.tgt) t = lp.tgt;
 
@@ -947,7 +1053,15 @@ function moveToBlock(world, p, t, q) {
   if (maxA < minA) maxA = minA;
   // a lineman gives a little ground into his pass set and lets the rusher come; a back steps up to meet him
   const setting = p.pos === 'OL' && p.x > p.brain.lp.setX;
-  let a = ab < minA ? minA + 1.0 : p.pos === 'OL' ? ab + (setting ? 0.3 : 0) : ab - MIRROR_OFFSET * 0.6;
+  let a;
+  if (p.pos === 'OL') a = ab < minA ? minA + 1.0 : ab + (setting ? 0.3 : 0);
+  else {
+    // a back picking up a blitzer gets ON the rusher -> quarterback line a couple of yards in front of his
+    // quarterback and meets him there: that spot barely moves while the rusher bends his path, and every path to
+    // the quarterback converges on it (stepping far up the line lets a fast rusher slip by his edge)
+    a = len - BACK_SET_DIST;
+    if (ab >= minA && ab < a) a = ab; // already squared up closer to the rusher: hold that
+  }
   // kick-slide: stay a step on the quarterback's side of a rusher who is gaining depth on him
   if (p.pos === 'OL' && a < minA + KICK_LEAD) a = minA + KICK_LEAD;
   a = clamp(a, minA, maxA);
@@ -1012,9 +1126,14 @@ export function updateRushers(world) {
       // the ball is out: once he sees it, he turns and chases it
       ballObservation(world, i, BOBS);
       if (BOBS.released) {
-        r.state = 'pursue';
-        setIntent(r, BOBS.x, BOBS.y, r.d.maxSpeed * 0.85, 'run');
-        continue;
+        if (lp.relTick < 0) lp.relTick = tick;
+        // a rusher who is nearly home cannot pull up: he finishes his rush for a moment (that is the late hit),
+        // everybody else turns and chases the ball
+        if (!(dist < FINISH_DIST && tick - lp.relTick < FINISH_TICKS)) {
+          r.state = 'pursue';
+          setIntent(r, BOBS.x, BOBS.y, r.d.maxSpeed * 0.85, 'run');
+          continue;
+        }
       }
     }
     r.state = 'rush';
@@ -1032,7 +1151,8 @@ export function updateRushers(world) {
       let laneY = lp.laneY;
       // a simple twist / loop: assignment.stunt = { lane, delay } sends him to another lane after `delay`
       if (a && a.stunt && typeof a.stunt.lane === 'string' && (tick - world.snapTick) * DT >= fnum(a.stunt.delay, 0.4)) {
-        laneY = gapYOf(world, line, a.stunt.lane);
+        if (lp.stuntY !== lp.stuntY) lp.stuntY = gapYOf(world, line, a.stunt.lane); // resolved once (allocates)
+        laneY = lp.stuntY;
       }
       const lx = losX - LANE_DEPTH;
       const dx = lx - r.x;
@@ -1050,8 +1170,74 @@ export function updateRushers(world) {
       ex += 0.45;
       if (ex < OBS.x) ex = OBS.x;
     }
+    if (dist > AVOID_MIN_DIST && avoidPile(world, r, lp, ex, ey, q.idx)) {
+      setIntent(r, EST.x, EST.y, r.d.maxSpeed, 'run');
+      continue;
+    }
     setIntent(r, ex, ey, r.d.maxSpeed, 'run');
   }
+}
+
+// A loose rusher does not run into the back of a pile: a body that is already locked up (either team) and stands in
+// his path cannot be fought through - he works around it, through the gap on the side he is already leaning to (a
+// contain rusher always outside). Offensive bodies are read through perception, team-mates as they are. Writes the
+// side-step target into EST and returns true when there is something to go around.
+function avoidPile(world, r, lp, ex, ey, qIdx) {
+  const players = world.players;
+  const n = players.length;
+  let dx = ex - r.x;
+  let dy = ey - r.y;
+  const dl = Math.sqrt(dx * dx + dy * dy);
+  if (dl < 1e-6) return false;
+  dx /= dl;
+  dy /= dl;
+  const rad = fnum(r.d.bodyRadius, 0.4);
+  let bestAl = dl < AVOID_LOOK ? dl : AVOID_LOOK;
+  let found = false;
+  let fx = 0;
+  let fy = 0;
+  let fl = 0;
+  let fc = 0;
+  for (let j = 0; j < n; j++) {
+    if (j === r.idx || j === qIdx) continue;
+    const p = players[j];
+    if (p.engagedWith < 0 || p.state === 'down') continue; // a free blocker he takes on; a loose team-mate moves
+    let px = p.x;
+    let py = p.y;
+    if (j < OFFENSE_COUNT) {
+      observe(world, r.idx, j, OBS2);
+      px = OBS2.x;
+      py = OBS2.y;
+    }
+    const rx = px - r.x;
+    const ry = py - r.y;
+    const al = rx * dx + ry * dy;
+    if (al <= 0 || al >= bestAl) continue;
+    const lt = rx * -dy + ry * dx;
+    const clear = rad + fnum(p.d.bodyRadius, 0.45) + AVOID_MARGIN;
+    if (lt >= clear || lt <= -clear) continue;
+    bestAl = al;
+    found = true;
+    fx = px;
+    fy = py;
+    fl = lt;
+    fc = clear;
+  }
+  if (!found) {
+    if (lp.avUntil <= world.tick) lp.avSide = 0;
+    return false;
+  }
+  // which way round: keep the side he chose a moment ago; else away from the body's centre (outside for contain)
+  let side = lp.avUntil > world.tick ? lp.avSide : 0;
+  if (side === 0) {
+    side = fl > 0 ? -1 : 1;
+    if (lp.contain && Math.abs(dx) > 0.2) side = dx * lp.side > 0 ? -1 : 1; // n = (-dy, dx): n.y * side * lp.side > 0
+    lp.avSide = side;
+    lp.avUntil = world.tick + AVOID_KEEP_TICKS;
+  }
+  EST.x = fx + -dy * side * (fc + 0.25) + dx * 0.3;
+  EST.y = fy + dx * side * (fc + 0.25) + dy * 0.3;
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1092,10 +1278,10 @@ function findHelper(world, rIdx, bIdx) {
 }
 
 // Force ratios and shed rates of a pair, both moves (pure). lev = current edge leverage 0..1, mom = momentum bonus.
-function contestRates(r, b, h, lp, lev, mom, blockScale, out) {
+function contestRates(r, b, h, lp, lev, mom, blockScale, out, held) {
   const fr = fatigueMul(r);
   const fb = fatigueMul(b);
-  const v = (r.variance && r.variance.rush > 0 ? r.variance.rush : 1) * lp.rep;
+  const v = (r.variance && r.variance.rush > 0 ? r.variance.rush : 1) * lp.rep * (1 + (lp.ctrNow > 0 ? lp.ctrNow : 0));
   const bd = b.d;
   const rd = r.d;
   const pbp = Math.max(0.05, fnum(bd.passBlockPower, 0.5) * fb);
@@ -1103,6 +1289,13 @@ function contestRates(r, b, h, lp, lev, mom, blockScale, out) {
   // d.mirrorSkill is not scaled by the Coaching-Lab block strength; the slider must move the whole block
   let mirror = Math.max(0.05, fnum(bd.mirrorSkill, 0.5) * fb * blockScale);
   let tech = pbp;
+  if (lp.unset > 0) {
+    // caught before he was set: less anchor, late feet - he recovers over UNSET_TAU
+    const k = 1 - UNSET_LOSS * lp.unset * Math.exp(-(held > 0 ? held : 0) / UNSET_TAU);
+    anchor *= k;
+    mirror *= k;
+    tech *= k;
+  }
   if (h) {
     const fh = fatigueMul(h) * HELP_SHARE;
     anchor += (0.75 * fnum(h.d.anchor, 0.5) + 0.25 * fnum(h.d.passBlockPower, 0.5)) * fh;
@@ -1155,6 +1348,9 @@ function engage(world, r, b, q) {
   ny /= nl;
   let closing = (r.vx - b.vx) * nx + (r.vy - b.vy) * ny;
   if (!(closing > 0)) closing = 0;
+  // was the blocker set for THIS man? A rusher he only just recognised (or never did) catches him off balance.
+  const onHim = blp.tgt === r.idx && blp.tgtTick >= 0 ? (world.tick - blp.tgtTick) * DT : 0;
+  lp.unset = clamp(1 - onHim / SET_SEC, 0, 1);
   r.engagedWith = b.idx;
   b.engagedWith = r.idx;
   r.state = 'engaged';
@@ -1163,6 +1359,8 @@ function engage(world, r, b, q) {
   blp.help = -1;
   lp.engTick = world.tick;
   lp.shed = 0;
+  lp.ctr = 0;
+  lp.ctrNow = 0;
   lp.bw = false;
   lp.mom = MOM_GAIN * closing;
   // rep quality: one seeded draw per lock-up (execution variance at a physical event)
@@ -1181,9 +1379,16 @@ function engage(world, r, b, q) {
   const a = r.assignment;
   const called = a && (a.move === 'power' || a.move === 'finesse') ? a.move : null;
   const c = fnum(r.d.bodyRadius, 0.45) + fnum(b.d.bodyRadius, 0.45);
-  contestRates(r, b, null, lp, 0, lp.mom * 0.15, blockScaleOf(world), RATES);
+  contestRates(r, b, null, lp, 0, lp.mom * 0.15, blockScaleOf(world), RATES, 0);
   lp.move = called || betterMove(RATES, edgeThreshold(b, c));
+  // a blocker who only turned to him at the last instant does not stop a rusher arriving at speed: no lock-up
+  if (lp.unset >= BLOWBY_UNSET && closing >= BLOWBY_SPEED) {
+    win(world, r, b, 'unseen');
+    return;
+  }
+  lp.shed = UNSET_HEADSTART * lp.unset; // caught late he is already half way past
   lp.cTick = world.tick;
+  lp.cNext = world.tick + Math.round(COUNTER_SEC / DT);
   lp.cShed = 0;
 }
 
@@ -1202,7 +1407,8 @@ function win(world, r, b, how) {
     b.brain.lp.tgt = -1;
   }
   const moveName = lp.move === 'power' ? 'a bull rush' : 'a speed move';
-  const text = how === 'edge' ? `${r.id} turns the corner on ${b.id} with ${moveName} after ${held.toFixed(1)}s.`
+  const text = how === 'unseen' ? `${r.id} runs by ${b.id}, who saw him too late.`
+    : how === 'edge' ? `${r.id} turns the corner on ${b.id} with ${moveName} after ${held.toFixed(1)}s.`
     : how === 'leverage' ? `${r.id} slips ${b.id}, who lost position, after ${held.toFixed(1)}s.`
       : `${r.id} sheds ${b.id} with ${moveName} after ${held.toFixed(1)}s.`;
   emit(world, 'rush_win', {
@@ -1246,7 +1452,8 @@ function contest(world, r, b, q, frozen) {
   const h = frozen ? null : findHelper(world, r.idx, b.idx);
   const mom = lp.mom * Math.exp(-held / MOM_TAU);
   const bs = blockScaleOf(world);
-  contestRates(r, b, h, lp, lev, mom, bs, RATES);
+  lp.ctrNow = lp.ctr > 0 ? lp.ctr * Math.exp(-((world.tick - lp.ctrTick) * DT) / COUNTER_TAU) : 0;
+  contestRates(r, b, h, lp, lev, mom, bs, RATES, held);
 
   if (!frozen && al < -0.05) {
     // the blocker is no longer between him and the quarterback (the quarterback moved, or he was turned)
@@ -1315,24 +1522,41 @@ function contest(world, r, b, q, frozen) {
     });
   }
   // counter move: if this move is going nowhere and the other one promises more, switch and keep part of the progress
-  if (world.tick - lp.cTick >= Math.round(COUNTER_SEC / DT)) {
-    const gained = (lp.shed - lp.cShed) / COUNTER_SEC;
+  if (world.tick >= lp.cNext) {
+    const gained = (lp.shed - lp.cShed) / Math.max(DT, (world.tick - lp.cTick) * DT);
+    let countered = false;
     const a = r.assignment;
     const called = a && (a.move === 'power' || a.move === 'finesse');
     if (!called && gained < COUNTER_STALL) {
-      contestRates(r, b, h, lp, 0, 0, bs, RATES);
+      const keepNow = lp.ctrNow;
+      lp.ctrNow = 0; // judge the two moves on their own merits
+      contestRates(r, b, h, lp, 0, 0, bs, RATES, held);
       betterMove(RATES, thr);
+      lp.ctrNow = keepNow;
       const cur = lp.move === 'power' ? RATES.tP : RATES.tF;
       const alt = lp.move === 'power' ? RATES.tF : RATES.tP;
-      if (alt < COUNTER_EDGE * cur) {
+      // the blocker has been sitting on this move: a change-up catches him leaning for a moment - the less so the
+      // better he reads the rush (blocking awareness). It costs the rusher part of the progress he had made.
+      const lean = COUNTER_SURPRISE * (1 - 0.7 * clamp(fnum(b.d.pickupAwareness, 0.5), 0, 1));
+      if (alt < COUNTER_ALT * cur) {
         lp.move = lp.move === 'power' ? 'finesse' : 'power';
         lp.shed *= COUNTER_KEEP;
+        lp.ctr = lean;
+        lp.ctrTick = world.tick;
+        lp.counters++;
+        countered = true;
       } else if (lp.move === 'finesse' && !lp.contain && lev < 0.3) {
         lp.s = -lp.s; // same move, back across his face
         lp.shed *= COUNTER_KEEP;
+        lp.ctr = lean * 0.6;
+        lp.ctrTick = world.tick;
+        lp.counters++;
+        countered = true;
       }
     }
+    // having changed up, he gives the new move twice as long before he thinks again
     lp.cTick = world.tick;
+    lp.cNext = world.tick + Math.round(COUNTER_SEC / DT) * (countered ? 2 : 1);
     lp.cShed = lp.shed;
   }
 }
@@ -1363,6 +1587,44 @@ function separateEngaged(world) {
       if (corr > 0.05) corr = 0.05;
       pushPlayer(world, i, -ux * corr, -uy * corr);
       pushPlayer(world, j, ux * corr, uy * corr);
+    }
+  }
+}
+
+// A blocker who is locked on one man cannot hold his ground against a second: a loose rusher wedged against the
+// shoulder of somebody else's block knifes through the gap. The occupied pair is shouldered aside (both bodies, so
+// their own contest keeps its geometry) at a rate set by his power against the blocker's anchor - it costs him
+// time, it does not stop him.
+function splitGaps(world, q) {
+  const players = world.players;
+  const n = players.length;
+  const nOff = n < OFFENSE_COUNT ? n : OFFENSE_COUNT;
+  for (let i = OFFENSE_COUNT; i < n; i++) {
+    const r = players[i];
+    const lp = r.brain.lp;
+    if (!lp || !lp.rush || r.engagedWith >= 0 || r.state !== 'rush' || r.stun > 0 || lp.phase !== 1) continue;
+    let ux = q.x - r.x;
+    let uy = q.y - r.y;
+    const ul = Math.sqrt(ux * ux + uy * uy);
+    if (ul < 1e-6) continue;
+    ux /= ul;
+    uy /= ul;
+    const rad = fnum(r.d.bodyRadius, 0.4);
+    for (let j = 0; j < nOff; j++) {
+      const b = players[j];
+      if (b.engagedWith < 0 || b.state === 'down') continue;
+      const bx = b.x - r.x;
+      const by = b.y - r.y;
+      const touch = rad + fnum(b.d.bodyRadius, 0.45) + SPLIT_GAP;
+      if (bx * bx + by * by > touch * touch) continue;
+      if (bx * ux + by * uy < -0.2) continue; // already behind him
+      const lt = bx * -uy + by * ux;
+      const sgn = lt >= 0 ? 1 : -1;
+      const k = SPLIT_STEP * clamp(fnum(r.d.powerRush, 0.5) / Math.max(0.05, fnum(b.d.anchor, 0.5)), 0.5, 1.5);
+      const px = -uy * sgn * k;
+      const py = ux * sgn * k;
+      pushPlayer(world, j, px, py);
+      pushPlayer(world, b.engagedWith, px, py);
     }
   }
 }
@@ -1406,15 +1668,29 @@ function pathCovered(world, r, q, dq) {
     if (b.pos === 'QB' || b.state === 'down') continue;
     const lp = b.brain.lp;
     if (!lp || lp.rush || !lp.core || lp.gone || lp.beatenUntil > world.tick) continue;
-    if (b.engagedWith < 0 && b.pos !== 'OL' && b.role !== 'block' && !lp.duty) continue;
+    const busy = b.engagedWith >= 0; // locked on somebody else: not a blocker for this man, but a body in his way
+    if (!busy && b.pos !== 'OL' && b.role !== 'block' && !lp.duty) continue;
     const bx = b.x - r.x;
     const by = b.y - r.y;
     const a = bx * ux + by * uy;
     if (a <= 0 || a >= dq) continue;
     const l = bx * -uy + by * ux;
-    if (l < COVER_HALF && l > -COVER_HALF) return true;
+    // a blocker who has already picked this man up and is stepping across has the further down the path the more
+    // time to get there: his "in the way" corridor widens with the distance the rusher still has to run to him.
+    // A pile only covers the gap it physically fills.
+    const half = busy ? PILE_HALF : lp.tgt === r.idx ? COVER_HALF + 0.45 * a : COVER_HALF;
+    if (l < half && l > -half) return true;
   }
   return false;
+}
+
+// Where a rusher is as the quarterback stands (+x downfield): 0 = in front (inside the tackles' lanes: within
+// FRONT_HALF_ANGLE of straight ahead, or less than FRONT_HALF_WIDTH to either side while still in front of him),
+// +1 = his left (+y), -1 = his right.
+function sectorOf(dx, dy) {
+  const ay = dy < 0 ? -dy : dy;
+  if (dx > 0 && (ay < FRONT_HALF_WIDTH || ay <= dx * FRONT_TAN)) return 0;
+  return dy > 0 ? 1 : -1;
 }
 
 // Pocket and pressure telemetry (ground truth). Returns the pressure level.
@@ -1468,7 +1744,16 @@ function measurePocket(world, line, q, preThrow) {
       const dThreat = (PRESSURE_FAR - d) / (PRESSURE_FAR - PRESSURE_NEAR);
       threat = clamp(tThreat > dThreat ? tThreat : dThreat, 0, 1);
       tt = run;
-      if (wait > 0 || pathCovered(world, r, q, d)) threat *= COVERED_SHARE;
+      // a blocker has to STAY in his path to count: one who merely crosses it for a tick does not take a loose
+      // rusher off the quarterback's mind (and the read does not flicker)
+      let covered = wait > 0;
+      if (!covered && lp && lp.rush) {
+        if (d > COVERED_MIN_DIST && pathCovered(world, r, q, d)) {
+          if (lp.cov < COVER_CONFIRM_TICKS) lp.cov++;
+        } else lp.cov = 0;
+        covered = lp.cov >= COVER_CONFIRM_TICKS;
+      }
+      if (covered) threat *= COVERED_SHARE;
       else {
         freeCount++;
         if (m) m.rusherFree[i] = 1;
@@ -1484,12 +1769,11 @@ function measurePocket(world, line, q, preThrow) {
     if (threat > 1) threat = 1;
     keep *= 1 - threat;
     // sector as the quarterback stands: +x is downfield
-    const ang = Math.atan2(dy, dx);
-    const aa = ang < 0 ? -ang : ang;
-    if (aa <= 0.7) {
+    const sec = sectorOf(dx, dy);
+    if (sec === 0) {
       keepF *= 1 - threat;
       if (d < depth) depth = d;
-    } else if (ang > 0) {
+    } else if (sec > 0) {
       keepL *= 1 - threat;
       if (d < widthL) widthL = d;
     } else {
@@ -1527,10 +1811,9 @@ function measurePocket(world, line, q, preThrow) {
     const d = Math.sqrt(dx * dx + dy * dy) || 1;
     pk.dirX = dx / d;
     pk.dirY = dy / d;
-    const ang = Math.atan2(dy, dx);
-    const aa = ang < 0 ? -ang : ang;
-    pk.side = aa <= 0.7 ? 'front' : ang > 0 ? 'left' : 'right';
-    pk.kind = aa <= 0.7 ? 'interior' : 'edge';
+    const sec = sectorOf(dx, dy);
+    pk.side = sec === 0 ? 'front' : sec > 0 ? 'left' : 'right';
+    pk.kind = sec === 0 ? 'interior' : 'edge';
   } else {
     pk.dirX = 0;
     pk.dirY = 0;
@@ -1617,7 +1900,11 @@ export function resolveEngagements(world) {
         // in front of him: between the rusher and the quarterback, not merely beside his path
         const al = dx * ux + dy * uy;
         const lt = dx * -uy + dy * ux;
-        if (al <= 0.1 || Math.abs(lt) > 0.97 * edgeThreshold(b, c)) continue;
+        const thr = 0.97 * edgeThreshold(b, c);
+        if (al <= 0.1 || Math.abs(lt) > thr) continue;
+        // a blocker who has not picked this man up only stops him if he runs into his chest: a rusher he never
+        // saw coming slips by his shoulder
+        if (blp.tgt !== i && (blp.help >= 0 || Math.abs(lt) > UNSEEN_SHARE * thr)) continue; // (on a double team: turned away)
         const score = d - (blp.tgt === i ? 0.5 : 0);
         if (score < bestD) {
           bestD = score;
@@ -1657,6 +1944,7 @@ export function resolveEngagements(world) {
     contest(world, r, b, q, false);
   }
   separateEngaged(world);
+  if (!gone) splitGaps(world, q);
   // a blocker who has just been beaten is off balance: he is turned out of the rusher's path, not a wall in it
   for (let i = OFFENSE_COUNT; i < n; i++) {
     const r = players[i];
@@ -1701,7 +1989,12 @@ export function resolveEngagements(world) {
       const dx = s.x - q.x;
       const dy = s.y - q.y;
       const d = Math.sqrt(dx * dx + dy * dy);
-      if (d <= fnum(s.d.tackleRange, 1) * sackScale && d < sackD) {
+      // his reach, scaled by the Coaching-Lab slider - but body contact is always contact (a small slider value
+      // must not make the quarterback untouchable: the bodies cannot get closer than their radii)
+      let reach = fnum(s.d.tackleRange, 1) * sackScale;
+      const touch = fnum(s.d.bodyRadius, 0.45) + fnum(q.d.bodyRadius, 0.4) + SACK_TOUCH;
+      if (reach < touch) reach = touch;
+      if (d <= reach && d < sackD) {
         sackD = d;
         sacker = i;
       }

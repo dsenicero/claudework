@@ -11,7 +11,13 @@
 //
 // Pursuit model (update / pursuitAngle) - perception only (perception.observe: reaction-delayed carrier state):
 //   * conversion delay   a player starts to pursue one reaction time after the carrier got the ball (longer when the
-//                        carrier was outside his field of view); until then he keeps doing what he was doing.
+//                        carrier was outside his field of view; only KEYED_DELAY_FRAC of it for a man who was already
+//                        playing him - breaking on the ball, or his own man); until then he keeps doing what he was.
+//   * anticipation       he expects a carrier who is still getting going to be at speed by the time he arrives (a
+//                        better pursuer expects more of it), bends a sideways-running carrier's course toward the goal
+//                        line, and allows for his own start (an accel-aware intercept: a standing start costs time).
+//   * cut-off            with no intercept left but still on the goal side he mirrors the carrier laterally and holds
+//                        his depth instead of running at a spot the carrier has already passed.
 //   * tracking           inside TRACK_RANGE a converted pursuer follows the carrier with half his reaction delay
 //                        (still a delayed perception sample: continuous tracking is quicker than a fresh reaction).
 //   * angle quality      aim = believed position + lead x (intercept point - believed position), lead from
@@ -32,20 +38,23 @@
 // Tackle model (resolveTackles / tackleProbability) - true positions: contact is physical.
 //   An attempt happens when a free opponent has the carrier inside his tackle range AND either the bodies are about
 //   to meet or he is as close as he is going to get (no longer closing); a pursuer who is losing ground may dive up
-//   to DIVE_FRAC x range once the carrier is getting away from him. The probability is a logistic of
+//   to DIVE_FRAC x range once the carrier is getting away from him, or once he has been stuck a step behind without
+//   gaining for DIVE_STALL_SEC. The probability is a logistic (squashed between TACKLE_PROB_MIN and _MAX) of
 //     skill (tackleSkill / openFieldTackle - both carry the tackleDifficulty exponent from derive) against the
 //     carrier's better answer (elusiveness x lateral motion x speed, or breakTackle x speed), approach angle (head-on /
 //     side arm tackle / from behind), relative momentum (mass x speed, hitPower) on frontal hits, tackler control
 //     (speed above his control speed shrinks his adjusted reach against a carrier moving across him), how deep into
-//     his reach the carrier is, fatigue of both, the carrier's balance, and help (every other defender at the ball
-//     raises it sharply).
+//     his reach the carrier is, fatigue of both, the carrier's balance, how long ago he caught the ball (hit as he
+//     catches it he is easier to get down: CATCH_HIT_SEC), and help (every other defender at the ball raises it
+//     sharply).
 //   ONE world.rng draw per attempt, logged with the probability. Outcomes:
 //     tackle         wrap-up as an inelastic collision: both bodies take the momentum-weighted velocity and the
 //                    carrier goes to the ground over FALL_SEC, so a heavy runner falls forward and a big hit stops
 //                    him cold or drives him back. The whistle (endPlay 'tackle') comes at the spot where he is down;
 //                    sliding over the sideline or the goal line on the way is ruled by the engine.
-//     broken_tackle  the carrier loses speed and balance (player.balance; a short stumble through player.stun) and
-//                    the tackler is on the ground (stun) for a second or more.
+//     broken_tackle  the carrier loses speed and balance (player.balance - carrier.js runs slower until it is back -
+//                    and a very short stun) and the tackler is thrown off to the side and on the ground (stun) for a
+//                    second or more.
 //     missed_tackle  the tackler overruns the play (stun while he recovers), the carrier barely slows.
 //   A carrier in state 'slide' (a quarterback giving himself up, carrier.js) is down at once at that spot.
 //
@@ -56,17 +65,21 @@
 import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
 import { intercept } from '../core/vec.js';
 import { rngNext } from '../core/rng.js';
-import { setIntent, arriveIntent, applyImpulse } from './kinematics.js';
+import { setIntent, arriveIntent, applyImpulse, pushPlayer, driveAccel } from './kinematics.js';
 import { observe, observeAt, canSee, reactionTicks } from './perception.js';
 import { emit, endPlay } from './events.js';
 
 /** Fraction of top speed a pursuer plans his intercept with. */
-export const PURSUIT_SPEED_FRAC = 0.95;
+export const PURSUIT_SPEED_FRAC = 0.9;
 /** Extra conversion delay (s) for a player who was not looking at the carrier when he got the ball. */
 export const UNSEEN_DELAY_SEC = 0.2;
+/** Share of his reaction time a defender needs when he was already playing the man who got the ball. */
+export const KEYED_DELAY_FRAC = 0.35;
 /** Lead fraction = LEAD_BASE + LEAD_GAIN x pursuitAngleSkill (capped at 1). */
 export const LEAD_BASE = 0.45;
 export const LEAD_GAIN = 0.6;
+/** Cap on the lead fraction (over-leading invites the cutback). */
+export const LEAD_MAX = 1;
 /** The 'last' defender must be at least this far (yd) on the goal side of the carrier. */
 export const LAST_MIN_DEPTH = 3;
 /** Largest cushion (yd) the last defender keeps on the goal side of the meeting point. */
@@ -85,22 +98,33 @@ export const FALL_SEC = 0.3;
 export const BALANCE_RECOVER_SEC = 1.5;
 /** Bounds of the tackle probability (never certain, never hopeless). */
 export const TACKLE_PROB_MIN = 0.04;
-export const TACKLE_PROB_MAX = 0.985;
+export const TACKLE_PROB_MAX = 0.975;
 export const TACKLE_PROB_MAX_GANG = 0.996;
 
 const DIVE_OPENING_SPEED = 1; // yd/s the gap must be growing at before a pursuer out of reach leaves his feet
 const DIVE_CARRIER_SPEED_FRAC = 0.85; // ... with the carrier at this share of the pursuer's top speed (he is gone)
+const CATCH_HIT_SEC = 0.8; // s after the catch during which the receiver is easier to get down (fades linearly)
+const CATCH_HIT_BONUS = 2.2; // logit bonus at the instant of the catch
+const DIVE_STALL_CLOSING = 0.6; // yd/s: gaining less than this on a carrier just out of reach is "stuck behind him"
+const DIVE_STALL_SEC = 0.3; // ... and after this long of it he dives
 const DIVE_CROSSING_SPEED = 4.5; // ... or moving across the pursuer at this relative speed (yd/s)
 const TRACK_RANGE = 10; // yd: inside this a converted pursuer is locked onto the carrier ...
 const TRACK_DELAY_FRAC = 0.5; // ... and follows him with this share of his reaction delay (continuous tracking)
 const COMMON_DELAY_TICKS = 15; // the "team picture" of the carrier used to hand out leverage roles (0.25 s old)
 const MAX_INTERCEPT_SEC = 6;
-const LOGIT_BASE = +(globalThis.process.env.LB || 2.15);
+const BEND_FWD = 0.45; // a carrier with less than this share of his speed going upfield is expected to turn up
+const CUTOFF_DEPTH = 1; // yd on the goal side of the carrier's expected spot a cut-off pursuer aims for
+const ANTICIPATE_SPEED = 8.2; // yd/s a pursuer expects any ball carrier to reach (generic)
+const ANTICIPATE_ACCEL = 4.5; // yd/s^2 he expects a carrier to gain (generic)
+const ANTICIPATE_GOAL_SHARE = 0.7; // share of the missing speed he expects to appear straight toward the goal line
+const START_LAG_K = 0.75; // share of (top speed - useful speed) / drive acceleration lost getting up to speed
+const LOGIT_BASE = 2.05;
 const K_SKILL = 4.6;
 const K_MOMENTUM = 0.7;
 const ANSWER_SCALE = 0.8; // equal ratings on both sides come out about even before geometry
 const K_GANG = 1.6;
 const FALL_SPEED_CAP = 7;
+const SHED_SPEED = 2.5; // yd/s sideways a tackler is thrown off the carrier's path when the tackle is broken
 
 const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const REF = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
@@ -224,6 +248,31 @@ function assignRoles(world, ci) {
   ROLES.side = side;
 }
 
+// Intercept of a target at (cx, cy) moving at (cvx, cvy) by pursuer p, allowing for the time he needs to get up to
+// speed in that direction: a man standing still (or running the other way) cannot take the angle his top speed
+// alone would allow, so the solution is found for the target as it will be `lag` seconds from now, where lag is the
+// time he loses accelerating (two passes: the direction of the run decides how much of his momentum is useful).
+// Fills HIT (t includes the lag). Returns HIT.ok && t < MAX_INTERCEPT_SEC.
+function interceptFromHere(p, cx, cy, cvx, cvy) {
+  const v = p.d.maxSpeed * PURSUIT_SPEED_FRAC;
+  const a0 = driveAccel(p);
+  intercept(p.x, p.y, v, cx, cy, cvx, cvy, HIT);
+  let lag = 0;
+  for (let k = 0; k < 2; k++) {
+    const dx = HIT.x - p.x;
+    const dy = HIT.y - p.y;
+    const l = Math.sqrt(dx * dx + dy * dy);
+    const along = l > 1e-6 ? (p.vx * dx + p.vy * dy) / l : p.speed;
+    lag = a0 > 0 ? (START_LAG_K * (v - along)) / a0 : 0;
+    if (lag < 0) lag = 0;
+    else if (lag > 1.2) lag = 1.2;
+    intercept(p.x, p.y, v, cx + cvx * lag, cy + cvy * lag, cvx, cvy, HIT);
+    if (!HIT.ok) return false;
+  }
+  HIT.t += lag;
+  return HIT.t < MAX_INTERCEPT_SEC;
+}
+
 // The pursuit solution of player i against carrier ci, given ROLE[] (assignRoles). Fills `o`.
 function solve(world, i, ci, o) {
   const p = world.players[i];
@@ -238,23 +287,60 @@ function solve(world, i, ci, o) {
     if (k < 2) k = 2;
     observeAt(world, ci, k, OBS);
   }
-  const cvx = OBS.vx;
-  const cvy = OBS.vy;
+  let cvx = OBS.vx;
+  let cvy = OBS.vy;
   const cx = OBS.x + cvx * OBS.age;
   const cy = OBS.y + cvy * OBS.age;
   const vmax = d.maxSpeed;
   const q = clamp(d.pursuitAngleSkill, 0, 1);
-  const lead = clamp(LEAD_BASE + LEAD_GAIN * q, 0, 1);
+  // anticipation: a man with the ball who is not yet up to speed is about to be, and he is going to the goal line.
+  // A good pursuer plans for the runner he will be chasing (generic speed, not the carrier's ratings); a poor one
+  // takes his angle on what he sees now and ends up behind the play.
+  // (Only as far as the carrier can get going in the time this pursuer needs to reach him: a man standing with the
+  // ball six yards away is attacked, not escorted.)
+  const seen = Math.sqrt(cvx * cvx + cvy * cvy);
+  const rdx = cx - p.x;
+  const rdy = cy - p.y;
+  const reachT = Math.sqrt(rdx * rdx + rdy * rdy) / (vmax > 1 ? vmax : 1);
+  let expect = ANTICIPATE_SPEED * (0.55 + 0.45 * q);
+  if (expect > seen + ANTICIPATE_ACCEL * reachT) expect = seen + ANTICIPATE_ACCEL * reachT;
+  if (seen < expect) {
+    const add = (expect - seen) * ANTICIPATE_GOAL_SHARE;
+    cvx += dir * add;
+    if (seen > 0.5) {
+      const k = ((expect - seen) * (1 - ANTICIPATE_GOAL_SHARE)) / seen;
+      cvx += OBS.vx * k;
+      cvy += OBS.vy * k;
+    }
+  }
+  const lead = clamp(LEAD_BASE + LEAD_GAIN * q, 0, LEAD_MAX);
   const ddx = cx - p.x;
   const ddy = cy - p.y;
   const dist = Math.sqrt(ddx * ddx + ddy * ddy);
-  intercept(p.x, p.y, vmax * PURSUIT_SPEED_FRAC, cx, cy, cvx, cvy, HIT);
-  const ok = HIT.ok && HIT.t < MAX_INTERCEPT_SEC;
+  // ... and a man running across the field with the ball is going to turn it up: bend his course toward the goal
+  const est = Math.sqrt(cvx * cvx + cvy * cvy);
+  if (est > 1) {
+    const fwd = (dir * cvx) / est;
+    if (fwd < BEND_FWD) {
+      cvx += dir * est * (BEND_FWD - fwd) * (0.5 + 0.5 * q);
+      const k = est / Math.sqrt(cvx * cvx + cvy * cvy);
+      cvx *= k;
+      cvy *= k;
+    }
+  }
+  const ok = interceptFromHere(p, cx, cy, cvx, cvy);
   let ax;
   let ay;
   if (ok) {
     ax = cx + (HIT.x - cx) * lead;
     ay = cy + (HIT.y - cy) * lead;
+  } else if ((p.x - cx) * dir > -0.5) {
+    // cannot run him down on this course but still has him in front: cut him off - mirror him across the field and
+    // hold the depth instead of running downhill behind the play (he has to come upfield through this man)
+    const tm = clamp(Math.abs(p.y - cy) / vmax, 0.3, 1.5);
+    ax = cx + cvx * tm + dir * CUTOFF_DEPTH;
+    if ((ax - p.x) * dir < -0.5) ax = p.x - dir * 0.5;
+    ay = cy + cvy * tm;
   } else {
     // cannot catch him on this course: a short lead on the tail chase (he may cut back or be slowed by someone else)
     const tl = 0.4 + 0.8 * q;
@@ -297,13 +383,13 @@ function solve(world, i, ci, o) {
   // break down only when the carrier is coming AT him; a man angling away is an angle tackle at full speed
   if (role !== 'chase' && approach > 0.85 * cs && approach > 1.5) {
     const closing = approach + p.speed;
-    const bd = 1.6 + 2.6 * q + 0.2 * (closing > 6 ? closing - 6 : 0);
+    const bd = 1.3 + 1.8 * q + 0.14 * (closing > 6 ? closing - 6 : 0);
     if (dist < bd) {
       breakdown = true;
       // gather himself going forward, but never slower than he needs to stay in front of a man running across him
       let clat = cvx * uy - cvy * ux;
       if (clat < 0) clat = -clat;
-      let ctrl = vmax * (0.5 + 0.12 * q);
+      let ctrl = vmax * (0.6 + 0.15 * q);
       const mirror = clat * 1.1 + 1;
       if (mirror > ctrl) ctrl = mirror;
       const f = clamp((dist - 1.1) / (bd - 1.1), 0, 1);
@@ -433,6 +519,15 @@ function blockForReturner(world, ci) {
   }
 }
 
+// Was this player already playing the man who now has the ball? A defender driving on the throw ('break_on_ball':
+// the catch happens right where he is looking) or in man coverage on the catcher (his OWN assignment) does not need
+// a fresh read to become a tackler.
+function alreadyOnHim(p, carrier) {
+  if (p.state === 'break_on_ball') return true;
+  const a = p.assignment;
+  return !!a && (a.type === 'man' || a.type === 'double' || a.type === 'spy') && a.targetId === carrier.id;
+}
+
 /** Engine step 4 (after_catch / return / scramble): convert to pursuit - angle, leverage, break-down. */
 export function update(world) {
   const ci = carrierIdx(world);
@@ -451,6 +546,7 @@ export function update(world) {
     let pu = p.brain.pu;
     if (!pu || pu.ci !== ci) {
       let delay = reactionTicks(p);
+      if (alreadyOnHim(p, carrier)) delay = Math.round(delay * KEYED_DELAY_FRAC);
       if (!canSee(world, i, ci)) delay += Math.round(UNSEEN_DELAY_SEC / DT);
       pu = { ci, start: tick + delay, role: '' };
       p.brain.pu = pu;
@@ -559,16 +655,22 @@ export function tackleProbability(world, tacklerIdx, carrierIndex, out) {
   // control and reach
   z -= 2.2 * control * (0.5 + clamp(cd.elusiveness, 0, 1));
   z -= 0.9 * clamp((rf - 0.75) / 0.3, 0, 1);
-  if (rf > 1) z -= 2 * (rf - 1);
+  if (rf > 1) z -= 1.4 * (rf - 1);
   // fatigue, a stumbling carrier, help
   z -= 0.8 * clamp(t.fatigue || 0, 0, 1);
   z += 0.6 * clamp(c.fatigue || 0, 0, 1);
   if (c.stun > 0) z += 1;
+  // hit as he catches it: for a moment after the catch (a public event) he is a receiver, not yet a runner
+  const st = world.stats;
+  if (st && st.catcherIdx === carrierIdx && st.catchTick >= 0) {
+    const age = (world.tick - st.catchTick) * DT;
+    if (age < CATCH_HIT_SEC) z += CATCH_HIT_BONUS * (1 - age / CATCH_HIT_SEC);
+  }
   z += K_GANG * helpers;
 
-  let prob = 1 / (1 + Math.exp(-z));
+  // squashed between the bounds (never certain, never hopeless) so that every factor keeps mattering at the extremes
   const hi = helpers > 0 ? TACKLE_PROB_MAX_GANG : TACKLE_PROB_MAX;
-  prob = prob < TACKLE_PROB_MIN ? TACKLE_PROB_MIN : prob > hi ? hi : prob;
+  const prob = TACKLE_PROB_MIN + (hi - TACKLE_PROB_MIN) / (1 + Math.exp(-z));
 
   o.prob = prob;
   o.dist = dist;
@@ -617,6 +719,9 @@ export function resolveTackles(world) {
     if (world.tick >= tk.until || c.speed < 0.5) {
       c.state = 'down';
       endPlay(world, 'tackle', { x: c.x, y: c.y, byIdx: tk.by });
+    } else {
+      // still falling: the two bodies keep the momentum they shared at the wrap-up until he is on the ground
+      applyImpulse(world, ci, tk.vx - c.vx, tk.vy - c.vy);
     }
     return;
   }
@@ -657,13 +762,24 @@ export function resolveTackles(world) {
     const closing = (p.vx - c.vx) * dx + (p.vy - c.vy) * dy;
     if (d > range) {
       // out of reach: he leaves his feet only as a last resort - the gap is growing and he will not run this man
-      // down (the carrier is up to speed, or is crossing his face)
-      if (closing > -DIVE_OPENING_SPEED) continue;
-      const cs = c.speed;
-      if (cs < DIVE_CARRIER_SPEED_FRAC * p.d.maxSpeed) {
-        let lat = (c.vx - p.vx) * dy - (c.vy - p.vy) * dx;
-        if (lat < 0) lat = -lat;
-        if (lat < DIVE_CROSSING_SPEED) continue;
+      // down (the carrier is up to speed, or is crossing his face) - or he has been stuck a step behind for a
+      // while without gaining (DIVE_STALL_SEC): the dive at the heels
+      const pu = p.brain.pu;
+      if (closing > -DIVE_OPENING_SPEED) {
+        if (!pu || pu.ci !== ci) continue;
+        if (closing > DIVE_STALL_CLOSING) {
+          pu.stall = 0;
+          continue;
+        }
+        pu.stall = (pu.stall || 0) + 1;
+        if (pu.stall * DT < DIVE_STALL_SEC) continue;
+      } else {
+        const cs = c.speed;
+        if (cs < DIVE_CARRIER_SPEED_FRAC * p.d.maxSpeed) {
+          let lat = (c.vx - p.vx) * dy - (c.vy - p.vy) * dx;
+          if (lat < 0) lat = -lat;
+          if (lat < DIVE_CROSSING_SPEED) continue;
+        }
       }
     } else {
       // in reach but still closing: wait for the bodies to meet
@@ -686,8 +802,8 @@ export function resolveTackles(world) {
 
   if (roll < prob) {
     // wrap-up: both bodies take the momentum-weighted velocity and go to the ground together
-    let vx = ((mC * c.vx + mT * t.vx) / (mC + mT)) * 0.75;
-    let vy = ((mC * c.vy + mT * t.vy) / (mC + mT)) * 0.75;
+    let vx = (mC * c.vx + mT * t.vx) / (mC + mT);
+    let vy = (mC * c.vy + mT * t.vy) / (mC + mT);
     const s = Math.sqrt(vx * vx + vy * vy);
     if (s > FALL_SPEED_CAP) {
       vx *= FALL_SPEED_CAP / s;
@@ -705,7 +821,7 @@ export function resolveTackles(world) {
     c.stun = FALL_SEC + DT;
     t.stun = FALL_SEC + DT;
     c.balance = 0;
-    c.brain.tk = { ci, by: best, until: world.tick + Math.round(FALL_SEC / DT) };
+    c.brain.tk = { ci, by: best, until: world.tick + Math.round(FALL_SEC / DT), vx, vy };
     return;
   }
 
@@ -722,19 +838,26 @@ export function resolveTackles(world) {
     t.stun = 0.45 + 0.5 * TP.control + 0.35 * (1 - clamp(td.openFieldTackle, 0, 1)) + (TP.kind === 'dive' ? 0.5 : 0);
     return;
   }
-  // broken tackle: the carrier pays in speed and balance, the tackler ends up on the ground
+  // broken tackle: the carrier pays in speed and balance, the tackler slides off him and ends up on the ground
   const front = TP.cosA > 0 ? TP.cosA : 0;
-  const loss = clamp(0.2 + 0.3 * front * clamp(TP.momentumRatio, 0, 1.5) + 0.15 * clamp(td.hitPower, 0, 1), 0.15, 0.7);
+  const loss = clamp(0.12 + 0.2 * front * clamp(TP.momentumRatio, 0, 1.5) + 0.1 * clamp(td.hitPower, 0, 1), 0.1, 0.5);
   emit(world, 'broken_tackle', {
     actor: c,
     target: t,
     text: `${c.id} breaks the tackle of ${t.id}.`,
     data: eventData(c, roll),
   });
-  const share = (0.25 * mT) / (mC + mT);
-  applyImpulse(world, ci, -loss * c.vx + share * t.vx, -loss * c.vy + share * t.vy);
-  applyImpulse(world, best, -0.7 * t.vx, -0.7 * t.vy);
+  // the side of the carrier's path the tackler is on (dead centre: the side his own momentum was taking him)
+  const cs = c.speed > 0.5 ? c.speed : 1;
+  const ux = c.speed > 0.5 ? c.vx / cs : goalDir(ci);
+  const uy = c.speed > 0.5 ? c.vy / cs : 0;
+  let off = (t.x - c.x) * -uy + (t.y - c.y) * ux;
+  if (off > -0.05 && off < 0.05) off = t.vx * -uy + t.vy * ux;
+  const sgn = off < 0 ? -1 : 1;
+  applyImpulse(world, ci, -loss * c.vx, -loss * c.vy);
+  applyImpulse(world, best, -t.vx + sgn * -uy * SHED_SPEED, -t.vy + sgn * ux * SHED_SPEED);
+  pushPlayer(world, best, sgn * -uy * 0.3, sgn * ux * 0.3);
   c.balance = clamp(c.balance - (0.25 + 0.3 * clamp(td.hitPower, 0, 1)), 0.35, 1);
-  c.stun = 0.05 + 0.2 * loss;
+  c.stun = 0.04 + 0.12 * loss;
   t.stun = 1.1 + 0.6 * (1 - clamp(td.openFieldTackle, 0, 1));
 }

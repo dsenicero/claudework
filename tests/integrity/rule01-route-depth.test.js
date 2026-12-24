@@ -14,20 +14,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DT, defaultPlay, slowQb, withRoute, withoutRead, trace, seedList, firstTick, eventTick, cleanRouteTick, mean, fmt,
+  DT, defaultPlay, slowQb, routeLab, withRoute, trace, seedList, firstTick, eventTick, cleanRouteTick, mean, fmt,
 } from './helpers.js';
 
 const DEPTHS = [8, 12, 16, 20];
 const SEEDS = seedList(12, 1100);
 
-// The demo offence (Shotgun Trips Right vs Nickel Cover 3) with a quarterback who is slow to process. The measured
-// receiver is taken out of the progression so the ball is not thrown to him while his route develops; every sample
-// is still gated on the actual throw (cleanRouteTick): a break made while chasing a ball thrown to him is discarded.
+// The demo offence (Shotgun Trips Right vs Nickel Cover 3) as a "route lab": the measured receiver wears an ineligible
+// number and everybody else stays in to block, so the quarterback has no throw and the route can develop (a completed
+// pass to a team-mate legitimately ends everybody's route). Every sample is still gated on the ball being held and the
+// quarterback not having scrambled (cleanRouteTick).
 const BASE = slowQb(defaultPlay());
 
 /** Break timing of `id` running `template` at `depth`: { eventTick, geoTick, depthAtEvent, valid }. */
 function breakTiming(id, template, depth, seed, lateralSign) {
-  const play = withoutRead(withRoute(BASE, id, template, { depth }), id);
+  const play = routeLab(withRoute(BASE, id, template, { depth }), [id]);
   const t = trace(play, seed, [id], 4.5);
   const s = t.tr[id];
   const y0 = s.y[0];
@@ -51,9 +52,9 @@ test('rule 1: a dig breaks later for every extra 4 yd of depth (route_break even
   let validSeeds = 0;
   for (const seed of SEEDS) {
     const rows = DEPTHS.map((d) => breakTiming('Z', 'dig', d, seed, +1));
+    if (!rows.every((r) => r.valid)) continue; // the quarterback scrambled / got rid of the ball before a break: not a clean sample
     for (const r of rows) assert.ok(r.anyBreakEvent, `seed ${seed}: the route runner must log a route_break event for the dig`);
     for (const r of rows) assert.ok(r.eventTick >= 0, `seed ${seed}: the 90-degree dig break must be logged as a route_break of >= 45 degrees`);
-    if (!rows.every((r) => r.valid)) continue; // the ball was thrown to him (or the play ended) before a break: not a clean sample
     validSeeds++;
     for (let i = 0; i < rows.length; i++) {
       perDepthEvent[i].push(rows[i].eventTick);
@@ -99,7 +100,7 @@ test('rule 1: the same holds for other routes and another receiver (out by the s
       }
     }
     const curls = curlDepths.map((d) => {
-      const play = withoutRead(withRoute(BASE, 'X', 'curl', { depth: d }), 'X');
+      const play = routeLab(withRoute(BASE, 'X', 'curl', { depth: d }), ['X']);
       const tr = trace(play, seed, ['X'], 4.5);
       const s = tr.tr.X;
       // top of the curl: first tick, after he has got going, on which he no longer gains ground

@@ -187,7 +187,8 @@ function reduceUpdatePlay(state, action) {
   const next = out && typeof out === 'object' && out !== draft ? clonePlay(out) : draft;
   // The defense's alignment and assignments are a function of the offense's alignment (notes/defense.md).
   if (action.applyDefense !== false) applyDefense(next);
-  if (prev.name === autoPlayName(prev)) next.name = autoPlayName(next);
+  // An automatic name follows the play; a name the user typed (now or earlier) is never overwritten.
+  if (next.name === prev.name && prev.name === autoPlayName(prev)) next.name = autoPlayName(next);
   if (JSON.stringify(next) === JSON.stringify(prev)) return state;
   freezePlay(next);
   const coalesce = typeof action.coalesce === 'string' && action.coalesce ? action.coalesce : null;

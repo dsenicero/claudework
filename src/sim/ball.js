@@ -28,11 +28,13 @@
 //   throwBall(...)    solves for the INTENDED point (partly compensating for the wind), then applies the passer's
 //                     execution error as PHYSICAL launch errors - yaw (rad), pace (fraction), pitch (rad) - three
 //                     Gaussian draws (6 uniform draws from world.rng per throw, always) whose sigma is
-//                       d.accuracySigmaAt(dist)                     short / medium / deep accuracy (sac / mac / dac);
-//                                                                   P.throwAccuracyScale is already inside it
+//                       d.accuracySigmaAt(accDist)                  short / medium / deep accuracy (sac / mac / dac);
+//                                                                   P.throwAccuracyScale is already inside it;
+//                                                                   accDist = (air distance + depth past the line) / 2
 //                       x (1 + d.pressurePenalty x world.qb.pressure)   tup, P.pressureSensitivity
 //                       x platform (feet not set / on the run)      1 + 0.07 x his speed (<= 1.7), + 0.15 scrambling
-//                       x hit (stunned or a defender on him)        x 2.4 and the ball flutters (pace x 0.72)
+//                       x hit (stunned or a defender on him)        x (1.5 + 0.9 pressurePenalty): 2.4 for an average
+//                                                                   passer; and the ball flutters (pace x 0.72)
 //                       x (1 + 0.35 rain)  x  player.variance.qbAccuracy (play.variance.qbAccuracy).
 //                     The resulting trajectory is then simulated to record where the ball will actually be.
 //
@@ -816,9 +818,18 @@ export function throwBall(world, spec) {
   const inRange = SOL.inRange;
 
   // ---- execution error (always 3 Gaussian draws)
-  let sigma = d.accuracySigmaAt(range) * (1 + num(d.pressurePenalty, 0) * pressure) * platform * (1 + 0.35 * rain)
+  // which accuracy rating applies: half the distance in the air, half the depth past the line of scrimmage (a 5 yd
+  // hitch to the boundary travels 21 yd but is a "short" throw; a screen is as short as it gets)
+  let depthLos = intendedX - num(world.losX, fromX);
+  depthLos = depthLos < 0 ? 0 : depthLos > range ? range : depthLos;
+  const accDist = 0.5 * (range + depthLos);
+  let sigma = d.accuracySigmaAt(accDist) * (1 + num(d.pressurePenalty, 0) * pressure) * platform * (1 + 0.35 * rain)
     * (passer.variance ? num(passer.variance.qbAccuracy, 1) : 1);
-  if (hit) sigma *= 2.4;
+  if (hit) {
+    // hit as he throws: x 2.4 for an average passer, x 1.7 (tup 99) .. x 3.3 (tup 0)
+    const pp = num(d.pressurePenalty, 1);
+    sigma *= 1.5 + 0.9 * (pp < 0 ? 0 : pp > 2 ? 2 : pp);
+  }
   const g1 = rngGauss(world.rng);
   const g2 = rngGauss(world.rng);
   const g3 = rngGauss(world.rng);
@@ -889,6 +900,7 @@ export function throwBall(world, spec) {
   const data = {
     type, speed: r2(speed), angleDeg: r2((pitch * 180) / Math.PI), dist: r2(range), eta: r2(TRJ.atT),
     aimX: r2(aimX), aimY: r2(aimY), aimZ: r2(aimZ), errX: r2(ex), errY: r2(ey), sigma: r2(sigma), pressure: r2(pressure),
+    accDist: r2(accDist),
     inRange, depth: r2(depth), apex: r2(TRJ.apex), errLat: r2(errLat), errVert: r2(errVert), errLong: r2(errLong),
     missYd: r2(missYd), yawErrDeg: r2((yawErr * 180) / Math.PI), paceErr: r2(paceErr), pitchErrDeg: r2((pitchErr * 180) / Math.PI),
     platform: r2(platform), hit, rain: r2(rain), windComp: r2(windComp), landX: r2(TRJ.landX), landY: r2(TRJ.landY),

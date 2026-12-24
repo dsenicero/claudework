@@ -72,6 +72,12 @@ export const DEEP_SAFETY_DX = 9.5;
 /** Post-snap confirmation happens between these times (s), earlier for a sharper QB. */
 export const CONFIRM_MIN_SEC = 0.38;
 export const CONFIRM_MAX_SEC = 0.62;
+/** One later glance at the deep shell (s after the snap) catches a rotation his first look was too early for. */
+export const CONFIRM_LATE_SEC = 1.0;
+export const CONFIRM_LATE_AHEAD_SEC = 0.3;
+/** "Middle of the field closed": a defender at least this deep (yd past the line) within this far of the ball's hash. */
+export const MOF_DEPTH_YD = 11;
+export const MOF_HALF_WIDTH_YD = 4.5;
 /** Eye / head transition: fixed part (s) and seconds per radian of turn. */
 export const EYE_FIXED_SEC = 0.06;
 export const EYE_SEC_PER_RAD = 0.2;
@@ -80,6 +86,16 @@ export const RUSH_SEE_ANGLE = 1.3;
 /** Felt pressure ramps from 0 at this distance (yd) to 1 at the near distance. */
 export const FEEL_FAR = 7;
 export const FEEL_NEAR = 1.5;
+/** A hot throw accepts this multiple of his normal interception-risk ceiling. */
+export const HOT_RISK_MUL = 2;
+/** With a rusher closer than this (s) he cannot run away from him any more: throw it away or cover up. */
+export const ESCAPE_MIN_ETA_SEC = 0.55;
+/** He stays on his first read while its break is no further away than this (s); later reads get 0.5 s. */
+export const FIRST_READ_PATIENCE_SEC = 1.8;
+/** A blocked lane to a receiver whose break is further away than this (s) is not judged yet. */
+export const LANE_DECISIVE_SEC = 0.9;
+/** ...unless the defender in it is settled there: perceived speed below this (yd/s). */
+export const LANE_SETTLED_SPEED = 2.5;
 /** Half-width (yd) of the tackle box around the ball's lateral spot: outside it a throwaway is always legal. */
 export const TACKLE_BOX_HALF = 5;
 
@@ -428,11 +444,32 @@ function presnapRead(world) {
   });
 }
 
-function postsnapConfirm(world) {
+// Is the deep middle of the field occupied (perceived, CONFIRM_LATE_AHEAD_SEC ahead)? Public geometry only.
+function middleClosed(world) {
+  const players = world.players;
+  for (let i = OFFENSE_COUNT; i < players.length; i++) {
+    seeDefender(world, i, KEY);
+    const dx = KEY.x + KEY.vx * CONFIRM_LATE_AHEAD_SEC - world.losX;
+    const dy = KEY.y + KEY.vy * CONFIRM_LATE_AHEAD_SEC - world.ballY;
+    if (dx >= MOF_DEPTH_YD && Math.abs(dy) <= MOF_HALF_WIDTH_YD) return true;
+  }
+  return false;
+}
+
+// `late` = he has already confirmed a shell and now sees it rotate (the disguise held through his first look).
+function postsnapConfirm(world, late) {
   const q = world.qb;
   const p = world.players[q.idx];
-  const pre = q.presnap;
+  const pre = q.confirm || q.presnap;
   const pic = readPicture(world, 0.8, {});
+  if (late) {
+    // Late glance: only the middle of the field is judged (is a deep defender between the hashes or not) - by now
+    // underneath zone defenders have sunk and a head count of "deep" players would mean nothing.
+    if (!pre) return;
+    const closed = middleClosed(world);
+    if (closed === (pre.deep === 1)) return;
+    pic.deep = closed ? 1 : 2;
+  }
   const skill = clamp01(num(p.d.optionReadSkill, 0.5));
   pic.shell = SHELL_WORD[pic.deep > 3 ? 3 : pic.deep];
   pic.guess = guessCoverage(pic.deep, pre ? pre.cushion : pic.cushion, false);
@@ -442,9 +479,11 @@ function postsnapConfirm(world) {
   const changed = !!pre && pre.deep !== pic.deep;
   pic.changed = changed;
   // Fooled by the disguise: time to re-set his picture before he can process the next read.
-  const delay = changed ? r2(0.12 + 0.4 * (1 - skill)) : 0;
+  const delay = changed ? r2((0.12 + 0.4 * (1 - skill)) * (late ? 1.4 : 1)) : 0;
   pic.delay = delay;
+  pic.late = !!late;
   q.confirm = pic;
+  if (!late) q.confirms = 1;
   if (changed) {
     q.delayUntilTick = world.tick + Math.round(delay / DT);
     const was = q.order.slice();
@@ -466,7 +505,7 @@ function postsnapConfirm(world) {
     text: changed
       ? `${pre.shell.charAt(0).toUpperCase()}${pre.shell.slice(1)} shell rotates to ${pic.shell}: the look was a disguise, now reads ${pic.guess} (${delay}s to re-set).`
       : `Post-snap: ${pic.shell} shell confirmed (${pic.guess}).`,
-    data: { shell: pic.shell, deep: pic.deep, was: pre ? pre.shell : null, changed, guess: pic.guess, delay, readSkill: r2(skill) },
+    data: { shell: pic.shell, deep: pic.deep, was: pre ? pre.shell : null, changed, late: !!late, guess: pic.guess, delay, readSkill: r2(skill) },
   });
 }
 
@@ -505,6 +544,7 @@ export function init(world) {
   q.aborts = 0;
   q.presnap = null;
   q.confirm = null;
+  q.confirms = 0;
   q.hotAlert = false;
   q.side = 1;
   q.delayUntilTick = 0;
@@ -710,10 +750,19 @@ function managePocket(world) {
 // Reads
 // ---------------------------------------------------------------------------------------------------------------------
 
+// A blocked lane decides a read when the throw is (nearly) on - after the break, or within LANE_DECISIVE_SEC of it -
+// or when the defender is SETTLED in it (perceived speed under LANE_SETTLED_SPEED: he lives there). Earlier than
+// that the "lane" runs to a spot the receiver reaches seconds from now, and a defender running through it is only
+// in transit.
+function laneDecisive(e) {
+  return !!e.laneBlocked && (!e.preBreak || e.anticipationAllowed || e.breakIn <= LANE_DECISIVE_SEC || e.laneBlockerSpeed < LANE_SETTLED_SPEED);
+}
+
 function evalData(world, e) {
   return {
+    lanePending: !!e.laneBlocked && !laneDecisive(e),
     target: world.players[e.receiverIdx].id, throwType: e.throwType, dist: r2(e.dist), flightTime: r2(e.flightTime),
-    sep: r2(e.sep), projSep: r2(e.projSep), laneBlocked: !!e.laneBlocked, laneBlockerId: e.laneBlockerId,
+    sep: r2(e.sep), projSep: r2(e.projSep), laneBlocked: laneDecisive(e), laneBlockerId: e.laneBlockerId,
     intRisk: r2(e.intRisk), deflectRisk: r2(e.deflectRisk), compProb: r2(e.compProb), expYards: r2(e.expYards),
     sticks: r2(e.sticks), toSticks: r2(e.toSticks), score: r2(e.score), windowScore: r2(e.windowScore),
     catchX: r2(e.catchX), catchY: r2(e.catchY), sigma: r2(e.sigma), pressure: r2(e.pressure), leverage: e.leverage,
@@ -851,14 +900,17 @@ function rejectText(world, e, k) {
   const arr = e.arrivalDefenderIdx >= 0 ? players[e.arrivalDefenderIdx] : null;
   const near = e.nearestDefenderIdx >= 0 ? players[e.nearestDefenderIdx] : arr;
   if (has('not_released')) return `${who} is still in protection`;
-  if (has('lane_blocked') && e.laneDefenderIdx >= 0) {
+  if (has('lane_blocked') && e.laneDefenderIdx >= 0 && laneDecisive(e)) {
     const b = players[e.laneDefenderIdx];
     if (b.pos === 'DE' || b.pos === 'DT') return `Rusher ${b.id} is in the throwing lane to ${who} with his hands up`;
     const under = b.x < e.catchX - 3 ? 'Underneath ' : '';
     const label = defLabel(b);
     return `${under}${under ? label : label.charAt(0).toUpperCase() + label.slice(1)} occupies the throwing lane to ${who} (${r1(e.sep)} yd of separation is not enough)`;
   }
-  if (has('pre_break')) return `${who} has not broken yet (${r1(Math.max(0, e.breakIn))}s to the break)`;
+  if (has('pre_break')) {
+    const sitting = arr && e.projSep < e.needSep ? ` and ${defLabel(arr)} is sitting on the break point (${r1(e.projSep)} yd at arrival)` : '';
+    return `${who} has not broken yet (${r1(Math.max(0, e.breakIn))}s to the break)${sitting}`;
+  }
   if (has('closing_defender') && arr) return `${defLabel(arr)} is driving on ${who} at ${r1(e.closingSpeed)} yd/s: ${r1(e.projSep)} yd of window at arrival`;
   if ((has('tight_coverage') || has('covered_now')) && (arr || near)) {
     const d = arr || near;
@@ -893,7 +945,7 @@ function leaveRead(world, e, outcome, textOverride) {
   } else {
     tail = `${p.id} is out of reads`;
   }
-  const lane = e && e.laneBlocked && e.laneDefenderIdx >= 0;
+  const lane = e && laneDecisive(e) && e.laneDefenderIdx >= 0;
   const text = `${textOverride || rejectText(world, e, k)}; ${tail}.`;
   const data = e ? evalData(world, e) : {};
   data.readIdx = k;
@@ -1198,18 +1250,23 @@ function workRead(world) {
   // Stay on him, or move on?
   const tSnap = sinceSnap(world);
   if (entry.minTime > 0 && tSnap < entry.minTime) return;
-  const blockedNow = e.laneBlocked || e.reasons.indexOf('not_released') >= 0;
+  const blockedNow = laneDecisive(e) || e.reasons.indexOf('not_released') >= 0;
   if (entry.kind !== 'alert' && e.preBreak && !blockedNow) {
     // A timing route that has not declared: wait for it when the break is near (longer for the first real read).
     const first = q.reads.length <= 1 || (q.reads.length === 2 && q.reads[0].kind === 'alert');
-    const patience = (first ? 1.4 : 0.5) * (q.cycle >= 1 ? 0.5 : 1);
-    if (e.breakIn <= patience + (e.anticipationLead > 0 ? e.anticipationLead : 0) && dwell < 1.7 && e.geomOpen) return;
-    if (e.breakIn <= patience && dwell < 1.7 && e.projSep >= 0.5 * e.needSep) return;
+    const patience = (first ? FIRST_READ_PATIENCE_SEC : 0.5) * (q.cycle >= 1 ? 0.5 : 1);
+    const maxDwell = first ? 2.3 : 1.7;
+    if (e.breakIn <= patience + (e.anticipationLead > 0 ? e.anticipationLead : 0) && dwell < maxDwell && e.geomOpen) return;
+    if (e.breakIn <= patience && dwell < maxDwell && e.projSep >= 0.5 * e.needSep) return;
   } else if (entry.kind !== 'alert' && !e.preBreak && q.postBreakTick >= 0 && !blockedNow) {
     // Just out of his break: give the window a beat to show.
     if ((world.tick - q.postBreakTick) * DT < 0.5 * p.d.readTime * cm && dwell < 1.7) return;
   }
-  leaveRead(world, e, e.laneBlocked ? 'lane' : 'reject', null);
+  let why = null;
+  if (entry.kind === 'alert' && e.windowOpen) {
+    why = `Alert ${recvLabel(world, idx, k)} is not clean enough for the shot (${r1(e.projSep)} yd at arrival, ${pct(e.intRisk)} interception risk)`;
+  }
+  leaveRead(world, e, laneDecisive(e) ? 'lane' : 'reject', why);
 }
 
 // Hot: a free rusher he cannot outlast. Returns true when he acted.
@@ -1247,7 +1304,8 @@ function tryHot(world) {
       if (idx < 0) continue;
       const e = evaluateTarget(world, idx, EV2, OPTS);
       if (e.dist > 22 || !e.released || e.laneBlocked) continue;
-      if (e.intRisk > 1.25 * TH.maxInt || e.compProb < TH.needComp - 0.12 || e.projSep < 0.6 * TH.needSep) continue;
+      // With a free rusher coming the alternative is a sack: he accepts a tighter window than on a normal read.
+      if (e.intRisk > HOT_RISK_MUL * TH.maxInt || e.compProb < TH.needComp - 0.15 || e.projSep < 0.5 * TH.needSep) continue;
       if (e.score > bestScore) {
         bestScore = e.score;
         best = idx;
@@ -1305,7 +1363,11 @@ function canScramble(world) {
   const p = world.players[world.qb.idx];
   pickRunLane(world, false);
   const need = 2.2 + 1.2 * clamp01((9 - p.d.maxSpeed) / 2); // a slow quarterback needs a much bigger crease
-  return SPOT.clear >= need;
+  if (SPOT.clear < need) return false;
+  // A rusher about to arrive: only quick feet get him out (agility shortens what he needs).
+  const f = world.qb.felt;
+  const agi = clamp01((num(p.attrs && p.attrs.agi, 50) - 30) / 60);
+  return !(f.idx >= 0 && f.eta < ESCAPE_MIN_ETA_SEC * (1.25 - 0.5 * agi));
 }
 
 function startScramble(world, why) {
@@ -1430,7 +1492,9 @@ export function update(world) {
   const q = world.qb;
   const p = world.players[q.idx];
   if (q.mode === undefined) init(world);
-  if (!q.presnap && world.tick >= world.snapTick - 30) presnapRead(world);
+  // The pre-snap read is taken at the snap (after any motion has finished and the defense has adjusted to it); what he
+  // perceives then is still the alignment - his observations are a reaction time old and nobody has moved yet.
+  if (!q.presnap && world.tick >= world.snapTick) presnapRead(world);
   const phase = world.phase;
   if (phase === 'presnap' || p.state === 'down') return;
   const b = world.ball;
@@ -1557,7 +1621,12 @@ export function update(world) {
       q.lookY = world.ballY + (q.presnap ? q.presnap.deepY * 0.5 : 0);
       q.readReadyTick = world.tick;
     }
-    if (t >= at) postsnapConfirm(world);
+    if (t >= at) postsnapConfirm(world, false);
+  } else if (q.confirms === 1 && t >= CONFIRM_LATE_SEC) {
+    // A well-held disguise survives his first look (the safeties have barely moved by then): one later glance at the
+    // deep defenders, by now clearly rotating or not, catches it - and costs him more, because he is mid-progression.
+    q.confirms = 2;
+    postsnapConfirm(world, true);
   }
 
   // --- pressure decisions --------------------------------------------------------------------------------------------
@@ -1567,7 +1636,7 @@ export function update(world) {
     look.y = q.lookY;
     return;
   }
-  if (f.idx >= 0 && f.level >= 0.55 && f.eta < p.d.releaseTime + 0.12) {
+  if (f.idx >= 0 && f.level >= 0.5 && f.eta < p.d.releaseTime + 0.22) {
     // The pocket is gone and he knows it: get out if he can, get rid of it if he still has the time.
     const rusher = world.players[f.idx];
     const why = `${defLabel(rusher)} is ${r1(f.eta)}s from him`;

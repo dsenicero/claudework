@@ -7,7 +7,8 @@
 //   classifyRelease(world, defIdx, recvIdx, spec?)  -> 'vertical' | 'under' | 'out' | 'cross' | 'absent' | 'undeclared'
 //   receiverNumbers(world)                          -> { L: [idx...], R: [idx...], backs: [idx...] } (alignment only)
 //   matchState(world, defIdx) / describeMatch(world, defIdx)   read-only views for diagnostics
-//   isBlindTo / setBlind                            the "blown call" memory shared with coverageBrain's zone exchanges
+//   isBlindTo / setBlind / markPassed / hasPassed   the "blown call" and "already passed" memory shared with
+//                                                   coverageBrain's zone exchanges
 //
 // How a rule runs (tables: defense/coverages.js matchRuleSpec):
 //   1. Receivers are identified by ALIGNMENT numbering (#1 / #2 / #3 outside-in per side at the snap; the back is the
@@ -46,8 +47,12 @@ export const MATCH_RECOG_FRAC = 0.7;
 export const BLOWN_CALL_SEC = 1.1;
 /** A walled receiver is released once he is this far (yd) past the defender laterally. */
 export const WALL_RELEASE_YD = 5;
+/** A sinking corner takes #2 going vertical only if he is no further inside the corner's deep-quarter landmark than this (a seam is the safety's). */
+export const WHEEL_INSIDE_YD = 4;
 /** Switch releases are only re-numbered inside this window after the snap (s). */
 export const BANJO_WINDOW_SEC = 2.2;
+/** The solo safety commits to a vertical #3 at this share of the carry depth (his eyes are on #3 from the snap). */
+export const POACH_DEPTH_FRAC = 0.75;
 
 const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const OBS2 = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
@@ -76,6 +81,10 @@ function specOf(a) {
 
 function r2(v) {
   return Math.round(v * 100) / 100;
+}
+
+function r4(v) {
+  return Math.round(v * 10000) / 10000;
 }
 
 /** Ticks a defender needs to diagnose a release (>= 1). */
@@ -133,7 +142,7 @@ function newState(a, nums) {
     k1: mine.length > 0 ? mine[0] : -1,
     k2: mine.length > 1 ? mine[1] : -1,
     k3: mine.length > 2 ? mine[2] : back,
-    x3: a.call === 'solo' && nums[other].length > 2 ? nums[other][2] : -1,
+    x3: a.rule === 'q_safety' && a.call === 'solo' && nums[other].length > 2 ? nums[other][2] : -1, // only the weak SAFETY poaches
     bunch: !!(nums.bunch[side] || nums.stack[side]),
     mode: 'zone', targetIdx: -1, trigger: null, role: null,
     fired: false, firedTick: -1, converted: false,
@@ -173,6 +182,16 @@ export function setBlind(player, recvIdx, untilTick) {
   player.brain.blindUntil = untilTick;
 }
 
+/** Remember that `player` has already passed receiver `recvIdx` on (one exchange per defender and receiver). */
+export function markPassed(player, recvIdx) {
+  player.brain.passMask = (player.brain.passMask | 0) | (1 << recvIdx);
+}
+
+/** Has `player` already passed receiver `recvIdx` on? */
+export function hasPassed(player, recvIdx) {
+  return ((player.brain.passMask | 0) & (1 << recvIdx)) !== 0;
+}
+
 /** True while `player` is still unaware of `recvIdx` after a blown call. */
 export function isBlindTo(player, recvIdx, tick) {
   const b = player.brain;
@@ -186,11 +205,13 @@ export function isBlindTo(player, recvIdx, tick) {
 function readRelease(world, defIdx, recvIdx, carry, under, out) {
   const r = world.players[recvIdx];
   observe(world, defIdx, recvIdx, OBS);
-  const depth = OBS.x - world.losX;
-  const sp = Math.sqrt(OBS.vx * OBS.vx + OBS.vy * OBS.vy);
-  out.depth = depth;
+  // Depth is the defender's BELIEF about where the receiver is now: the last thing he saw, carried forward along the
+  // velocity he saw (dead reckoning over his own reaction time). A change of direction inside that time is invisible.
   out.x = OBS.x + OBS.vx * OBS.age;
   out.y = OBS.y + OBS.vy * OBS.age;
+  const depth = out.x - world.losX;
+  const sp = Math.sqrt(OBS.vx * OBS.vx + OBS.vy * OBS.vy);
+  out.depth = depth;
   out.vx = OBS.vx;
   out.vy = OBS.vy;
   out.motion = 'none';
@@ -281,7 +302,7 @@ function findReceiver(world, fromIdx, m, to) {
   // the defender a pass-off goes to: same rule name (same side, except the hook who is alone), or a zone family name;
   // several candidates -> the one nearest the caller (true positions: this is the defense talking to itself)
   const from = world.players[fromIdx];
-  const lone = to === 'q_hook' || to === 'c3_hook' || m.rule === 'q_hook' || m.rule === 'c3_hook';
+  const lone = to === 'q_hook' || to === 'c3_hook'; // there is one hook defender; everybody else is found by side
   let best = -1;
   let bestD = Infinity;
   for (let j = OFFENSE_COUNT; j < world.players.length; j++) {
@@ -316,6 +337,27 @@ function passOff(world, p, m, spec, recvIdx, to, when) {
   if (j < 0) return -1;
   const q = world.players[j];
   const r = world.players[recvIdx];
+  markPassed(p, recvIdx);
+  // he has him already, or has already been told: nothing to exchange (and no second chance to blow it)
+  const qm0 = q.brain.match;
+  if (qm0 && qm0.callRecv === recvIdx) return j;
+  if (isBlindTo(q, recvIdx, world.tick)) return j;
+  const label0 = RULE_LABEL[m.rule] || m.rule;
+  if (qm0 && qm0.targetIdx === recvIdx && qm0.mode !== 'rob' && qm0.mode !== 'zone' && qm0.mode !== 'sink') {
+    // nothing can go wrong with this one: no draw
+    emit(world, 'handoff_pass_off', {
+      actor: p, target: q,
+      text: `${p.id} passes ${recvText(world, m, recvIdx)} to ${q.id}: ${r.id} is ${WHEN_TEXT[when] || when} (${label0} rule) - ${q.id} already has him.`,
+      data: { receiver: r.id, rule: m.rule, to, when, prob: 0, roll: null, blown: false, already: true, commDelay: spec.commDelay },
+    });
+    return j;
+  }
+  // somebody else has already matched him man-to-man (a poaching safety, a corner on the wheel): no call is made
+  for (let k = OFFENSE_COUNT; k < world.players.length; k++) {
+    if (k === p.idx || k === j) continue;
+    const km = world.players[k].brain.match;
+    if (km && km.targetIdx === recvIdx && km.mode === 'man') return k;
+  }
   let prob = 0.5 * (num(p.d.commErrorProb, 0.09) + num(q.d.commErrorProb, 0.09));
   if (prob < 0) prob = 0;
   else if (prob > 0.95) prob = 0.95;
@@ -325,7 +367,7 @@ function passOff(world, p, m, spec, recvIdx, to, when) {
   emit(world, 'handoff_pass_off', {
     actor: p, target: q,
     text: `${p.id} passes ${recvText(world, m, recvIdx)} to ${q.id}: ${r.id} is ${WHEN_TEXT[when] || when} (${label} rule).`,
-    data: { receiver: r.id, rule: m.rule, to, when, prob: r2(prob), roll: r2(roll), blown, commDelay: spec.commDelay },
+    data: { receiver: r.id, rule: m.rule, to, when, prob: r4(prob), roll: r4(roll), blown, commDelay: spec.commDelay },
   });
   if (blown) {
     const until = world.tick + Math.round(BLOWN_CALL_SEC / DT) + matchRecognitionTicks(q);
@@ -333,7 +375,7 @@ function passOff(world, p, m, spec, recvIdx, to, when) {
     emit(world, 'blown_assignment', {
       actor: q, target: r,
       text: `${q.id} misses the "${when}" call from ${p.id}: blown hand-off, ${r.id} is uncovered until he sees it himself.`,
-      data: { receiver: r.id, from: p.id, rule: m.rule, when, prob: r2(prob), roll: r2(roll), blindSec: r2((until - world.tick) * DT) },
+      data: { receiver: r.id, from: p.id, rule: m.rule, when, prob: r4(prob), roll: r4(roll), blindSec: r2((until - world.tick) * DT) },
     });
     return j;
   }
@@ -486,6 +528,14 @@ function evalTriggers(world, p, m, spec) {
     if (t.when === 'absent' && idx < 0) {
       // nobody lines up there: a pre-snap check, no read needed
       m.candTick = tick;
+      if (m.x3 >= 0) {
+        // solo call: he keeps his deep quarter and his eyes on #3 across the formation instead of widening to #1
+        m.fired = true;
+        m.firedTick = tick;
+        m.trigger = 'absent';
+        m.mode = 'zone';
+        return;
+      }
       fire(world, p, m, spec, t, -1, 0, true);
       return;
     }
@@ -523,7 +573,7 @@ function checkPoach(world, p, m, spec) {
     m.cand2 = 1;
     m.cand2Tick = world.tick;
   }
-  if (REL.depth < spec.carryDepth || world.tick - m.cand2Tick < matchRecognitionTicks(p)) return;
+  if (REL.depth < POACH_DEPTH_FRAC * spec.carryDepth || world.tick - m.cand2Tick < matchRecognitionTicks(p)) return;
   m.fired = true;
   m.firedTick = world.tick;
   m.mode = 'man';
@@ -541,7 +591,7 @@ function checkPoach(world, p, m, spec) {
 
 // Switch release / banjo: #1 and #2 have exchanged lateral order close to the line.
 function checkSwitch(world, p, m, spec) {
-  if (m.fired || m.swapped || m.k1 < 0 || m.k2 < 0) return;
+  if (m.swapped || m.k1 < 0 || m.k2 < 0 || spec.technique === 'MEG') return;
   const t = (world.tick - world.snapTick) * DT;
   if (t < 0.25 || t > BANJO_WINDOW_SEC) return;
   observe(world, p.idx, m.k1, OBS);
@@ -558,6 +608,13 @@ function checkSwitch(world, p, m, spec) {
   m.swapped = true;
   m.cand = -1;
   m.candTick = world.tick;
+  if (m.fired) {
+    // he had already reacted to the first step of the release: back to the read with the new numbering
+    m.fired = false;
+    m.trigger = null;
+    m.cand2 = -1;
+    toZone(world, p, m);
+  }
   emit(world, 'recognition', {
     actor: p, target: world.players[m.k1],
     text: `${p.id} sees a switch release: ${world.players[m.k1].id} is now #1 and ${world.players[m.k2].id} is #2 (banjo${m.bunch ? ' vs bunch / stack' : ''}).`,
@@ -612,8 +669,11 @@ function progress(world, p, m, spec) {
     observe(world, p.idx, m.targetIdx, OBS);
     const bx = OBS.x + OBS.vx * OBS.age;
     const by = OBS.y + OBS.vy * OBS.age;
-    const lateral = Math.abs(by - p.y);
-    const gone = lateral > WALL_RELEASE_YD && (by - p.y) * OBS.vy > 0;
+    // he is walled while he is in this defender's area: measured from the rule's landmark, not from the defender
+    // (who is running with him), so a crosser is carried a few yards and then handed on, never chased across the field
+    const a = p.assignment;
+    const lmY = a && a.landmark ? world.ballY + a.landmark.dy : p.y;
+    const gone = Math.abs(by - lmY) > WALL_RELEASE_YD && (by - lmY) * OBS.vy > 0;
     const deep = bx - world.losX > spec.carryTo + 3;
     if (gone || deep) {
       if (!m.passed) {
@@ -630,26 +690,41 @@ function progress(world, p, m, spec) {
     }
     return;
   }
-  if (m.mode === 'sink' && m.look >= 0 && !isBlindTo(p, m.look, tick)) {
-    readRelease(world, p.idx, m.look, spec.carryDepth, spec.underDepth, REL);
-    // #2 coming into the deep outside quarter: corner route, out-and-up or wheel
-    const outside = REL.motion === 'out' && REL.depth >= spec.underDepth;
-    const wheel = REL.motion === 'up' && REL.depth >= spec.underDepth && m.sgn * (REL.y - world.ballY) > m.sgn * (p.y - world.ballY) - 6;
-    const c = outside || wheel ? 4 : -1;
+  if (m.mode === 'sink') {
+    // the key receiver turns back up the field after all (out-and-up, stutter-go): man only deep still applies
+    let again = false;
+    if (m.k1 >= 0 && !isBlindTo(p, m.k1, tick)) {
+      readRelease(world, p.idx, m.k1, spec.carryDepth, spec.underDepth, REL);
+      again = REL.cls === 'vertical';
+    }
+    let outside = false;
+    let wheel = false;
+    if (!again && m.look >= 0 && !isBlindTo(p, m.look, tick)) {
+      readRelease(world, p.idx, m.look, spec.carryDepth, spec.underDepth, REL);
+      // #2 coming into the deep outside quarter: corner route, out-and-up or wheel
+      outside = REL.motion === 'out' && REL.depth >= spec.underDepth;
+      const pa = p.assignment;
+      const lmDy = pa && pa.landmark ? pa.landmark.dy : p.y - world.ballY;
+      wheel = REL.motion === 'up' && REL.depth >= spec.underDepth && m.sgn * (REL.y - world.ballY) > m.sgn * lmDy - WHEEL_INSIDE_YD;
+    }
+    const c = again ? 5 : outside || wheel ? 4 : -1;
     if (c !== m.cand2) {
       m.cand2 = c;
       m.cand2Tick = tick;
     }
     if (c > 0 && tick - m.cand2Tick >= matchRecognitionTicks(p)) {
+      const tgt = again ? m.k1 : m.look;
       m.mode = 'man';
-      m.targetIdx = m.look;
+      m.targetIdx = tgt;
       m.trigger = outside ? 'out' : 'vertical';
       m.cand2 = -1;
       convert(world, p, m);
       emit(world, 'recognition', {
-        actor: p, target: world.players[m.look],
-        text: `${p.id}, sinking off #1, picks up ${recvText(world, m, m.look)} on the ${outside ? 'corner / out-and-up' : 'wheel'} at ${REL.depth.toFixed(0)} yd (${RULE_LABEL[m.rule] || m.rule} rule).`,
-        data: { rule: m.rule, when: m.trigger, then: 'man', receiver: world.players[m.look].id, depth: r2(REL.depth), mode: 'man' },
+        actor: p, target: world.players[tgt],
+        text: again
+          ? `${p.id}, sinking, sees ${recvText(world, m, tgt)} turn back up the field at ${REL.depth.toFixed(0)} yd and locks him man-to-man (${RULE_LABEL[m.rule] || m.rule} rule).`
+          : `${p.id}, sinking off #1, picks up ${recvText(world, m, tgt)} on the ${outside ? 'corner / out-and-up' : 'wheel'} at ${REL.depth.toFixed(0)} yd (${RULE_LABEL[m.rule] || m.rule} rule).`,
+        data: { rule: m.rule, when: m.trigger, then: 'man', receiver: world.players[tgt].id, depth: r2(REL.depth), mode: 'man' },
       });
     }
   }

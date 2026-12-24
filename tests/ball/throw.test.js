@@ -27,6 +27,7 @@ function scatter(world, dist, o = {}) {
 
 function qbWorld(attrs, params, play) {
   const w = makeBallWorld({ params, play });
+  w.losX = 30; // the passer stands on the line: depth past the line = distance downfield
   setAttrs(w, QB, { thp: 99, sac: 60, mac: 60, dac: 60, tup: 60, awr: 60, ...attrs });
   return w;
 }
@@ -50,13 +51,15 @@ test('short / medium / deep accuracy each tighten their own depth bucket', () =>
     const poor = scatter(qbWorld({ [attr]: 30 }), dist).miss;
     assert.ok(poor > good * 1.6, `${attr} at ${dist} yd: ${poor.toFixed(2)} yd (30) vs ${good.toFixed(2)} yd (95)`);
   }
-  // and the other two ratings do nothing at that depth (8 yd is all short accuracy, 20 all medium, 40 all deep)
+  // and the other two ratings do nothing at that depth (8 yd is all short accuracy, 20 all medium, 40 all deep).
+  // The rating is chosen on (air distance + depth past the line) / 2; scatter() throws from the line at a slight
+  // angle (depth = 0.96 x distance), so that is 0.98 x the distance thrown.
   const base = scatter(qbWorld({}), 8).miss;
   assert.ok(Math.abs(scatter(qbWorld({ mac: 99, dac: 99 }), 8).miss - base) < 1e-6);
-  const base20 = scatter(qbWorld({}), 20).miss;
-  assert.ok(Math.abs(scatter(qbWorld({ sac: 99, dac: 99 }), 20).miss - base20) < 1e-6);
-  const base40 = scatter(qbWorld({}), 40).miss;
-  assert.ok(Math.abs(scatter(qbWorld({ sac: 99, mac: 99 }), 40).miss - base40) < 1e-6);
+  const base20 = scatter(qbWorld({}), 20 / 0.98).miss;
+  assert.ok(Math.abs(scatter(qbWorld({ sac: 99, dac: 99 }), 20 / 0.98).miss - base20) < 1e-4);
+  const base40 = scatter(qbWorld({}), 40 / 0.98).miss;
+  assert.ok(Math.abs(scatter(qbWorld({ sac: 99, mac: 99 }), 40 / 0.98).miss - base40) < 1e-4);
 });
 
 test('pressure widens the scatter, and throw-under-pressure decides by how much', () => {
@@ -147,6 +150,7 @@ test('with no execution error the ball flies exactly where the throw record says
 
 test('throwBall records the throw, writes the stats and logs the numbers', () => {
   const w = qbWorld({});
+  w.losX = 35; // a 5 yd drop
   place(w, WR, 48, 20, { id: 'Z' });
   w.players[WR].route = { name: 'dig', points: [] };
   hold(w, 11);
@@ -177,7 +181,7 @@ test('throwBall records the throw, writes the stats and logs the numbers', () =>
   assert.equal(e.actor, 'QB');
   assert.equal(e.target, 'Z');
   assert.match(e.text, /^Ball released toward the anticipated catch point 14\.0 yd downfield for Z \(dig\): bullet pass, \d+\.\d yd\/s, \d\.\d\d s flight/);
-  for (const k of ['speed', 'angleDeg', 'dist', 'eta', 'aimX', 'aimY', 'errX', 'errY', 'sigma', 'pressure', 'depth', 'apex', 'errLat', 'errVert']) {
+  for (const k of ['speed', 'angleDeg', 'dist', 'eta', 'aimX', 'aimY', 'errX', 'errY', 'sigma', 'pressure', 'depth', 'apex', 'errLat', 'errVert', 'accDist']) {
     assert.ok(Number.isFinite(e.data[k]), `data.${k}`);
   }
   assert.equal(e.data.type, 'bullet');
@@ -388,4 +392,32 @@ test('determinism: same seed, same throw, same flight; two interleaved worlds do
   assert.equal(run(21, false), run(21, false));
   assert.equal(run(21, false), run(21, true));
   assert.notEqual(run(21, false), run(22, false));
+});
+
+test('which accuracy rating applies follows depth past the line as well as air distance: a wide hitch is a short throw', () => {
+  // 5 yd past the line, 19 yd wide, from a 6 yd drop: 22 yd in the air
+  const hitch = (attrs) => {
+    const w = qbWorld(attrs);
+    w.losX = 36;
+    let sum = 0;
+    for (let seed = 1; seed <= N; seed++) {
+      hold(w, seed);
+      sum += throwBall(w, { targetIdx: -1, aimX: 41, aimY: QB_Y - 19, type: 'bullet' }).missYd;
+    }
+    return { miss: sum / N, acc: lastOf(w, 'throw_release').data.accDist, dist: lastOf(w, 'throw_release').data.dist };
+  };
+  const base = hitch({});
+  assert.ok(base.dist > 21 && base.dist < 23);
+  assert.ok(Math.abs(base.acc - (base.dist + 5) / 2) < 0.02, `rated as a ${base.acc} yd throw`);
+  const sharp = hitch({ sac: 95 });
+  const wild = hitch({ sac: 30 });
+  assert.ok(wild.miss > sharp.miss * 1.25, `short accuracy matters on it: ${wild.miss.toFixed(2)} v ${sharp.miss.toFixed(2)}`);
+  assert.ok(Math.abs(hitch({ dac: 99 }).miss - base.miss) < 1e-6, 'deep accuracy does not');
+  // a screen behind the line is rated on half its air distance
+  const w = qbWorld({});
+  w.losX = 36;
+  hold(w, 1);
+  throwBall(w, { targetIdx: -1, aimX: 33, aimY: QB_Y - 12, type: 'touch' });
+  const d = lastOf(w, 'throw_release').data;
+  assert.ok(Math.abs(d.accDist - d.dist / 2) < 0.02);
 });

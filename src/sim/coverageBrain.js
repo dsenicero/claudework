@@ -22,15 +22,23 @@
 //                            cushion breaks. Tampa middle is a deep zone the MIKE has to RUN to (20 yd).
 //             underneath     sink under an intermediate route behind him (into the QB -> receiver lane), wall / carry
 //                            a crosser through the zone, hang over and rally to a shallow route (flat players widen
-//                            with it), lean to the nearest threat when the zone is empty; pass a receiver who leaves
-//                            to the next zone (handoff_pass_off, one seeded communication draw -> blown_assignment).
+//                            with it and leave the route behind them - the curl window), lean to the nearest threat
+//                            when the zone is empty; pass a receiver who leaves to the next zone (handoff_pass_off,
+//                            one seeded communication draw -> blown_assignment). Zone skill (zcv) is anticipation:
+//                            how early a route on its way INTO the zone is picked up, how far ahead of a crosser he
+//                            plays, how tight he sinks / squeezes.
 //             QB read        lean toward where the quarterback is looking: up to
-//                            zoneBreakAggression x (1.5 + 5 x zoneSkill) yd (x 1.8 once his windup is perceived).
-//                            The same lean is what a look-off exploits.
-//   man     press (jam window at the line), off (backpedal while the cushion holds, hip flip - a time cost from
-//           plantTime and manSkill - then turn and run), trail; leverage offset; cuts are acted on only after the
-//           reaction delay (perception) PLUS route recognition (routeRecogTime x variance.recognition x
-//           MAN_RECOG_FRAC): until then he keeps running the old stem. On a recognised break one seeded draw
+//                            zoneBreakAggression x (1.5 + 5 x zoneSkill) yd (x 1.8 once his windup is perceived),
+//                            ramping in from EYE_READ_FROM after the snap; in a high-low he comes off the route
+//                            behind him when the eyes go to the shallow one. Never against the motion of the route
+//                            he is walling (robber excepted). The same lean is what a look-off exploits.
+//   man     press (jam window at the line), off (controlled backpedal that gives up cushion as the stem comes, hip
+//           flip - a time cost from plantTime and manSkill - then turn and run), trail; leverage offset; cuts are
+//           acted on only after the reaction delay (perception) PLUS route recognition (routeRecogTime x
+//           variance.recognition x MAN_RECOG_FRAC): until then he keeps running the old stem, and a defender who
+//           is already running with his man then pays a speed turn (the same hip cost) before he drives. A cut is a
+//           change of the SEEN direction of more than CUT_ANGLE_DEG against the stem (rounded cuts included), or a
+//           runner who sits down. On a recognised break one seeded draw
 //           (falseStepProb scaled by route recognition) can make him bite: he overcommits to that break for a while
 //           (false_step) - fatal against a double move. Beaten over the top -> trail with the recovery burst.
 //   match   matchRules.resolve() says zone / sink / man / carry / wall / rob; the technique is played here.
@@ -48,11 +56,11 @@ import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
 import { rngNext } from '../core/rng.js';
 import { isRusher } from '../defense/coverages.js';
 import { zoneBounds, zoneContains, zoneFamily, zoneGeometry, zoneLabel } from '../defense/zones.js';
-import { setIntent, arriveIntent, stopIntent, timeToReach } from './kinematics.js';
+import { setIntent, arriveIntent, stopIntent, timeToReach, arriveSpeed } from './kinematics.js';
 import { observe, ballObservation, releasePerceived, inVisionCone, gazeAngle, reactionTicks, DEFAULT_FOV_HALF_ANGLE } from './perception.js';
 import { emit } from './events.js';
 import { predictLanding } from './ball.js';
-import { resolve as resolveMatch, isBlindTo, setBlind, describeMatch } from './matchRules.js';
+import { resolve as resolveMatch, isBlindTo, setBlind, markPassed, hasPassed, describeMatch } from './matchRules.js';
 
 /** Defenders within this distance (yd) of where the ball is coming down break on it. */
 export const BREAK_RANGE = 18;
@@ -80,10 +88,16 @@ export const ZONE_BLOWN_SEC = 1.0;
 
 const COS_CUT = Math.cos((CUT_ANGLE_DEG * Math.PI) / 180);
 const REF_ALPHA = 0.07; // low-pass on the reference direction of the receiver's stem
+const SETTLE_TICKS = 20; // after a recognised break the reference direction follows the receiver for this long
+const COS_STEM = Math.cos((12 * Math.PI) / 180); // within this of the reference he is "still on his stem"
 const MAN_LEAD = 0.2; // s of lead on the believed velocity
+const MAN_LEAD_MAX = 0.9; // a defender closing from distance leads by his own travel time, up to this (s)
 const BITE_LEAD = 0.45; // s of lead while overcommitted
+const BITE_SPEED_FRAC = 0.8; // a biting defender expects the receiver out of the break at this share of his stem speed
 const FLIP_GAP_BASE = 2.0; // off-man opens the hips when the cushion is down to this (yd) ...
 const FLIP_GAP_SEC = 0.55; // ... plus the closing speed x (hip-flip time + this), the time it takes to get up to speed
+const PEDAL_GIVE = 0.5; // yd of cushion an off-man defender gives up per yd of the receiver's stem ...
+const PEDAL_MIN_GAP = 3.0; // ... down to this much (yd)
 const JAM_BASE = 0.3;
 const JAM_SKILL = 0.55;
 const OVER_TOP = 3.0; // deep zone cushion over the deepest threat (plus up to 2.5 yd for a poor zone defender)
@@ -92,6 +106,13 @@ const UNDER_MARGIN = 2.5; // an underneath defender relates to threats this far 
 const MAX_SINK = 2.5; // yd past his landmark an underneath defender will sink under a route behind him
 const PASS_MIN_TICKS = 15; // he must have related to a receiver this long before "passing" him is an exchange
 const SCRAMBLE_AFTER_SEC = 1.0;
+const PLANT_MIN_SPEED = 2.5; // above this speed (yd/s) a reversal of more than ~105 degrees is a plant, not an arc
+const PLANT_COS = -0.26;
+const ANTICIPATE_BASE = 0.2; // s ahead an underneath zone defender projects a route toward his zone ...
+const ANTICIPATE_SKILL = 0.7; // ... plus this x zoneSkill (0.55 s for an average defender)
+const EYES_ON_YD = 3; // a receiver this close to the quarterback's line of sight is the one he is looking at
+const EYE_READ_FROM = 0.6; // s after the snap before zone defenders start reading the quarterback's eyes ...
+const EYE_READ_RAMP = 0.6; // ... fully by EYE_READ_FROM + this
 
 const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const BALL = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, released: false, state: '', holder: -1, lookX: 0, lookY: 0, age: 0, ticks: 0 };
@@ -121,6 +142,10 @@ function clamp(v, lo, hi) {
 
 function r2(v) {
   return Math.round(v * 100) / 100;
+}
+
+function r4(v) {
+  return Math.round(v * 10000) / 10000;
 }
 
 /** Is this defender in coverage (anything but an active rush / non-sim blitz assignment)? */
@@ -179,11 +204,11 @@ function newCov() {
     // man technique
     tgt: -1, mp: '', flipUntil: -1, jamUntil: -1,
     rvx: 0, rvy: 0, refOk: false, lbx: 0, lby: 0,
-    recogUntil: -1, recogPending: false, peak: 0, fx: 0, fy: 0, fvx: 0, fvy: 0, cutN: 0, cutTick: -1,
+    recogUntil: -1, turnUntil: -1, settleUntil: -1, sx: 0, sy: 0, sTick: 0, recogPending: false, peak: 0, pk0: 0, fx: 0, fy: 0, fvx: 0, fvy: 0, cutN: 0, cutTick: -1,
     biteUntil: -1, bx: 0, by: 0, bvx: 0, bvy: 0,
     levDrawn: false, levFlip: false, preOff: 0, preX: 0, preSet: false,
     // zone discipline
-    prim: -1, primSince: -1, passMask: 0,
+    prim: -1, primSince: -1, plx: 0, ply: 0, pvx: 0, pvy: 0,
     // quarterback read / scramble
     wuTick: -1, scrTick: -1,
     // ball in the air
@@ -249,6 +274,11 @@ function moveTo(p, tx, ty, tvx, tvy, mode, fx, fy) {
   const dy = ty - p.y;
   const dist = Math.sqrt(dx * dx + dy * dy);
   const vm = p.d.maxSpeed;
+  // Reversing field: plant and drive instead of carrying speed around a wide arc (the brake is his own decel).
+  if (p.speed > PLANT_MIN_SPEED && dist > 1 && p.vx * dx + p.vy * dy < PLANT_COS * p.speed * dist) {
+    stopIntent(p, fx, fy);
+    return;
+  }
   if (ts < 1.2) {
     if (dist < 0.2) stopIntent(p, fx, fy);
     else arriveIntent(p, tx, ty, vm, mode, fx, fy);
@@ -257,8 +287,12 @@ function moveTo(p, tx, ty, tvx, tvy, mode, fx, fy) {
   let lead = vm > 0 ? dist / vm : 0;
   if (lead > 0.35) lead = 0.35;
   else if (lead < 0.1) lead = 0.1;
-  let sp = vm;
-  if (dist < 1) sp = Math.min(vm, ts + dist * 2.5);
+  // close on him flat out, but arrive at HIS speed (plus a little to keep closing) instead of running through him
+  // (only the part of his motion that goes my way counts: a receiver coming AT me is met under control)
+  let along = dist > 1e-6 ? (tvx * dx + tvy * dy) / dist : ts;
+  if (along < 0) along = 0;
+  let sp = arriveSpeed(p, dist, along) + 0.6;
+  if (sp > vm) sp = vm;
   setIntent(p, tx + tvx * lead, ty + tvy * lead, sp, mode, fx, fy);
 }
 
@@ -436,7 +470,7 @@ function deepTarget(world, p, z, lmX, lmY, zs) {
   TG.ty = lmY;
   if (near >= 0 && nearD < 10) {
     // nobody in the zone: overlap toward the nearest vertical, and never let him get behind
-    TG.ty = clamp(lmY + clamp(TH.y[near] - lmY, -4, 4) * 0.6, y0, y1);
+    TG.ty = clamp(lmY + clamp(TH.y[near] - lmY, -6, 6) * 0.6, y0, y1);
     const want = TH.x[near] + TH.vx[near] * DEEP_LOOK + over - 1.5;
     if (want > lmX) TG.tx = want;
   }
@@ -447,6 +481,8 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
   const losX = world.losX;
   const ballY = world.ballY;
   const mLat = z.robber ? 6 : UNDER_MARGIN;
+  // zone coverage skill is anticipation: how early he picks up a route that is on its way INTO his zone
+  const soon = ANTICIPATE_BASE + ANTICIPATE_SKILL * zs;
   let deepK = -1;
   let deepX = -Infinity;
   let shK = -1;
@@ -461,7 +497,7 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
     const ddx = bx - losX;
     const ddy = by - ballY;
     const inNow = inBox(z, ddx, ddy, mLat);
-    const inSoon = inBox(z, ddx + vx * 0.5, ddy + vy * 0.5, mLat);
+    const inSoon = inBox(z, ddx + vx * soon, ddy + vy * soon, mLat);
     if (!inNow && !inSoon) {
       const ex = bx - lmX;
       const ey = by - lmY;
@@ -498,6 +534,12 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
   TG.tvy = 0;
   TG.prim = -1;
   TG.run = false;
+  // a flat / curl-flat defender leaves the route behind him for a route that shows in the flat outside him: the
+  // flat is his first responsibility once somebody is in it (this is what opens the curl window)
+  if (z.flat && deepK >= 0 && shK >= 0) {
+    const out = lmY >= ballY ? 1 : -1;
+    if ((TH.y[shK] - lmY) * out > 1.5 || (TH.vy[shK] * out > 2.5 && (TH.y[shK] - lmY) * out > -3)) deepK = -1;
+  }
   if (deepK >= 0) {
     // sink into the throwing lane underneath him
     const bx = TH.x[deepK];
@@ -505,23 +547,36 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
     let ux = qx - bx;
     let uy = qy - by;
     const ul = Math.sqrt(ux * ux + uy * uy);
-    if (ul > 1e-6) {
+    if (ul > 1e-6 && !z.hardFlat) {
       ux /= ul;
       uy /= ul;
     } else {
+      // a squat corner keeps his width: straight underneath, never inside the receiver he funnels
       ux = -1;
       uy = 0;
     }
     const under = (z.robber ? 1.5 : 2) + 2 * (1 - zs);
     TG.tx = bx + ux * under + TH.vx[deepK] * 0.2;
+    // sinking means going back: he never comes up out of his drop for a route that is still on its way to him
+    if (TG.tx < lmX - 1) TG.tx = lmX - 1;
     TG.ty = by + uy * under + TH.vy[deepK] * 0.3;
     TG.tvx = TH.vx[deepK] * 0.6;
     TG.tvy = TH.vy[deepK];
     TG.prim = TH.idx[deepK];
     if (shK >= 0) {
-      // high-low: cheat down toward the shallow route with aggression
-      TG.tx -= (TG.tx - (TH.x[shK] + 3)) * 0.25 * aggr;
-      TG.ty += (TH.y[shK] - TG.ty) * 0.25 * aggr;
+      // high-low: cheat down toward the shallow route with aggression. A zone defender who reads the quarterback
+      // (zcv) comes off the route behind him when the eyes go to the shallow one - and can be looked off that way.
+      let cheat = 0.25 * aggr;
+      const lx = BALL.lookX - qx;
+      const ly = BALL.lookY - qy;
+      const ll = Math.sqrt(lx * lx + ly * ly);
+      if (aggr > 0 && ll > 1 && world.tick - world.snapTick > EYE_READ_FROM / DT) {
+        const ps = Math.abs((TH.x[shK] - qx) * ly - (TH.y[shK] - qy) * lx) / ll; // off the line of sight (yd)
+        const pd = Math.abs((bx - qx) * ly - (by - qy) * lx) / ll;
+        if (ps < EYES_ON_YD && ps < pd) cheat = Math.min(0.9, cheat + zs * (0.3 + 0.6 * aggr));
+      }
+      TG.tx -= (TG.tx - (TH.x[shK] + 3)) * cheat;
+      TG.ty += (TH.y[shK] - TG.ty) * cheat;
     }
     TG.run = Math.abs(TH.vy[deepK]) > 3 || TH.vx[deepK] > 3;
   } else if (shK >= 0) {
@@ -530,8 +585,9 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
     const by = TH.y[shK];
     const k = z.flat ? 0.9 : 0.45 + 0.4 * aggr;
     const cush = z.flat ? 2 : 3;
-    TG.ty = lmY + (by + TH.vy[shK] * 0.3 - lmY) * k;
-    TG.tx = lmX + (bx + cush - lmX) * (z.flat ? 0.8 : 0.3 + 0.5 * aggr);
+    // (zone skill: he plays where the route is going - an average defender leads it by about 0.3 s)
+    TG.ty = lmY + (by + TH.vy[shK] * (0.05 + 0.5 * zs) - lmY) * k;
+    TG.tx = lmX + (bx + cush - lmX) * (z.flat ? 0.8 : 0.15 + 0.5 * aggr + 0.3 * zs); // ... and squeezes down on it
     TG.tvy = TH.vy[shK] * k;
     TG.prim = TH.idx[shK];
     TG.run = Math.abs(TH.vy[shK]) > 4;
@@ -556,7 +612,10 @@ function eyeShift(p, cov, z, tx, ty, zs, aggr, tick, scale) {
   if (el < 1) return ty;
   let gy = BALL.lookY;
   if (ex > 0.2 * el) gy = qy + (ey * (tx - qx)) / ex; // where his line of sight crosses this defender's depth
-  let maxE = aggr * (1.5 + 5 * zs) * scale;
+  // nothing to read while the quarterback is still getting the snap and setting up: the lean ramps in
+  const ramp = clamp((NOW.tSnap - EYE_READ_FROM) / EYE_READ_RAMP, 0, 1);
+  if (ramp <= 0) return ty;
+  let maxE = aggr * (1.5 + 5 * zs) * scale * ramp;
   if (cov.wuTick >= 0 && tick - cov.wuTick >= reactionTicks(p)) maxE *= 1.8; // the throwing motion has started
   const off = gy - ty;
   if (off > 14 || off < -14) maxE *= 0.4; // he is looking somewhere else entirely: only a lean
@@ -588,8 +647,9 @@ function zoneHandOff(world, p, cov, i, recvIdx) {
       to = j;
     }
   }
-  cov.passMask |= 1 << recvIdx;
+  markPassed(p, recvIdx);
   if (to < 0) return;
+  if (isBlindTo(world.players[to], recvIdx, tick)) return; // he has already missed this call once
   const q = world.players[to];
   const r = world.players[recvIdx];
   const prob = clamp(0.5 * (num(p.d.commErrorProb, 0.09) + num(q.d.commErrorProb, 0.09)), 0, 0.95);
@@ -598,14 +658,14 @@ function zoneHandOff(world, p, cov, i, recvIdx) {
   emit(world, 'handoff_pass_off', {
     actor: p, target: q,
     text: `${p.id} passes ${r.id} out of his zone to ${q.id} (${zoneLabel(zinfoOf(world, effective(q.assignment)).id).toLowerCase()}).`,
-    data: { receiver: r.id, kind: 'zone', prob: r2(prob), roll: r2(roll), blown },
+    data: { receiver: r.id, kind: 'zone', prob: r4(prob), roll: r4(roll), blown },
   });
   if (blown) {
     setBlind(q, recvIdx, tick + Math.round(ZONE_BLOWN_SEC / DT));
     emit(world, 'blown_assignment', {
       actor: q, target: r,
       text: `${q.id} does not pick up ${r.id} coming into his zone from ${p.id}: blown zone exchange.`,
-      data: { receiver: r.id, from: p.id, kind: 'zone', prob: r2(prob), roll: r2(roll), blindSec: ZONE_BLOWN_SEC },
+      data: { receiver: r.id, from: p.id, kind: 'zone', prob: r4(prob), roll: r4(roll), blindSec: ZONE_BLOWN_SEC },
     });
   }
 }
@@ -638,12 +698,21 @@ function playZone(world, p, cov, i, z, kind) {
   else underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr);
   // zone exchange bookkeeping
   const prim = TG.prim;
-  if (cov.prim >= 0 && cov.prim !== prim && tick - cov.primSince >= PASS_MIN_TICKS && !(cov.passMask & (1 << cov.prim))) {
-    let still = false;
+  if (cov.prim >= 0 && cov.prim !== prim && tick - cov.primSince >= PASS_MIN_TICKS && !hasPassed(p, cov.prim)) {
+    // an exchange needs the receiver to have LEFT: seen outside the zone going away, or - when he has run out of
+    // sight behind the defender - last seen heading away from the landmark. A man merely lost from view while he
+    // is still coming is not passed to anybody.
+    let left = false;
+    let seen = false;
     for (let k = 0; k < TH.n; k++) {
-      if (TH.idx[k] === cov.prim && inBox(z, TH.x[k] - world.losX, TH.y[k] - world.ballY, z.deep ? 2 : UNDER_MARGIN)) still = true;
+      if (TH.idx[k] !== cov.prim) continue;
+      seen = true;
+      const ex = TH.x[k] - lmX;
+      const ey = TH.y[k] - lmY;
+      left = !inBox(z, TH.x[k] - world.losX, TH.y[k] - world.ballY, z.deep ? 2 : UNDER_MARGIN) && ex * TH.vx[k] + ey * TH.vy[k] > 0;
     }
-    if (!still) {
+    if (!seen) left = (cov.plx - lmX) * cov.pvx + (cov.ply - lmY) * cov.pvy > 0 && cov.pvx * cov.pvx + cov.pvy * cov.pvy > 4;
+    if (left) {
       const tx = TG.tx;
       const ty = TG.ty;
       const tvx = TG.tvx;
@@ -661,7 +730,19 @@ function playZone(world, p, cov, i, z, kind) {
     cov.prim = prim;
     cov.primSince = tick;
   }
-  const ty = eyeShift(p, cov, z, TG.tx, TG.ty, zs, aggr, tick, z.deep ? 0.5 : z.robber ? 1.4 : 1);
+  if (prim >= 0) {
+    for (let k = 0; k < TH.n; k++) {
+      if (TH.idx[k] !== prim) continue;
+      cov.plx = TH.x[k];
+      cov.ply = TH.y[k];
+      cov.pvx = TH.vx[k];
+      cov.pvy = TH.vy[k];
+    }
+  }
+  let ty = eyeShift(p, cov, z, TG.tx, TG.ty, zs, aggr, tick, z.deep ? 0.5 : z.robber ? 1.4 : 1);
+  // he can see the route he is relating to: the quarterback's eyes never pull an underneath defender AGAINST the way
+  // it is running - he walls / widens to where it is going (the robber is the exception: he jumps it)
+  if (prim >= 0 && !z.deep && !z.robber && (TG.tvy > 2 || TG.tvy < -2) && (ty - TG.ty) * TG.tvy < 0) ty = TG.ty;
   const mode = zoneMode(p, TG.tx, ty, TG.run);
   if (TG.run) burst(p, cov);
   moveTo(p, TG.tx, ty, TG.tvx, TG.tvy, mode, qx, qy);
@@ -680,9 +761,13 @@ function resetMan(cov, tIdx) {
   cov.recogUntil = -1;
   cov.recogPending = false;
   cov.biteUntil = -1;
+  cov.turnUntil = -1;
+  cov.settleUntil = -1;
+  cov.sTick = 0;
   cov.cutN = 0;
   cov.cutTick = -1;
   cov.peak = 0;
+  cov.pk0 = 0;
 }
 
 function manRecogTicks(p) {
@@ -716,12 +801,15 @@ function onRecognised(world, p, cov, tIdx, ovx, ovy, bx, by) {
   cov.biteUntil = tick + Math.round(sec / DT);
   cov.bx = bx;
   cov.by = by;
-  cov.bvx = ovx;
-  cov.bvy = ovy;
+  // he jumps it: he plays the break as if the receiver were coming out of it at the speed of his stem
+  const osp = Math.sqrt(ovx * ovx + ovy * ovy);
+  const jump = Math.max(osp, BITE_SPEED_FRAC * cov.pk0);
+  cov.bvx = osp > 0.3 ? (ovx / osp) * jump : ovx;
+  cov.bvy = osp > 0.3 ? (ovy / osp) * jump : ovy;
   emit(world, 'false_step', {
     actor: p, target: r,
     text: `${p.id} bites on the break by ${r.id} and overcommits to it for ${sec.toFixed(2)} s.`,
-    data: { receiver: r.id, kind: 'bite', prob: r2(prob), roll: r2(roll), sec: r2(sec) },
+    data: { receiver: r.id, kind: 'bite', prob: r4(prob), roll: r4(roll), sec: r2(sec) },
   });
 }
 
@@ -763,16 +851,23 @@ function playMan(world, p, cov, i, tIdx, technique, leverage, cushion, overTop) 
     if (cov.recogPending) {
       cov.recogPending = false;
       cov.refOk = false;
+      cov.settleUntil = tick + SETTLE_TICKS;
       onRecognised(world, p, cov, tIdx, ovx, ovy, bx, by);
+      // already turned and running with him: the break costs him a speed turn (hips: agi / mcv) before he can drive
+      if (cov.mp === 'run' && tick >= cov.biteUntil) cov.turnUntil = tick + hipFlipTicks(p);
       if (tick < cov.biteUntil) {
         bx = cov.bx + cov.bvx * BITE_LEAD;
         by = cov.by + cov.bvy * BITE_LEAD;
         biting = true;
       }
     }
-    if (!cov.refOk) {
+    if (!cov.refOk || tick < cov.settleUntil) {
+      // (for a moment after a recognised break the new direction is still coming round: the reference follows it)
       cov.rvx = ovx;
       cov.rvy = ovy;
+      cov.sx = bx;
+      cov.sy = by;
+      cov.sTick = tick;
       cov.refOk = true;
     } else {
       const rs = Math.sqrt(cov.rvx * cov.rvx + cov.rvy * cov.rvy);
@@ -781,22 +876,30 @@ function playMan(world, p, cov, i, tIdx, technique, leverage, cushion, overTop) 
       if (rs > 1.5 && sp > 1.5 && (cov.rvx * ovx + cov.rvy * ovy) < COS_CUT * rs * sp) cut = true; // change of direction
       if (cov.peak > 5 && sp < 1.5) cut = true; // he was running and has sat down: hitch / curl / stop
       if (cut && cov.cutN < 6) {
+        cov.pk0 = cov.peak;
         cov.peak = 0;
         cov.cutN++;
         cov.cutTick = tick;
         cov.recogUntil = tick + manRecogTicks(p);
         cov.recogPending = true;
+        // until he recognises it he goes on playing the stem, from where the receiver left it
         cov.fvx = cov.rvx;
         cov.fvy = cov.rvy;
-        cov.fx = cov.lbx + cov.rvx * DT;
-        cov.fy = cov.lby + cov.rvy * DT;
+        const since = (tick - cov.sTick) * DT;
+        cov.fx = cov.sx + cov.rvx * since;
+        cov.fy = cov.sy + cov.rvy * since;
         bx = cov.fx;
         by = cov.fy;
         ovx = cov.fvx;
         ovy = cov.fvy;
-      } else {
+      } else if (rs <= 1.5 || sp <= 1.5 || (cov.rvx * ovx + cov.rvy * ovy) >= COS_STEM * rs * sp) {
+        // still on the stem: follow it. While he is bending away (between STEM and CUT angle) the reference HOLDS,
+        // so that a rounded cut is measured against the stem and not against its own beginning.
         cov.rvx += (ovx - cov.rvx) * REF_ALPHA;
         cov.rvy += (ovy - cov.rvy) * REF_ALPHA;
+        cov.sx = bx;
+        cov.sy = by;
+        cov.sTick = tick;
       }
     }
   }
@@ -855,9 +958,17 @@ function playMan(world, p, cov, i, tIdx, technique, leverage, cushion, overTop) 
       cov.mp = 'flip';
       cov.flipUntil = tick + (hipFlipTicks(p) >> 1);
     } else {
+      // controlled backpedal: the receiver is allowed to eat the cushion as he comes (about half a yard per yard of
+      // stem, never below PEDAL_MIN_GAP) - the corner does not run away from a receiver who throttles down in front
       p.state = 'man';
-      if (bsp < 1 && gap <= cushion + 0.5) stopIntent(p, OBS.x, OBS.y);
-      else arriveIntent(p, bx + cushion + ovx * 0.3, by + levY, vm, 'backpedal', OBS.x, OBS.y);
+      const stem = bx - world.losX;
+      const want = clamp(cushion - PEDAL_GIVE * (stem > 0 ? stem : 0), Math.min(cushion, PEDAL_MIN_GAP), cushion);
+      const tx = bx + ovx * 0.3 + want;
+      if (tx <= p.x + 0.15) {
+        // he already has the depth: sit on it, slide to keep the leverage
+        if (Math.abs(by + levY - p.y) < 0.25) stopIntent(p, OBS.x, OBS.y);
+        else arriveIntent(p, p.x, by + levY, vm, 'shuffle', OBS.x, OBS.y);
+      } else arriveIntent(p, tx, by + levY, vm, 'backpedal', OBS.x, OBS.y);
       return;
     }
   }
@@ -872,6 +983,11 @@ function playMan(world, p, cov, i, tIdx, technique, leverage, cushion, overTop) 
   }
 
   // ---- run phase: mirror with leverage, over the top (off) or on the hip (trail); recover when beaten
+  if (tick < cov.turnUntil && !biting) {
+    p.state = technique === 'trail' ? 'trail' : 'man';
+    stopIntent(p, OBS.x, OBS.y);
+    return;
+  }
   const over = technique === 'trail' ? -TRAIL_UNDER : MAN_TRAIL_DEPTH + overTop;
   const beaten = technique !== 'trail' && bx - p.x > 0.75 && ovx > 3;
   const dx = bx - p.x;
@@ -886,10 +1002,14 @@ function playMan(world, p, cov, i, tIdx, technique, leverage, cushion, overTop) 
     ty = by + hipY * 0.6;
   } else {
     p.state = technique === 'trail' ? 'trail' : 'man';
-    tx = bx + ovx * MAN_LEAD + over;
-    ty = by + ovy * MAN_LEAD + hipY;
+    // from distance he takes an angle to where the receiver is going, not to where he is
+    const lead = dist > 3 ? Math.min(MAN_LEAD_MAX, dist / vm) : MAN_LEAD;
+    tx = bx + ovx * lead + over;
+    ty = by + ovy * lead + hipY;
     if (dist > 3 || biting) burst(p, cov);
   }
+  // break seen but not yet recognised: his feet stay on the stem he was running, no leverage adjustment
+  if (tick < cov.recogUntil && !biting && Math.abs(ty - p.y) < 1.5) ty = p.y;
   moveTo(p, tx, ty, ovx, ovy, 'run', OBS.x, OBS.y);
 }
 
@@ -905,7 +1025,7 @@ function leverageDraw(world, p, cov, tIdx) {
   emit(world, 'false_step', {
     actor: p, target: r,
     text: `${p.id} plays the wrong leverage on ${r.id}.`,
-    data: { receiver: r.id, kind: 'leverage', prob: r2(prob), roll: r2(roll) },
+    data: { receiver: r.id, kind: 'leverage', prob: r4(prob), roll: r4(roll) },
   });
 }
 
@@ -928,9 +1048,16 @@ function playDouble(world, p, cov, i, tIdx, role) {
     uy /= ul;
     tx = bx + ux * 2.5;
     ty = by + uy * 2.5;
-  } else if (role === 'inside') ty = by + inS * 2;
-  else if (role === 'outside') ty = by - inS * 2;
-  else {
+  } else if (role === 'inside' || role === 'outside') {
+    // a side bracket waits for the receiver at his own depth (up to 6 yd off) instead of running down to meet him
+    ty = by + (role === 'inside' ? inS : -inS) * 2;
+    if (p.x > tx && OBS.vx > -1) {
+      tx = Math.min(p.x, bx + 6);
+      const hold = p.x <= bx + 6;
+      moveTo(p, tx, ty, hold ? 0 : OBS.vx, OBS.vy, hold && Math.abs(ty - p.y) < 3 ? 'shuffle' : 'run', OBS.x, OBS.y);
+      return;
+    }
+  } else {
     tx = bx + OBS.vx * 0.3 + 4.5;
     ty = by + inS;
     const bp = p.d.maxSpeed * num(p.d.backpedalSpeedFrac, 0.58);
@@ -1221,7 +1348,12 @@ export function currentResponsibility(world, defIdx) {
   const p = world.players[defIdx];
   if (!p || p.team !== 'D') return { kind: 'none', receiverIdx: -1, zone: null, since: 0 };
   const cov = p.brain.cov;
-  if (isRusher(p.assignment) && !(cov && cov.rk === 'hold')) return { kind: 'rush', receiverIdx: -1, zone: null, since: 0 };
+  if (isRusher(p.assignment)) {
+    const delay = num(p.assignment.delay, 0);
+    const tSnap = (world.tick - world.snapTick) * DT;
+    if (!(delay > 0 && tSnap < delay && world.tick > world.snapTick)) return { kind: 'rush', receiverIdx: -1, zone: null, since: r2(delay) };
+    return { kind: 'hold', receiverIdx: -1, zone: null, since: 0 };
+  }
   if (!cov || cov.rk === '') {
     // nothing played yet (pre-snap): report the assignment itself
     const a = effective(p.assignment);

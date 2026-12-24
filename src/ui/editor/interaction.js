@@ -100,6 +100,8 @@ export function createInteraction(opts) {
       camera.worldToScreen(list[i].x, list[i].y, s);
       items.push({ x: s.x, y: s.y, kind: 'player', playerId: list[i].id, team: list[i].team, wx: list[i].x, wy: list[i].y });
     }
+    // While drawing a route the field itself is the target: only a tap squarely on a marker picks that player.
+    if (state.mode === 'design' && state.ui.tool === 'draw') return pickNearest(items, sx, sy, mr + 3);
     return pickNearest(items, sx, sy, touch ? Math.max(22, mr + 9) : Math.max(12, mr + 4));
   }
 

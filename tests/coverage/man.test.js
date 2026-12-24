@@ -30,10 +30,10 @@ function sepOf(w) {
 test('off man vs a go: an equally fast corner stays in phase; a receiver 15 speed points faster beats him', () => {
   const even = goWorld(85, 85);
   let worst = 0;
-  run(even, 5, (w) => { if (w.tick > 60) worst = Math.max(worst, sepOf(w)); });
+  run(even, 5, (w) => { if (w.tick > 90) worst = Math.max(worst, sepOf(w)); });
   const x = P(even, 'X');
   const c = P(even, 'CB');
-  assert.ok(worst < 4.5, `equal speed: never more than a few yards away (max ${worst.toFixed(2)})`);
+  assert.ok(worst < 4, `equal speed: never more than a few yards away (max ${worst.toFixed(2)})`);
   assert.ok(sepOf(even) < 2, `equal speed: in phase at 5 s (${sepOf(even).toFixed(2)} yd)`);
   assert.ok(c.x - x.x > -0.5, `equal speed is not automatically beaten (corner ${(c.x - x.x).toFixed(2)} yd over the top)`);
 
@@ -99,14 +99,18 @@ function breakTiming(attrs) {
   const w = outWorld(attrs);
   let wrBreak = -1;
   let cbBreak = -1;
+  let sep = 0;
   run(w, 4, (wd) => {
     const x = P(wd, 'X');
     const c = P(wd, 'CB');
     // "break" = the velocity is mostly toward the sideline
     if (wrBreak < 0 && x.vy < -1 && Math.abs(x.vy) > Math.abs(x.vx)) wrBreak = wd.tick;
-    if (wrBreak >= 0 && cbBreak < 0 && c.vy < -1 && Math.abs(c.vy) > Math.abs(c.vx)) cbBreak = wd.tick;
+    if (wrBreak >= 0 && wd.tick === wrBreak + 55) sep = Math.hypot(c.x - x.x, c.y - x.y);
+    // the corner's change of direction: the first tick he steers clearly outside the stem line (he shades the inside
+    // hip at y = 15, so anything below 13 is a reaction to the out-break, not to the receiver throttling down)
+    if (wrBreak >= 0 && cbBreak < 0 && c.intent.ty < 13 && c.intent.mode === 'run') cbBreak = wd.tick;
   });
-  return { w, wrBreak, cbBreak, delay: (cbBreak - wrBreak) * DT, cb: P(w, 'CB') };
+  return { w, wrBreak, cbBreak, delay: (cbBreak - wrBreak) * DT, cb: P(w, 'CB'), sep };
 }
 
 test('off man reacts to a cut only after reaction time + route recognition; better rea / rrc react sooner', () => {
@@ -114,7 +118,7 @@ test('off man reacts to a cut only after reaction time + route recognition; bett
   assert.ok(avg.wrBreak > 0 && avg.cbBreak > avg.wrBreak, 'both broke');
   // never sooner than his physical reaction time; roughly reaction + recognition (+ the time to redirect his body)
   assert.ok(avg.delay >= avg.cb.d.reactionTime - DT, `delay ${avg.delay.toFixed(2)} >= reaction ${avg.cb.d.reactionTime.toFixed(2)}`);
-  assert.ok(avg.delay < avg.cb.d.reactionTime + avg.cb.d.routeRecogTime + 0.6, `delay ${avg.delay.toFixed(2)} is of the order of the reaction time`);
+  assert.ok(avg.delay < avg.cb.d.reactionTime + avg.cb.d.routeRecogTime + 0.15, `delay ${avg.delay.toFixed(2)} is about reaction ${avg.cb.d.reactionTime.toFixed(2)} + a share of recognition ${avg.cb.d.routeRecogTime.toFixed(2)}`);
   const rec = eventsOf(avg.w, 'recognition');
   assert.equal(rec.length, 1);
   assert.equal(rec[0].actor, 'CB');
@@ -130,8 +134,7 @@ test('off man reacts to a cut only after reaction time + route recognition; bett
   assert.ok(reaOnly.delay < slow.delay, `rea alone: ${reaOnly.delay.toFixed(2)} < ${slow.delay.toFixed(2)}`);
   assert.ok(rrcOnly.delay < slow.delay, `rrc alone: ${rrcOnly.delay.toFixed(2)} < ${slow.delay.toFixed(2)}`);
   // and the late defender gives up more separation at the break
-  const sepAt = (r) => Math.hypot(r.cb.x - P(r.w, 'X').x, r.cb.y - P(r.w, 'X').y);
-  assert.ok(sepAt(slow) > sepAt(sharp) + 0.5, `separation ${sepAt(slow).toFixed(2)} vs ${sepAt(sharp).toFixed(2)}`);
+  assert.ok(slow.sep > sharp.sep + 0.5, `separation 0.9 s after the break: ${slow.sep.toFixed(2)} vs ${sharp.sep.toFixed(2)} yd`);
 });
 
 test('the recognition delay scales with the Coaching-Lab recognitionDelayScale and with per-play recognition variance', () => {
@@ -168,7 +171,7 @@ test('bites on a break are seeded and attribute-driven (dis, rrc), cost time, an
   const doubleMove = (seed) => buildWorld({
     seed, params: { perceptionNoise: 0 },
     receivers: [{ id: 'X', x: LOS, y: 14, rating: 80, attrs: { spd: 85 }, path: [{ x: LOS + 9, y: 14, sharp: true }, { x: LOS + 9.5, y: 11, sharp: true }, { x: LOS + 60, y: 10 }] }],
-    defenders: [{ id: 'CB', x: LOS + 7, y: 14, rating: 80, attrs: { spd: 85, dis: 10, rrc: 15, prc: 15, awr: 60 }, assignment: man('X', 'off', 'head', 7) }],
+    defenders: [{ id: 'CB', x: LOS + 7, y: 14, rating: 80, attrs: { spd: 85, dis: 5, rrc: 80, prc: 80, awr: 40 }, assignment: man('X', 'off', 'head', 7) }],
   });
   const behind = { bit: [], clean: [] };
   for (let seed = 1; seed <= 60; seed++) {
@@ -256,26 +259,29 @@ test('trail technique sits on the hip underneath; recovery speed (rcv) closes gr
   assert.equal(c.state, 'trail');
   assert.ok(x.x - c.x > 0.4 && x.x - c.x < 2.5, `trail depth ${(x.x - c.x).toFixed(2)}`);
   assert.ok(c.y < x.y - 0.4, 'inside hip');
-  // beaten off-man defenders: more recovery burst = less separation
+  // a corner beaten off the line (no cushion, poor acceleration, the receiver is gone before he is moving): the
+  // recovery burst (rcv) is what gets him back into phase
   const behindWith = (rcv) => {
     const v = buildWorld({
       params: NO_ERRORS,
-      receivers: [{ id: 'X', x: LOS, y: 45, rating: 80, attrs: { spd: 88 }, path: [{ x: LOS + 10, y: 45, sharp: true, cutSpeed: 4 }, { x: LOS + 16, y: 39, sharp: true, cutSpeed: 4 }, { x: LOS + 70, y: 39 }] }],
-      defenders: [{ id: 'CB', x: LOS + 6, y: 45, rating: 70, attrs: { spd: 88, acc: 60, rcv, awr: 99, rea: 50, rrc: 50 }, assignment: man('X', 'off', 'outside', 6) }],
+      receivers: [{ id: 'X', x: LOS, y: 45, rating: 80, attrs: { spd: 84, acc: 99 }, path: [{ x: LOS + 70, y: 45 }] }],
+      defenders: [{ id: 'CB', x: LOS + 1, y: 44, rating: 70, attrs: { spd: 90, acc: 45, rcv, awr: 99, rea: 50 }, assignment: man('X', 'off', 'inside', 1) }],
     });
-    run(v, 4.2);
-    return Math.hypot(P(v, 'X').x - P(v, 'CB').x, P(v, 'X').y - P(v, 'CB').y);
+    let trailTicks = 0;
+    run(v, 2.6, (wd) => { if (P(wd, 'CB').state === 'trail') trailTicks++; });
+    assert.ok(trailTicks > 30, 'he is beaten and trailing');
+    return P(v, 'X').x - P(v, 'CB').x;
   };
   const slowRec = behindWith(10);
   const fastRec = behindWith(99);
-  assert.ok(fastRec < slowRec - 0.15, `separation with rcv 99 ${fastRec.toFixed(2)} vs rcv 10 ${slowRec.toFixed(2)}`);
+  assert.ok(fastRec < slowRec - 0.3, `yards behind with rcv 99 ${fastRec.toFixed(2)} vs rcv 10 ${slowRec.toFixed(2)}`);
 });
 
 test('double / bracket roles take their side of the receiver', () => {
   const where = (role) => {
     const w = buildWorld({
       params: NO_ERRORS,
-      receivers: [{ id: 'X', x: LOS, y: 45, rating: 75, path: [{ x: LOS + 14, y: 45 }], after: 'stop' }],
+      receivers: [{ id: 'X', x: LOS, y: 45, rating: 75, path: [{ x: LOS + 14, y: 45, sharp: true, cutSpeed: 0.5 }], after: 'stop' }],
       defenders: [{ id: 'S', pos: 'S', x: LOS + 12, y: 40, rating: 80, assignment: { type: 'double', targetId: 'X', role } }],
     });
     run(w, 4.5);
@@ -296,7 +302,7 @@ test('double / bracket roles take their side of the receiver', () => {
 test('motion: a man defender travels with his man before the snap; nobody moves when nobody is in motion', () => {
   const build = (motion) => {
     const w = buildWorld({
-      phase: 'presnap', snapTick: 120, params: NO_ERRORS,
+      phase: 'presnap', snapTick: 260, params: NO_ERRORS,
       receivers: [{ id: 'H', x: LOS - 1, y: 36, rating: 75, path: [{ x: LOS + 30, y: 18 }] }, { id: 'X', x: LOS, y: 46, rating: 75, path: [{ x: LOS + 30, y: 46 }] }],
       defenders: [
         { id: 'NB', x: LOS + 5, y: 35, rating: 75, assignment: man('H', 'off', 'inside', 5) },
@@ -305,7 +311,7 @@ test('motion: a man defender travels with his man before the snap; nobody moves 
       ],
     });
     const h = P(w, 'H');
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 260; i++) {
       tick(w, () => {
         // the motion man jogs across the formation (the test moves him: no route runner here)
         if (motion && w.tick >= 20) h.intent = { tx: LOS - 1, ty: 18, speed: 6, mode: 'run', arrive: true };

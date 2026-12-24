@@ -126,7 +126,9 @@ export function scene(opts) {
   }
   if (typeof o.firstDownX === 'number') world.firstDownX = o.firstDownX;
   initPerception(world);
-  world.scene = { carrier: ci, defenders, teammates, startX: c.x, startY: c.y };
+  const sp = Math.hypot(c.vx, c.vy);
+  const gd = ci < OFFENSE_COUNT ? 1 : -1;
+  world.scene = { carrier: ci, defenders, teammates, startX: c.x, startY: c.y, dirX: sp > 0.1 ? c.vx / sp : gd, dirY: sp > 0.1 ? c.vy / sp : 0 };
   return world;
 }
 
@@ -170,6 +172,20 @@ export function runScene(world, maxTicks, opts) {
   const c = world.players[world.scene.carrier];
   const dir = c.idx < OFFENSE_COUNT ? 1 : -1;
   return { reason: world.dead ? world.dead.reason : 'running', gain: (c.x - world.scene.startX) * dir, ticks: n, endX: c.x, endY: c.y };
+}
+
+/**
+ * carrierBrain for miniStep({ noCarrier: true, carrierBrain: runStraight }): a "dumb" carrier who keeps running flat
+ * out along the direction he had when the scene was built (pure pursuit-geometry tests).
+ */
+export function runStraight(world) {
+  const c = world.players[world.scene.carrier];
+  const sc = world.scene;
+  c.intent.tx = c.x + sc.dirX * 20;
+  c.intent.ty = c.y + sc.dirY * 20;
+  c.intent.speed = c.d.maxSpeed;
+  c.intent.mode = 'run';
+  c.intent.arrive = false;
 }
 
 export function eventsOf(world, type) {

@@ -4,8 +4,8 @@
 //   +--------------------- toolbar -----------------+ +------ top bar ------+
 //   | left    |        field canvas       | right   | | quick coverage      |
 //   | sidebar |   (context bar under it)  | sidebar | |   full-bleed field  |
-//   +---------+---------------------------+---------+ |   context bar       |
-//   |              bottom panel                     | +--- bottom sheet ----+   (half / full, drag handle)
+//   +---------+---------------------------+---------+ +--- bottom sheet ----+   (half / full, drag handle; slides
+//   |              bottom panel                     | |   context bar       |    up from behind the context bar)
 //   +-----------------------------------------------+ +------ tab bar ------+
 //
 // The same panel elements (src/ui/panels/registry.js) are shown in the sidebars / bottom panel on desktop and inside
@@ -270,10 +270,19 @@ export function createLayout(opts) {
 
   // ---- sheet behaviour --------------------------------------------------------------------------------------
 
+  /** Distance from the bottom of the app to the sheet's bottom edge: the tab bar plus the context bar, so the replay
+   *  transport / design tools stay reachable while a sheet is open. */
+  function sheetBase() {
+    const appRect = app.getBoundingClientRect();
+    const ctxTop = ctxSlot.getBoundingClientRect().top;
+    const base = appRect.bottom - (ctxSlot.offsetHeight > 0 ? ctxTop : tabbar.getBoundingClientRect().top);
+    return Math.max(tabbar.offsetHeight, Math.round(base));
+  }
+
   function sheetHeights() {
-    const total = app.clientHeight - tabbar.offsetHeight;
+    const total = app.clientHeight - sheetBase();
     const top = toolbarSlot.offsetHeight;
-    return { half: Math.round(Math.max(220, total * 0.44)), full: Math.max(240, total - Math.min(top, 56) - 6) };
+    return { half: Math.round(Math.max(200, total * 0.46)), full: Math.max(220, total - Math.min(top, 56) - 6) };
   }
 
   function applySheet(animate) {
@@ -282,6 +291,7 @@ export function createLayout(opts) {
     const hts = sheetHeights();
     const hgt = open ? (ui.sheetSize === 'full' ? hts.full : hts.half) : 0;
     sheet.classList.toggle('is-dragging', !animate);
+    sheet.style.bottom = `${sheetBase()}px`;
     sheet.style.height = `${open ? hgt : Math.max(hts.half, sheet.offsetHeight)}px`;
     sheet.classList.toggle('is-open', open);
     sheet.setAttribute('aria-hidden', open ? 'false' : 'true');
@@ -302,7 +312,7 @@ export function createLayout(opts) {
       return;
     }
     const stageRect = stage.getBoundingClientRect();
-    const sheetTop = tabbar.getBoundingClientRect().top - sheetH;
+    const sheetTop = app.getBoundingClientRect().bottom - sheetBase() - sheetH;
     const overlap = Math.max(0, stageRect.bottom - sheetTop);
     // A full-height sheet hides the field entirely: keep the framing instead of squeezing it into a sliver.
     renderer.setInsets({ bottom: overlap > stageRect.height * 0.72 ? 0 : overlap });
@@ -391,6 +401,14 @@ export function createLayout(opts) {
   unsub.push(store.subscribe(() => schedulePanelUpdate()));
   unsub.push(onPanelsChanged(() => placePanels()));
   window.addEventListener('resize', () => applySheet(false));
+  // The context bar changes height with the mode (transport vs. design tools): keep the sheet sitting on top of it.
+  let ctxObserver = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ctxObserver = new ResizeObserver(() => {
+      if (store.getState().ui.layout === 'mobile') applySheet(false);
+    });
+    ctxObserver.observe(ctxSlot);
+  }
 
   return {
     el: app,
@@ -411,6 +429,7 @@ export function createLayout(opts) {
     closeLayers: () => toggleLayers(false),
     isLayersOpen: () => !layersPop.hidden,
     destroy() {
+      if (ctxObserver) ctxObserver.disconnect();
       for (let i = 0; i < unsub.length; i++) unsub[i]();
       for (const inst of Array.from(instances.values())) destroyInstance(inst);
     },

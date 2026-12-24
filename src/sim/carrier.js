@@ -17,7 +17,9 @@
 //   2. LANES. A fan of headings around "toward the goal line" is scored. For each heading he estimates the speed he
 //      keeps through the cut (kinematics.maxCornerSpeed, no depth class) and the time the turn costs, then projects
 //      every perceived opponent onto an intercept course (a GENERIC pursuit speed: he does not know their ratings)
-//      and takes the earliest contact; a team-mate standing in a pursuer's way delays that pursuer. Score =
+//      and takes the earliest contact (a man about to run into him on their present courses is contact whatever
+//      the lane; a man who gets there while he is still turning is contact at that moment); a team-mate standing in
+//      a pursuer's way delays that pursuer. Score =
 //      yards gained before first contact (to the awareness-dependent horizon) + clean-lane, first-down and goal-line
 //      bonuses - turn cost - a little hysteresis. Lanes that run into the sideline end there (and are never taken
 //      backward); with grass available he stays in bounds unless the clock says get out (late in a half, not ahead).
@@ -28,7 +30,10 @@
 //      (speed to the edge is simply the outside lane winning step 2). Whether a move works is decided by
 //      pursuit.resolveTackles from the resulting velocities - there is no separate "move succeeded" roll.
 //   4. QUARTERBACK: prefers the sideline, and slides (state 'slide'; pursuit.resolveTackles rules him down at that
-//      spot) before contact unless the sticks or the goal line are within reach.
+//      spot) before contact - contact within SLIDE_TIME and the man within SLIDE_DIST, or anybody within SLIDE_NEAR -
+//      unless the sticks or the goal line are within reach.
+//   5. BODY. Until the catch is secured (CATCH_SECURE_SEC, shorter with better hands) he asks for only
+//      SECURE_SPEED_FRAC of his speed; off balance after a broken tackle (player.balance) he asks for less as well.
 //
 // No omniscience: opponents only through perception; nothing about defensive assignments. Team-mates' positions are
 // read directly (his own team). No randomness at all in this module.
@@ -52,6 +57,29 @@ export const MOVE_TIME = 0.42;
 export const DIVE_DIST = 2.2;
 /** Yards he keeps between himself and the sideline when he means to stay in bounds. */
 export const SIDELINE_MARGIN = 0.8;
+
+/** A perceived opponent whose present course brings him inside this distance (yd) is "contact" whatever the lane. */
+export const CONTACT_RADIUS = 1.0;
+/** ... within this many seconds (no cut takes effect sooner). */
+export const BRACE_SEC = 0.25;
+
+/** Seconds a receiver with average hands (0.5) needs to tuck the ball away after the catch: (1.5 - hands) x this. */
+export const CATCH_SECURE_SEC = 0.35;
+/** Share of his top speed he can ask for until the ball is secure. */
+export const SECURE_SPEED_FRAC = 0.82;
+
+/** Contact this many seconds away (+0.3 x awareness) makes a quarterback past the line think of sliding ... */
+export const SLIDE_TIME = 0.8;
+/** ... or whenever a man he knows of is within this many yards, whatever the lane promises. */
+export const SLIDE_NEAR = 2.6;
+/** A quarterback past the line slides once contact is imminent and the man is perceived within this many yards. */
+export const SLIDE_DIST = 4.5;
+
+/** Share of the generic pursuit speed an opponent is taken to close at while the carrier is still turning. */
+export const TURN_CHASE_FRAC = 0.5;
+
+/** Share of his top speed a carrier with no balance left can ask for (rises linearly to 1 with player.balance). */
+export const STUMBLE_SPEED_FRAC = 0.5;
 
 /** Seconds (for average awareness) a receiver needs after the catch to get his eyes from the ball to the field. */
 export const EYES_TURN_SEC = 0.35;
@@ -210,13 +238,57 @@ function evalLane(world, c, ang, nT, nB, dir, curDir, horizon, prevAng, hasPrev,
   let tc = Infinity;
   let tj = -1;
   for (let j = 0; j < nT; j++) {
-    const px = TX[j] + TVX[j] * tTurn;
-    const py = TY[j] + TVY[j] * tTurn;
-    intercept(px, py, GENERIC_PURSUIT_SPEED, sx, sy, hx * vEff, hy * vEff, HIT);
-    if (!HIT.ok) continue;
-    let t = tTurn + HIT.t - 0.08;
+    // a man already on top of him gets there before any cut can take effect: both keep their present course
+    const rx = TX[j] - c.x;
+    const ry = TY[j] - c.y;
+    const wx = TVX[j] - c.vx;
+    const wy = TVY[j] - c.vy;
+    const w2 = wx * wx + wy * wy;
+    let ts = w2 > 1e-6 ? -(rx * wx + ry * wy) / w2 : 0;
+    ts = ts < 0 ? 0 : ts > BRACE_SEC ? BRACE_SEC : ts;
+    const ex = rx + wx * ts;
+    const ey = ry + wy * ts;
+    const e2 = ex * ex + ey * ey;
+    if (e2 < CONTACT_RADIUS * CONTACT_RADIUS) {
+      let th = w2 > 1e-6 ? ts - Math.sqrt((CONTACT_RADIUS * CONTACT_RADIUS - e2) / w2) : 0;
+      if (th < 0) th = 0;
+      if (th < tc) {
+        tc = th;
+        tj = j;
+      }
+      continue;
+    }
+    // otherwise he is taken to chase at the generic speed: he may get there while the carrier is still coming
+    // round (the stretch from where he is to where the lane really starts); if not, he has closed on the place
+    // the lane starts meanwhile (TURN_CHASE_FRAC of the generic speed: he has to read the cut first)
+    let px = TX[j];
+    let py = TY[j];
+    let t;
+    if (tTurn > 0.02) {
+      intercept(px, py, GENERIC_PURSUIT_SPEED, c.x, c.y, (sx - c.x) / tTurn, (sy - c.y) / tTurn, HIT);
+      if (HIT.ok && HIT.t <= tTurn) {
+        t = HIT.t - 0.08;
+      } else {
+        const gx = sx - px;
+        const gy = sy - py;
+        const gl = Math.sqrt(gx * gx + gy * gy);
+        let run = GENERIC_PURSUIT_SPEED * TURN_CHASE_FRAC * tTurn;
+        if (run > gl - 0.5) run = gl > 0.5 ? gl - 0.5 : 0;
+        if (gl > 1e-6) {
+          px += (gx / gl) * run;
+          py += (gy / gl) * run;
+        }
+        intercept(px, py, GENERIC_PURSUIT_SPEED, sx, sy, hx * vEff, hy * vEff, HIT);
+        if (!HIT.ok) continue;
+        t = tTurn + HIT.t - 0.08;
+      }
+    } else {
+      intercept(px, py, GENERIC_PURSUIT_SPEED, sx, sy, hx * vEff, hy * vEff, HIT);
+      if (!HIT.ok) continue;
+      t = HIT.t - 0.08;
+    }
     if (t >= tc) continue;
-    if (nB > 0 && screened(nB, px, py, HIT.x, HIT.y)) t += 0.6;
+    if (nB > 0 && screened(nB, TX[j], TY[j], HIT.x, HIT.y)) t += 0.6;
     if (t < tc) {
       tc = t < 0 ? 0 : t;
       tj = j;
@@ -313,7 +385,7 @@ export function chooseLane(world, idx, out) {
   let move = '';
   let slide = false;
   let ang = bestAng;
-  if (bestJ >= 0 && bestTc < MOVE_TIME + (isQB ? 0.15 + 0.2 * awr : 0)) {
+  if (bestJ >= 0 && bestTc < (isQB ? SLIDE_TIME + 0.3 * awr : MOVE_TIME)) {
     const hx = Math.cos(bestAng);
     const hy = Math.sin(bestAng);
     const rx = TX[bestJ] - c.x;
@@ -326,7 +398,8 @@ export function chooseLane(world, idx, out) {
       move = 'dive';
       ang = goalAng;
     } else if (isQB && c.x >= world.losX + 0.5) {
-      slide = true;
+      // give himself up, but not while the nearest man he knows of is still well away
+      if (rx * rx + ry * ry <= SLIDE_DIST * SLIDE_DIST) slide = true;
     } else if (ahead && bestTc < MOVE_TIME) {
       const vmax = c.d.maxSpeed > 0 ? c.d.maxSpeed : 8.6;
       const sf = c.speed / vmax;
@@ -356,6 +429,17 @@ export function chooseLane(world, idx, out) {
       }
     }
   }
+  // a quarterback does not trust a lane with a man right on top of him: he gets down
+  if (isQB && !slide && move !== 'dive' && c.x >= world.losX + 0.5) {
+    for (let j = 0; j < nT; j++) {
+      const rx = TX[j] - c.x;
+      const ry = TY[j] - c.y;
+      if (rx * rx + ry * ry <= SLIDE_NEAR * SLIDE_NEAR) {
+        slide = true;
+        break;
+      }
+    }
+  }
   o.ang = ang;
   o.score = bestScore;
   o.tc = bestTc;
@@ -366,6 +450,16 @@ export function chooseLane(world, idx, out) {
   o.slide = slide;
   o.threats = nT;
   return o;
+}
+
+// Ticks left before a player who has just caught the ball has it tucked away (0 for anybody else).
+function secureTicksLeft(world, c) {
+  const st = world.stats;
+  if (!st || st.catcherIdx !== c.idx || !(st.catchTick >= 0)) return 0;
+  const hands = c.d.hands >= 0 ? (c.d.hands > 1 ? 1 : c.d.hands) : 0.5;
+  const need = Math.round((CATCH_SECURE_SEC * (1.5 - hands)) / DT);
+  const left = need - (world.tick - st.catchTick);
+  return left > 0 ? left : 0;
 }
 
 /**
@@ -413,7 +507,13 @@ export function runWithBall(world, idx) {
   }
   if (tx < 0.5) tx = 0.5;
   else if (tx > FIELD.LENGTH - 0.5) tx = FIELD.LENGTH - 0.5;
-  setIntent(c, tx, ty, c.d.maxSpeed, 'run');
+  // off balance after breaking a tackle he cannot open up yet (pursuit.resolveTackles restores player.balance)
+  const bal = typeof c.balance === 'number' ? (c.balance < 0 ? 0 : c.balance > 1 ? 1 : c.balance) : 1;
+  let want = c.d.maxSpeed * (STUMBLE_SPEED_FRAC + (1 - STUMBLE_SPEED_FRAC) * bal);
+  // securing the catch: until the ball is tucked away he does not open up (surer hands tuck it sooner)
+  const secure = secureTicksLeft(world, c);
+  if (secure > 0 && want > c.d.maxSpeed * SECURE_SPEED_FRAC) want = c.d.maxSpeed * SECURE_SPEED_FRAC;
+  setIntent(c, tx, ty, want, 'run');
 }
 
 /** Engine step 3 (after_catch / return): the ball carrier picks his lane and runs. */

@@ -50,6 +50,14 @@ export function labWorld(play, opts = {}) {
   return w;
 }
 
+/** The lab quarterback: a straight drop to `dropDepth` behind the line, then he stands there holding the ball. */
+export function dropBack(w, q) {
+  if (q.state === 'down') return;
+  const sx = Math.min(q.x, w.losX - w.lab.dropDepth);
+  if (Math.abs(q.x - sx) > 0.05) arriveIntent(q, sx, q.homeY, q.d.maxSpeed * 0.75, 'backpedal', q.x + 10, q.y);
+  else stopIntent(q, q.x + 10, q.y);
+}
+
 /** One tick of the lab loop (the engine's order, line play only). */
 export function labStep(w, hooks) {
   record(w);
@@ -62,11 +70,7 @@ export function labStep(w, hooks) {
   if (w.phase !== 'presnap' && w.phase !== 'dead') {
     updateBlockers(w);
     if (hooks && hooks.qb) hooks.qb(w, q);
-    else if (q.state !== 'down') {
-      const sx = Math.min(q.x, w.losX - w.lab.dropDepth);
-      if (Math.abs(q.x - sx) > 0.05) arriveIntent(q, sx, q.homeY, q.d.maxSpeed * 0.75, 'backpedal', q.x + 10, q.y);
-      else stopIntent(q, q.x + 10, q.y);
-    }
+    else dropBack(w, q);
     updateRushers(w);
   }
   integrate(w);
@@ -131,3 +135,68 @@ export function dist(a, b) {
 }
 
 export { OFFENSE_COUNT, DT };
+
+/**
+ * A one-on-one (or two-on-one) pass-rush rep carved out of the demo play: only `rusherId` rushes (every other
+ * defender drops into a zone), `blockerId` has him man to man, and every other lineman is tied to a defender who is
+ * not coming (strict man blocks never help) - unless listed in `helpers`, who are left free to double.
+ * opts: { rusher: attrs, blocker: attrs, move: 'power' | 'finesse', helpers: [ids], edit(play) }
+ */
+export function duelPlay(rusherId = 'DT1', blockerId = 'C', opts = {}) {
+  return playWith(defaultPlay(), (p) => {
+    p.offense.protection.scheme = 'man';
+    const idle = p.defense.players.filter((d) => d.id !== rusherId && d.pos !== 'DE' && d.pos !== 'DT').map((d) => d.id);
+    for (const d of p.defense.players) {
+      if (d.id === rusherId) {
+        d.assignment = { ...d.assignment, type: 'rush' };
+        if (opts.move) d.assignment.move = opts.move;
+        if (opts.rusher) d.attrs = { ...d.attrs, ...opts.rusher };
+      } else if (d.assignment.type === 'rush' || d.assignment.type === 'blitz') {
+        d.assignment = { type: 'zone', zone: 'hook_m', fromLine: true };
+      }
+    }
+    let k = 0;
+    for (const o of p.offense.players) {
+      if (o.id === blockerId) {
+        o.block = { rule: 'man', targetId: rusherId };
+        if (opts.blocker) o.attrs = { ...o.attrs, ...opts.blocker };
+      } else if (o.pos === 'OL' && !(opts.helpers || []).includes(o.id)) {
+        o.block = { rule: 'man', targetId: idle[k++ % idle.length] };
+      } else if (o.role === 'check_release') o.role = 'route';
+    }
+    if (opts.edit) opts.edit(p);
+  });
+}
+
+/**
+ * Run a duel over seeds 1..n. Returns means: tWin (s to the rush_win, `cap` when the block held), winRate,
+ * push (yd the blocker was driven toward his own goal line 1.5 s after the snap), blockWins (rate).
+ */
+export function duelStats(play, n = 30, opts = {}) {
+  const cap = opts.seconds ?? 6;
+  const blockerId = opts.blockerId ?? 'C';
+  let tWin = 0;
+  let wins = 0;
+  let push = 0;
+  let blockWins = 0;
+  const times = [];
+  for (let seed = 1; seed <= n; seed++) {
+    const w = labWorld(play, { seed });
+    const b = w.players[w.byId[blockerId]];
+    const x0 = b.x;
+    let pushed = null;
+    const ticks = Math.round(cap / DT);
+    for (let k = 0; k < ticks && w.phase !== 'dead'; k++) {
+      labStep(w, opts.hooks);
+      if (pushed === null && w.tick - w.snapTick >= 90) pushed = x0 - b.x;
+    }
+    const ev = w.events.find((e) => e.type === 'rush_win');
+    const t = ev ? ev.t : cap;
+    times.push(t);
+    tWin += t;
+    if (ev) wins++;
+    if (w.events.some((e) => e.type === 'block_win')) blockWins++;
+    push += pushed === null ? 0 : pushed;
+  }
+  return { tWin: tWin / n, winRate: wins / n, push: push / n, blockWins: blockWins / n, times };
+}

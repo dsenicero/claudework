@@ -11,7 +11,8 @@
 //   1. REACH VOLUME. Every player has a volume his hands can be in, which GROWS with the time he has been tracking
 //      the ball (catchRadius(player, t), reachTop(player, t)): body only (ball arrives before he reacts) -> arms up
 //      (a defender who saw the throwing motion: batted balls at the line) -> full extension and jump after ~0.25 s.
-//      A receiver tracks from the moment he perceives the release (reaction time). A DEFENDER additionally has to SEE
+//      A receiver tracks from the moment he perceives the release (reaction time; a receiver looking back at the
+//      passer reads the throwing motion and is ready as the ball comes out). A DEFENDER additionally has to SEE
 //      the ball (perception gaze cone): a defender in trail with his back to the quarterback never tracks it, so he
 //      cannot intercept - he can only play the receiver's hands late.
 //   2. ORDER. The ball flies through the volumes; each player attempts at his own closest approach, so the player
@@ -62,6 +63,9 @@ export const PBU_RANGE = 3;
 export const HIT_WINDOW_SEC = 0.25;
 /** Tracking time (s) under which a catch is a pure reaction catch (full penalty at 0). */
 export const REACTION_CATCH_SEC = 0.3;
+
+/** A receiver can have his eyes on the passer when the passer is within this angle (rad, ~130 deg) of where he faces. */
+export const LOOK_BACK_HALF_ANGLE = 2.3;
 
 const TIER_BODY = 0;
 const TIER_HANDS_UP = 1;
@@ -248,7 +252,7 @@ function ballEase(p, bx, by, bz, bvx, bvy, bvz, timeAvailable, skill, g) {
   const rvx = bvx - p.vx;
   const rvy = bvy - p.vy;
   const rel = Math.sqrt(rvx * rvx + rvy * rvy + bvz * bvz);
-  const fast = clamp01((rel - 17) / 18);
+  const fast = clamp01((rel - 20) / 16);
   let tf = 1;
   if (typeof timeAvailable === 'number' && timeAvailable === timeAvailable) {
     tf = timeAvailable <= 0 ? 0.15 : 0.15 + 0.85 * clamp01(timeAvailable / REACTION_CATCH_SEC);
@@ -298,7 +302,7 @@ function receiverProb(world, p, bx, by, bz, bvx, bvy, bvz, timeAvailable, handsO
       }
     }
   } else if (c < 0) c = 0;
-  const pClean = 0.99 - 0.52 * Math.pow(1 - h, 1.5);
+  const pClean = 0.995 - 0.42 * Math.pow(1 - h, 1.8);
   let prob = pClean * Math.pow(ease, 1.5 - 0.9 * h);
   prob *= 1 - traffic * (0.42 - 0.36 * tc) - hit * (0.35 - 0.25 * tc);
   let contestLoss = 0.8 - 0.6 * cc + 0.5 * (ds - 0.5);
@@ -374,8 +378,8 @@ function copyGeom(g, out) {
  *   high, low, ease, timeFactor, placement, prob }.
  *
  * Receiver:  p = pClean(hands) x ease^(1.5 - 0.9 hands) x traffic x contest x rain   (x 0.3..0.65 on a tipped ball)
- *   pClean   = 0.99 - 0.52 (1 - hands)^1.5
- *   ease     = (1 - 0.5 stretch^2)(1 - 0.45 behind)(1 - 0.5 high^1.5)(1 - 0.5 low)(1 - 0.35 fast (1.3 - hands)) x time
+ *   pClean   = 0.995 - 0.42 (1 - hands)^1.8
+ *   ease     = (1 - 0.5 stretch^2)(1 - 0.45 behind)(1 - 0.5 high^1.5)(1 - 0.5 low)(1 - 0.35 fast (1.3 - hands)) x time     fast = clamp((relSpeed - 20) / 16)
  *   traffic  = 1 - traffic (0.42 - 0.36 trafficCatch) - hit (0.35 - 0.25 trafficCatch)
  *   contest  = 1 - handsOn x clamp(0.8 - 0.6 contestedCatch + 0.5 (defender ballSkill - 0.5), 0.05, 0.95)
  * Defender:  p = (0.10 + 0.75 ballSkill) x pos (DB 1, LB 0.8, DL 0.5) x ease^(1.7 - 0.8 ballSkill), ^ P.catchDifficulty,
@@ -549,6 +553,21 @@ function reactTicksFor(p, th) {
   return k;
 }
 
+// Seconds a receiver has been tracking the ball. He picks it up his reaction time after the release - or, when his
+// head can be on the passer (the passer within LOOK_BACK_HALF_ANGLE of where he faces: a hitch, a hot route, a back in
+// the flat - not a man running away down the field), his reaction time after the START of the throwing motion, but
+// never before the ball is out. After a deflection everybody starts again from the tip.
+function receiverTrackTime(world, p, th) {
+  let start = refTick(th) + reactTicksFor(p, th);
+  if (!(typeof th.tipTick === 'number' && th.tipTick >= 0) && typeof th.windupTick === 'number' && th.windupTick >= 0
+    && inVisionCone(p, gazeAngle(world, p.idx), LOOK_BACK_HALF_ANGLE, th.fromX, th.fromY)) {
+    let s2 = th.windupTick + reactionTicks(p);
+    if (s2 < th.tick) s2 = th.tick;
+    if (s2 < start) start = s2;
+  }
+  return (world.tick - start) * DT;
+}
+
 // Reach volume of player p right now. Writes VOL = { tier, radius, top, bottom, t }.
 const VOL = { tier: 0, radius: 0, top: 0, bottom: 0, t: 0 };
 function volumeOf(world, p, th, vol) {
@@ -557,7 +576,7 @@ function volumeOf(world, p, th, vol) {
   const off = p.idx < DEF_START;
   let t = -1;
   if (off) {
-    t = (tick - refTick(th) - reactTicksFor(p, th)) * DT;
+    t = receiverTrackTime(world, p, th);
   } else if (th.seen && th.seen[p.idx] >= 0) {
     t = (tick - th.seen[p.idx]) * DT;
   }
@@ -789,7 +808,8 @@ function outOfBoundsCatch(world, p, data, intercepting) {
   b.vx = 0;
   b.vy = 0;
   b.vz = 0;
-  const side = p.x <= 0 || p.x >= FIELD.LENGTH ? 'end line' : 'sideline';
+  const yLand = p.y + p.vy * 0.15;
+  const side = p.y <= 0 || p.y >= FIELD.WIDTH || yLand <= 0 || yLand >= FIELD.WIDTH ? 'sideline' : 'end line';
   emit(world, 'incomplete', {
     actor: p,
     text: `${p.id} ${intercepting ? 'gets his hands on it' : 'makes the catch'} but cannot get his feet down inside the ${side}: incomplete.`,
@@ -1087,7 +1107,7 @@ function attempt(world, p, th) {
   }
   if (recv && rLevel > 0) {
     // the receiver also has his hands on it: he may come down with it
-    const pRecv = receiverProb(world, recv, px, py, pz, b.vx, b.vy, b.vz, (world.tick - refTick(th) - reactTicksFor(recv, th)) * DT, clamp01(1.6 * (1 - frac)), clamp01(p.d.ballSkill), tipped, GEOM2);
+    const pRecv = receiverProb(world, recv, px, py, pz, b.vx, b.vy, b.vz, receiverTrackTime(world, recv, th), clamp01(1.6 * (1 - frac)), clamp01(p.d.ballSkill), tipped, GEOM2);
     const q = pRecv * rLevel * 0.6;
     if (roll < prob + (1 - prob) * q) {
       markTried(th, rIdx);
