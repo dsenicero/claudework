@@ -3,19 +3,19 @@
 Legend: `- [ ]` open · `- [x]` done and verified by automated tests. Contract: `docs/ARCHITECTURE.md`.
 
 ## Phase 1 — Foundation (deterministic core, data, build)
-- [ ] Repo scaffold: package.json, node:test runner, branch `feat/overnight-prototype`, docs (SPEC/BRIEF/ARCHITECTURE)
-- [ ] `src/core/rng.js` seeded PRNG + tests (stream stability, fork independence)
-- [ ] `src/core/vec.js`, `constants.js` (field geometry, hashes, DT)
-- [ ] `src/core/params.js` Coaching-Lab tunables (reaction, accel curves, break penalties, ball velocity, pressure, catch difficulty…)
-- [ ] `src/core/attributes.js` 0–99 schema, archetypes, derive() formulas, fatigue + variance; `docs/FORMULAS.md`
-- [ ] Offense data: personnel 00/01/10/11/12/13/20/21/22; 14+ formations; mirroring; legality checker + sandbox
-- [ ] Route library (Go, Fade, Seam, Wheel, Slant, Dig, Post, Skinny Post, Glance, Out, Corner, Speed Out, Sail, Curl, Hitch, Comeback, Stop, Drag, Shallow, Deep Cross, Over, Sluggo, Post-Corner, Corner-Post, Out-and-Up, Swing, Texas, Angle, Flat, Check-Release, Option, Choice, Whip, Pivot, Sit, Screen)
-- [ ] 16 preset concepts (Dagger, Mesh, Flood, Smash, Four Verts, Stick, Drive, Levels, Mills, Y-Cross, Sail, Scissors, Shallow Cross, Hank, Spacing, Hoss Y-Juke) + motions
-- [ ] Defense data: personnel (4-3, 3-4, Nickel, Big Nickel, Dime, Dollar, Quarter), fronts, alignment vs formation, 14 coverages → assignments; `docs/COVERAGES.md`
-- [ ] `defaultPlay()` = 11p Shotgun Trips Dagger vs Nickel Cover 3
-- [ ] Zero-dependency bundler `scripts/build.mjs` → self-contained `index.html`; `serve.mjs`; build tests
-- [ ] Engine skeleton: world creation, tick loop, kinematics (accel/decel/turn limits), perception history, recorder
-- [ ] Gate: all Phase-1 tests green; commit + push
+- [x] Repo scaffold: package.json, node:test runner, branch `feat/overnight-prototype`, docs (SPEC/BRIEF/ARCHITECTURE)
+- [x] `src/core/rng.js` seeded PRNG + tests (stream stability, fork independence)
+- [x] `src/core/vec.js`, `constants.js` (field geometry, hashes, DT)
+- [x] `src/core/params.js` Coaching-Lab tunables (reaction, accel curves, break penalties, ball velocity, pressure, catch difficulty…)
+- [x] `src/core/attributes.js` 0–99 schema, archetypes, derive() formulas, fatigue + variance; `docs/FORMULAS.md`
+- [x] Offense data: personnel 00/01/10/11/12/13/20/21/22; 14+ formations; mirroring; legality checker + sandbox
+- [x] Route library (Go, Fade, Seam, Wheel, Slant, Dig, Post, Skinny Post, Glance, Out, Corner, Speed Out, Sail, Curl, Hitch, Comeback, Stop, Drag, Shallow, Deep Cross, Over, Sluggo, Post-Corner, Corner-Post, Out-and-Up, Swing, Texas, Angle, Flat, Check-Release, Option, Choice, Whip, Pivot, Sit, Screen)
+- [x] 16 preset concepts (Dagger, Mesh, Flood, Smash, Four Verts, Stick, Drive, Levels, Mills, Y-Cross, Sail, Scissors, Shallow Cross, Hank, Spacing, Hoss Y-Juke) + motions
+- [x] Defense data: personnel (4-3, 3-4, Nickel, Big Nickel, Dime, Dollar, Quarter), fronts, alignment vs formation, 14 coverages → assignments; `docs/COVERAGES.md`
+- [x] `defaultPlay()` = 11p Shotgun Trips Dagger vs Nickel Cover 3
+- [x] Zero-dependency bundler `scripts/build.mjs` → self-contained `index.html`; `serve.mjs`; build tests
+- [x] Engine skeleton: world creation, tick loop, kinematics (accel/decel/turn limits), perception history, recorder
+- [ ] Gate: all Phase-1 tests green; commit + push  (verified green by the Phase-1 gate: `npm test` 394/394, build + smoke OK, `tests/integration/` matrix / determinism / bundle / contract lint / football sanity; commit + push still to do by the integrator)
 
 ## Phase 2 — Simulation systems
 - [ ] Route runner: stems, sharp/round/speed cuts with decel-plant-redirect by COD/route running, release delay, press release, option routes

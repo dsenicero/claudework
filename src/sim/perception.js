@@ -1,0 +1,468 @@
+// Perception: the "no omniscience" layer. Brains never read an opponent's live state; they ask this module what an
+// observer could know, which is the target's public position / velocity as it was one reaction time ago.
+//
+//   init(world)    builds world.hist, a ring buffer of the last N ticks (x, y, vx, vy for all players, the ball, and the
+//                  QB's public look point), warmed up with the current state.
+//   record(world)  pushes the current tick (engine tick order step 1, before any brain runs).
+//   observe / observeAt / ballObservation read delayed samples: never newer than (current tick - 1), never older than
+//                  the oldest sample held.
+//
+// world.hist holds typed arrays and serializes to nothing (toJSON returns undefined), so it never leaks into a
+// recording. A world restored without it is re-warmed lazily from the current state.
+// The only "randomness" here is a hash-based, temporally smooth error on perceived opponent VELOCITY (param
+// perceptionNoise). It is a pure function of (seed captured at init, observer, target, sample tick): it consumes no
+// draws from world.rng and is identical on every replay.
+
+import { DT, TICK_HZ } from '../core/constants.js';
+
+const PI = Math.PI;
+
+/** Smallest history length in ticks, whatever the perceptionHistorySec param says. */
+export const MIN_HISTORY_TICKS = 90;
+/** Default field of view half-angle (rad) around the gaze direction used by canSee: 95 degrees. */
+export const DEFAULT_FOV_HALF_ANGLE = (95 * PI) / 180;
+/** Ball state codes stored in the history (index = code). */
+export const BALL_STATES = Object.freeze(['dead_presnap', 'snap', 'held', 'air', 'loose', 'dead']);
+
+const NOISE_BUCKET_TICKS = 15; // perceived-velocity error drifts on a 0.25 s time scale
+const NOISE_BASE = 0.1; // yd/s of velocity error at zero range (perceptionNoise = 1)
+const NOISE_PER_YARD = 0.02; // extra yd/s of error per yard of range
+const NOISE_MAX = 1.2; // cap (yd/s) before the perceptionNoise multiplier
+
+function fin(v, fallback) {
+  return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : fallback;
+}
+
+function ballCode(state) {
+  for (let i = 0; i < BALL_STATES.length; i++) if (BALL_STATES[i] === state) return i;
+  return 0;
+}
+
+class PerceptionHistory {
+  constructor(n, np) {
+    this.n = n; // capacity in ticks
+    this.np = np; // players per tick
+    this.count = 0; // valid samples (<= n)
+    this.head = -1; // slot of the newest sample
+    this.headTick = 0; // world.tick of the newest sample
+    this.qbIdx = -1;
+    this.seed = 0;
+    this.noise = 1;
+    this.px = new Float64Array(n * np);
+    this.py = new Float64Array(n * np);
+    this.pvx = new Float64Array(n * np);
+    this.pvy = new Float64Array(n * np);
+    this.bx = new Float64Array(n);
+    this.by = new Float64Array(n);
+    this.bz = new Float64Array(n);
+    this.bvx = new Float64Array(n);
+    this.bvy = new Float64Array(n);
+    this.bvz = new Float64Array(n);
+    this.bstate = new Uint8Array(n);
+    this.bcarrier = new Int8Array(n);
+    this.lookX = new Float64Array(n);
+    this.lookY = new Float64Array(n);
+  }
+
+  /** Never serialized: recordings and JSON snapshots of the world omit the history. */
+  toJSON() {
+    return undefined;
+  }
+}
+
+function write(world, h, slot) {
+  const players = world.players;
+  const np = h.np;
+  const base = slot * np;
+  for (let i = 0; i < np; i++) {
+    const p = players[i];
+    if (p) {
+      h.px[base + i] = fin(p.x, 0);
+      h.py[base + i] = fin(p.y, 0);
+      h.pvx[base + i] = fin(p.vx, 0);
+      h.pvy[base + i] = fin(p.vy, 0);
+    } else {
+      h.px[base + i] = 0;
+      h.py[base + i] = 0;
+      h.pvx[base + i] = 0;
+      h.pvy[base + i] = 0;
+    }
+  }
+  const b = world.ball;
+  if (b) {
+    h.bx[slot] = fin(b.x, 0);
+    h.by[slot] = fin(b.y, 0);
+    h.bz[slot] = fin(b.z, 0);
+    h.bvx[slot] = fin(b.vx, 0);
+    h.bvy[slot] = fin(b.vy, 0);
+    h.bvz[slot] = fin(b.vz, 0);
+    h.bstate[slot] = ballCode(b.state);
+    h.bcarrier[slot] = b.carrier >= 0 && b.carrier < np ? b.carrier : -1;
+  } else {
+    h.bx[slot] = 0;
+    h.by[slot] = 0;
+    h.bz[slot] = 0;
+    h.bvx[slot] = 0;
+    h.bvy[slot] = 0;
+    h.bvz[slot] = 0;
+    h.bstate[slot] = 0;
+    h.bcarrier[slot] = -1;
+  }
+  // QB's public look point (shoulders / eyes); falls back to his own position = "no information"
+  const q = world.qb;
+  const qbp = h.qbIdx >= 0 ? players[h.qbIdx] : null;
+  h.lookX[slot] = fin(q ? q.lookX : NaN, qbp ? fin(qbp.x, 0) : 0);
+  h.lookY[slot] = fin(q ? q.lookY : NaN, qbp ? fin(qbp.y, 0) : 0);
+}
+
+function findQb(world) {
+  const byId = world.byId;
+  if (byId && byId.QB >= 0) return byId.QB;
+  const players = world.players;
+  for (let i = 0; i < players.length; i++) if (players[i] && players[i].pos === 'QB') return i;
+  return -1;
+}
+
+/**
+ * Create world.hist and warm it up: every slot holds the current state, so an observation made before enough real
+ * history exists returns the pre-snap picture (alignments are public). Capacity = max(90, perceptionHistorySec * 60) + 2.
+ */
+export function init(world) {
+  const P = world.P;
+  const sec = P ? fin(P.perceptionHistorySec, 1.5) : 1.5;
+  let n = Math.ceil(sec * TICK_HZ);
+  if (n < MIN_HISTORY_TICKS) n = MIN_HISTORY_TICKS;
+  n += 2;
+  const h = new PerceptionHistory(n, world.players.length);
+  h.qbIdx = findQb(world);
+  h.seed = (world.rng && typeof world.rng.s === 'number' ? world.rng.s : 0) >>> 0; // read only: no draw consumed
+  h.noise = P ? fin(P.perceptionNoise, 1) : 1;
+  if (h.noise < 0) h.noise = 0;
+  const tick = fin(world.tick, 0);
+  for (let s = 0; s < n; s++) write(world, h, s);
+  h.count = n;
+  h.head = n - 1;
+  h.headTick = tick;
+  world.hist = h;
+  return h;
+}
+
+function histOf(world) {
+  const h = world.hist;
+  if (h && h.px && h.n > 0) return h;
+  return init(world);
+}
+
+/** Push the current tick into the history. Calling it twice in one tick overwrites that tick's sample. */
+export function record(world) {
+  const h = histOf(world);
+  const tick = fin(world.tick, 0);
+  if (h.count > 0 && tick === h.headTick) {
+    write(world, h, h.head);
+    return;
+  }
+  if (tick < h.headTick || tick - h.headTick >= h.n) {
+    // time went backwards or jumped past the whole buffer: the old samples say nothing useful, start over
+    for (let s = 0; s < h.n; s++) write(world, h, s);
+    h.count = h.n;
+    h.head = h.n - 1;
+    h.headTick = tick;
+    return;
+  }
+  // fill skipped ticks (if any) with the newest state so slot offsets stay equal to tick offsets
+  let t = h.headTick;
+  while (t < tick) {
+    h.head = h.head + 1 === h.n ? 0 : h.head + 1;
+    write(world, h, h.head);
+    if (h.count < h.n) h.count++;
+    t++;
+  }
+  h.headTick = tick;
+}
+
+// Slot of the sample `delayTicks` before world.tick, with the delay clamped to [1 tick, oldest sample].
+// Writes the delay actually applied into DELAY[0].
+const DELAY = new Int32Array(1);
+
+function slotFor(world, h, delayTicks) {
+  let k = fin(delayTicks, 1);
+  k = Math.round(k);
+  if (k < 1) k = 1;
+  // offset back from the newest sample (which may itself already be older than world.tick)
+  let off = k - (fin(world.tick, 0) - h.headTick);
+  if (off < 0) off = 0;
+  const maxOff = h.count - 1;
+  if (off > maxOff) off = maxOff;
+  let lag = fin(world.tick, 0) - h.headTick + off;
+  if (lag < 0) lag = 0;
+  DELAY[0] = lag;
+  let slot = h.head - off;
+  if (slot < 0) slot += h.n;
+  return slot;
+}
+
+/** The observer's reaction delay in whole ticks: max(1, round(reactionTime / DT)). */
+export function reactionTicks(player) {
+  const rt = player && player.d ? fin(player.d.reactionTime, 0.33) : 0.33;
+  const k = Math.round(rt / DT);
+  return k < 1 ? 1 : k;
+}
+
+/**
+ * State of player `targetIdx` as it was `delayTicks` ago (clamped to 1 tick .. oldest sample). Exact, no noise.
+ * Fills out {x, y, vx, vy, age (s), ticks (delay applied)} and returns it.
+ */
+export function observeAt(world, targetIdx, delayTicks, out) {
+  const h = histOf(world);
+  const slot = slotFor(world, h, delayTicks);
+  const k = slot * h.np + targetIdx;
+  out.x = h.px[k];
+  out.y = h.py[k];
+  out.vx = h.pvx[k];
+  out.vy = h.pvy[k];
+  out.ticks = DELAY[0];
+  out.age = DELAY[0] * DT;
+  return out;
+}
+
+function hash3(seed, a, b) {
+  let x = (seed ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 1, 0x85ebca6b)) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  x = (x ^ (x >>> 16)) >>> 0;
+  return x;
+}
+
+// Roughly unit-variance value in about [-2.45, 2.45] from a hash (sum of two uniforms).
+function hashNormal(hv) {
+  const u1 = (hv & 0xffff) / 65536;
+  const u2 = (hv >>> 16) / 65536;
+  return (u1 + u2 - 1) * 2.449489742783178;
+}
+
+function velocityNoise(h, observerIdx, targetIdx, sampleTick, axis) {
+  const bucket = Math.floor(sampleTick / NOISE_BUCKET_TICKS);
+  let f = sampleTick / NOISE_BUCKET_TICKS - bucket;
+  f = f * f * (3 - 2 * f);
+  const pair = observerIdx * 64 + targetIdx + axis * 4096;
+  const a = hashNormal(hash3(h.seed, pair, bucket));
+  const b = hashNormal(hash3(h.seed, pair, bucket + 1));
+  return a + (b - a) * f;
+}
+
+/**
+ * What `observerIdx` knows about `targetIdx`: the target's state one observer reaction time ago
+ * (reactionTicks(observer) + extraDelayTicks, clamped to 1 tick .. oldest sample).
+ * Position is exact for that past tick. An OPPONENT's velocity carries a small range-dependent, smoothly drifting
+ * error scaled by the perceptionNoise param (0 = exact). Observing yourself returns your current state (age 0).
+ * Fills out {x, y, vx, vy, age (s), ticks} and returns it.
+ */
+export function observe(world, observerIdx, targetIdx, out, extraDelayTicks) {
+  const players = world.players;
+  const obs = players[observerIdx];
+  if (observerIdx === targetIdx && obs) {
+    out.x = obs.x;
+    out.y = obs.y;
+    out.vx = obs.vx;
+    out.vy = obs.vy;
+    out.ticks = 0;
+    out.age = 0;
+    return out;
+  }
+  const h = histOf(world);
+  const extra = fin(extraDelayTicks, 0);
+  observeAt(world, targetIdx, reactionTicks(obs) + (extra > 0 ? Math.round(extra) : 0), out);
+  const tgt = players[targetIdx];
+  if (h.noise > 0 && obs && tgt && obs.team !== tgt.team) {
+    const dx = out.x - obs.x;
+    const dy = out.y - obs.y;
+    let sigma = NOISE_BASE + NOISE_PER_YARD * Math.sqrt(dx * dx + dy * dy);
+    if (sigma > NOISE_MAX) sigma = NOISE_MAX;
+    sigma *= h.noise;
+    const sampleTick = fin(world.tick, 0) - out.ticks;
+    out.vx += sigma * velocityNoise(h, observerIdx, targetIdx, sampleTick, 0);
+    out.vy += sigma * velocityNoise(h, observerIdx, targetIdx, sampleTick, 1);
+  }
+  return out;
+}
+
+/**
+ * Linear projection of an observation `seconds` ahead: where the observer BELIEVES the target is (or will be),
+ * given stale data. Pass obs.age to estimate "now". `out` may be the same object as `obs`.
+ */
+export function extrapolate(obs, seconds, out) {
+  const t = fin(seconds, 0);
+  const x = obs.x + obs.vx * t;
+  const y = obs.y + obs.vy * t;
+  const vx = obs.vx;
+  const vy = obs.vy;
+  out.x = x;
+  out.y = y;
+  out.vx = vx;
+  out.vy = vy;
+  out.age = obs.age;
+  if (obs.ticks !== undefined) out.ticks = obs.ticks;
+  return out;
+}
+
+/** True when point (x, y) lies within `halfAngle` of `facingAngle` as seen from observer {x, y}. */
+export function inVisionCone(observer, facingAngle, halfAngle, x, y) {
+  const dx = x - observer.x;
+  const dy = y - observer.y;
+  if (dx * dx + dy * dy < 1e-12) return true;
+  if (halfAngle >= PI) return true;
+  let d = Math.atan2(dy, dx) - facingAngle;
+  d = d % (2 * PI);
+  if (d > PI) d -= 2 * PI;
+  else if (d < -PI) d += 2 * PI;
+  if (d < 0) d = -d;
+  return d <= halfAngle;
+}
+
+/**
+ * Direction (rad) the observer's eyes point. Set by brains through player.brain.lookAt:
+ *   'ball'            eyes on the ball (the QB while he holds it) - zone eyes
+ *   a player id / idx eyes on that player - man eyes (e.g. the receiver), 'QB' for the quarterback
+ *   { x, y }          a field point
+ *   absent            straight ahead (player.heading)
+ */
+export function gazeAngle(world, observerIdx) {
+  const p = world.players[observerIdx];
+  if (!p) return 0;
+  const look = p.brain ? p.brain.lookAt : undefined;
+  let lx = NaN;
+  let ly = NaN;
+  if (look === 'ball') {
+    const b = world.ball;
+    if (b) {
+      lx = b.x;
+      ly = b.y;
+    }
+  } else if (typeof look === 'number' || typeof look === 'string') {
+    let idx = -1;
+    if (typeof look === 'number') idx = look;
+    else if (world.byId && world.byId[look] !== undefined) idx = world.byId[look];
+    const t = idx >= 0 ? world.players[idx] : null;
+    if (t && idx !== observerIdx) {
+      lx = t.x;
+      ly = t.y;
+    }
+  } else if (look && typeof look === 'object') {
+    lx = look.x;
+    ly = look.y;
+  }
+  if (lx === lx && ly === ly) {
+    const dx = lx - p.x;
+    const dy = ly - p.y;
+    if (dx * dx + dy * dy > 1e-9) return Math.atan2(dy, dx);
+  }
+  return fin(p.heading, 0);
+}
+
+const SEE = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+
+/**
+ * Can `observerIdx` currently see `targetIdx`? True when the target's reaction-delayed position lies inside the
+ * observer's field of view around gazeAngle(). halfAngle: optional override, else player.brain.fovHalfAngle, else
+ * DEFAULT_FOV_HALF_ANGLE. A zone defender with eyes on the QB does not see a receiver running behind him.
+ */
+export function canSee(world, observerIdx, targetIdx, halfAngle) {
+  if (observerIdx === targetIdx) return true;
+  const p = world.players[observerIdx];
+  if (!p) return false;
+  let half = halfAngle;
+  if (!(half > 0)) half = p.brain && p.brain.fovHalfAngle > 0 ? p.brain.fovHalfAngle : DEFAULT_FOV_HALF_ANGLE;
+  observeAt(world, targetIdx, reactionTicks(p), SEE);
+  return inVisionCone(p, gazeAngle(world, observerIdx), half, SEE.x, SEE.y);
+}
+
+/**
+ * observe() plus the visibility test in one call. Fills `out` either way and returns true when the target is in view.
+ */
+export function perceive(world, observerIdx, targetIdx, out, extraDelayTicks, halfAngle) {
+  observe(world, observerIdx, targetIdx, out, extraDelayTicks);
+  if (observerIdx === targetIdx) return true;
+  const p = world.players[observerIdx];
+  if (!p) return false;
+  let half = halfAngle;
+  if (!(half > 0)) half = p.brain && p.brain.fovHalfAngle > 0 ? p.brain.fovHalfAngle : DEFAULT_FOV_HALF_ANGLE;
+  return inVisionCone(p, gazeAngle(world, observerIdx), half, out.x, out.y);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Public events
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Ticks since the snap (negative before it). The snap is a public event everyone sees. */
+export function ticksSinceSnap(world) {
+  return fin(world.tick, 0) - fin(world.snapTick, 0);
+}
+
+/** True once the ball has left the passer's hand (ground truth; see releasePerceived for a reaction-delayed view). */
+export function ballReleased(world) {
+  const b = world.ball;
+  if (!b) return false;
+  return b.state === 'air' || (b.throw !== null && b.throw !== undefined);
+}
+
+/** True once `observerIdx` has had his reaction time to register the release. */
+export function releasePerceived(world, observerIdx) {
+  const b = world.ball;
+  if (!b) return false;
+  const p = world.players[observerIdx];
+  const th = b.throw;
+  if (th && typeof th.tick === 'number') return fin(world.tick, 0) - th.tick >= reactionTicks(p);
+  const h = histOf(world);
+  const slot = slotFor(world, h, reactionTicks(p));
+  return h.bstate[slot] === 3;
+}
+
+/**
+ * What `observerIdx` knows about the ball, one reaction time (+ extraDelayTicks) ago.
+ *   In the air / loose at that moment: out.released = true and x, y, z, vx, vy, vz are the ball's (delayed) flight state.
+ *   Otherwise: out.released = false; x, y are the holder's position (the QB before the throw), z the ball height,
+ *   vx, vy the holder's velocity, and lookX / lookY the QB's public shoulder / eye point (world.qb.lookX / lookY)
+ *   at that moment. Nothing about the intended target is exposed.
+ * Fills out {x, y, z, vx, vy, vz, released, state, holder, lookX, lookY, age, ticks} and returns it.
+ */
+export function ballObservation(world, observerIdx, out, extraDelayTicks) {
+  const h = histOf(world);
+  const p = world.players[observerIdx];
+  const extra = fin(extraDelayTicks, 0);
+  const slot = slotFor(world, h, reactionTicks(p) + (extra > 0 ? Math.round(extra) : 0));
+  const code = h.bstate[slot];
+  const flying = code === 3 || code === 4;
+  out.state = BALL_STATES[code];
+  out.released = flying;
+  out.lookX = h.lookX[slot];
+  out.lookY = h.lookY[slot];
+  out.ticks = DELAY[0];
+  out.age = DELAY[0] * DT;
+  out.z = h.bz[slot];
+  if (flying) {
+    out.holder = -1;
+    out.x = h.bx[slot];
+    out.y = h.by[slot];
+    out.vx = h.bvx[slot];
+    out.vy = h.bvy[slot];
+    out.vz = h.bvz[slot];
+    return out;
+  }
+  let holder = h.bcarrier[slot];
+  if (holder < 0 && code !== 5) holder = h.qbIdx;
+  out.holder = holder;
+  out.vz = 0;
+  if (holder >= 0) {
+    const k = slot * h.np + holder;
+    out.x = h.px[k];
+    out.y = h.py[k];
+    out.vx = h.pvx[k];
+    out.vy = h.pvy[k];
+  } else {
+    out.x = h.bx[slot];
+    out.y = h.by[slot];
+    out.vx = 0;
+    out.vy = 0;
+  }
+  return out;
+}

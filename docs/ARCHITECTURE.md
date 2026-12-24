@@ -28,7 +28,7 @@ shared shape: write the proposal to `notes/<your-area>.md` and keep your module 
 6. **Hot path discipline.** `step(world)` runs up to 10,000 plays × ~400 ticks in the browser. Avoid per-tick
    allocation of large arrays/closures in loops over players; prefer plain `for` loops and reuse scratch objects.
 7. **File ownership.** Edit only files your task assigns. Run only your own tests while others are working
-   (`node --test tests/<area>/`). Do not `git commit`/`git push` unless your task says so.
+   (`node --test "tests/<area>/*.test.js"` - a bare directory argument does not work on Node 22). Do not `git commit`/`git push` unless your task says so.
 8. Tests use Node's built-in runner: `node --test`. Test files: `tests/<area>/*.test.js` importing from `src/`.
 
 ## 1. Units and coordinate frame
@@ -56,7 +56,7 @@ src/sim/       world.js engine.js kinematics.js perception.js recording.js
 src/analysis/  telemetry.js receiverReport.js diagnostics.js conflict.js montecarlo.js whatif.js optimizer.js heatmap.js
 src/ui/        main.js app state, renderer/, panels/, editor/, replay/, charts/, storage.js, styles.css, index.template.html
 scripts/       build.mjs (bundler -> index.html), serve.mjs, smoke.mjs
-tests/         core/ offense/ defense/ sim/ integrity/ analysis/ ui/ build/
+tests/         core/ offense/ defense/ sim/ integration/ integrity/ analysis/ ui/ build/
 docs/          SPEC.txt BRIEF.md ARCHITECTURE.md FORMULAS.md COVERAGES.md
 ```
 

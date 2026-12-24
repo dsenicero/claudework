@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>GRIDIRON LAB</title>
+<style>/* GRIDIRON LAB — placeholder stylesheet (the UI team replaces this file). */
+:root { color-scheme: dark; --gl-bg: #0b0f14; --gl-fg: #e6edf3; }
+html, body { margin: 0; height: 100%; background: var(--gl-bg); color: var(--gl-fg); font-family: system-ui, sans-serif; }
+#app { display: flex; align-items: center; justify-content: center; min-height: 100%; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>(function(){
+"use strict";
+var __gl_defs=[],__gl_mods=[];
+function __gl_peek(id){return(__gl_mods[id]||(__gl_mods[id]={e:{},s:0,x:null})).e;}
+function __gl_require(id){var e=__gl_peek(id),m=__gl_mods[id];if(m.s===0){m.s=1;try{var f=__gl_defs[id];f(e,__gl_require,__gl_peek);m.s=2;}catch(x){m.s=3;m.x=x;throw x;}}else if(m.s===3)throw m.x;return e;}
+function __gl_def(e,g){for(var k in g)Object.defineProperty(e,k,{enumerable:true,get:g[k]});}
+// ---- [0] src/ui/main.js ----
+__gl_defs[0]=function(__gl_exports,__gl_require,__gl_peek){"use strict";
+// GRIDIRON LAB — placeholder entry point (the UI team replaces this file).
+// Proves the build pipeline end to end: the bundle runs from file:// and reports a successful boot.
+const BOOT_MESSAGE = 'GRIDIRON LAB build OK';
+
+function boot() {
+  const app = document.getElementById('app');
+  if (app) app.textContent = BOOT_MESSAGE;
+  window.__GL_BOOT_OK = true;
+}
+
+boot();
+
+};
+return __gl_require(0);
+})();
+</script>
+</body>
+</html>
