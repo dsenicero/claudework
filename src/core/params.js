@@ -64,7 +64,7 @@ export const PARAM_DEFS = Object.freeze([
     '[derive] Multiplies maximum throw velocity (yd/s).'),
   def('gravity', 'Gravity', 'Ball Physics', 5.0, 16.0, 0.025, 10.725,
     'Gravitational acceleration in yd/s^2 (9.807 m/s^2 = 10.725 yd/s^2). Used by ball flight.'),
-  def('airDrag', 'Air drag', 'Ball Physics', 0.0, 0.05, 0.001, 0.003,
+  def('airDrag', 'Air drag', 'Ball Physics', 0.0, 0.05, 0.001, 0.002,
     'Quadratic drag coefficient k (1/yd): a_drag = -k * |v| * v. Used by ball flight.'),
   def('windEffect', 'Wind effect scale', 'Ball Physics', 0.0, 3.0, 0.05, 1.0,
     'Multiplies the influence of situation.weather wind on ball flight.'),

@@ -1,0 +1,151 @@
+// SIMULATION INTEGRITY RULE 6 (SPEC section 16):
+//   "An unblocked edge rusher must create a genuine threat to the quarterback."
+//
+// Scenario: the demo play (4-man rush vs 5 linemen) with MAN protection spelled out block by block through the
+// contract's `block: { rule: 'man', targetId }`:
+//   BLOCKED   LT->RE, LG->DT1, C->DT1, RG->DT2, RT->LE         (every rusher has a blocker)
+//   UNBLOCKED LT->RE, LG->DT1, C->DT1, RG->DT2, RT->DT2        (the right tackle doubles inside: nobody has the
+//                                                               defensive end LE coming off the offence's right edge)
+// The running back releases immediately into his route in both versions, so nobody is left to pick the end up.
+// The ONLY difference between the two plays is which man the right tackle blocks.
+//
+// "Genuine threat" is measured physically and by outcome, paired by seed:
+//   (a) the free end gets home: with a quarterback who holds the ball he is within 1.5 yd of the quarterback (or of
+//       the spot where the quarterback set up, if he fled) in under 2.5 s - a blocked end is nowhere near that;
+//   (b) there is NO seed in which the quarterback is still standing comfortably in the pocket with the ball at 2.5 s;
+//   (c) pressure arrives much earlier and the play is disrupted (sack, hit, throwaway, scramble or a clearly hurried
+//       release) far more often than with the end blocked.
+// A line-play model in which pressure is a clock or a dice roll unrelated to who is actually blocked cannot produce
+// this contrast from a one-assignment change.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DT, defaultPlay, clonePlay, slowQb, trace, eventTick, seedList, firstTick, mean, median, fraction, fmt, ticksOf,
+} from './helpers.js';
+
+const SEEDS = seedList(30, 6600);
+const DEADLINE = ticksOf(2.5);
+const HOME = 1.5; // yd: "gets home"
+
+function protection(base, edgeBlocked) {
+  const p = clonePlay(base);
+  const man = (id, targetId) => {
+    const q = p.offense.players.find((x) => x.id === id);
+    q.role = 'block';
+    q.block = { rule: 'man', targetId };
+  };
+  man('LT', 'RE');
+  man('LG', 'DT1');
+  man('C', 'DT1');
+  man('RG', 'DT2');
+  man('RT', edgeBlocked ? 'LE' : 'DT2');
+  p.offense.protection.scheme = 'man';
+  // The back is a pure receiver here: out immediately, away from the free rusher.
+  const rb = p.offense.players.find((x) => x.id === 'RB');
+  rb.role = 'route';
+  rb.block = null;
+  rb.route.releaseDelay = 0;
+  return p;
+}
+
+/** One play: when (if ever) the end LE gets home, and what became of the quarterback. */
+function watch(play, seed) {
+  const t = trace(play, seed, ['LE', 'QB']);
+  const le = t.tr.LE;
+  const qb = t.tr.QB;
+  const setTick = eventTick(t.events, 'dropback_set');
+  const spotTick = Math.min(t.n - 1, setTick >= 0 ? setTick : ticksOf(1.3));
+  const spot = { x: qb.x[spotTick], y: qb.y[spotTick] };
+  const toQb = (k) => Math.hypot(le.x[k] - qb.x[k], le.y[k] - qb.y[k]);
+  const toSpot = (k) => Math.hypot(le.x[k] - spot.x, le.y[k] - spot.y);
+  const scrambleTick = eventTick(t.events, 'scramble');
+  const sackTick = eventTick(t.events, 'sack');
+  // the quarterback stops "holding the ball in the pocket" at the first of: release, scramble, sack
+  let goneTick = Infinity;
+  for (const k of [t.releaseTick, scrambleTick, sackTick]) if (k >= 0 && k < goneTick) goneTick = k;
+  const r = t.result || {};
+  return {
+    seed,
+    homeTick: firstTick(0, t.n - 1, (k) => toQb(k) < HOME || (k >= spotTick && toSpot(k) < HOME)),
+    closeTick: firstTick(0, t.n - 1, (k) => toQb(k) < 3),
+    distAtDeadline: toQb(Math.min(DEADLINE, t.n - 1)),
+    goneTick,
+    releaseTick: t.releaseTick,
+    sacked: !!r.sacked,
+    sackedBy: sackTick >= 0 ? t.events.find((e) => e.type === 'sack').actor : null,
+    qbHit: !!r.qbHit,
+    throwaway: r.outcome === 'throwaway',
+    scrambled: scrambleTick >= 0 || r.outcome === 'scramble',
+    pressureTick: eventTick(t.events, 'pressure'),
+    timeToPressure: r.timeToPressure,
+    outcome: r.outcome,
+    ticks: t.n,
+  };
+}
+
+const never = (tick, n) => (tick >= 0 ? tick : n + 600);
+
+test('rule 6a/b: with the ball held, the unblocked end is home in under 2.5 s and the quarterback is never comfortable', (t) => {
+  const base = slowQb(defaultPlay());
+  const free = SEEDS.map((s) => watch(protection(base, false), s));
+  const blocked = SEEDS.map((s) => watch(protection(base, true), s));
+  const homeFree = free.map((r) => never(r.homeTick, r.ticks));
+  const homeBlocked = blocked.map((r) => never(r.homeTick, r.ticks));
+  t.diagnostic(`end gets home: unblocked median ${fmt(median(homeFree) * DT)} s (in < 2.5 s: ${fmt(100 * fraction(free, (r) => r.homeTick >= 0 && r.homeTick < DEADLINE), 0)} %), blocked in < 2.5 s: ${fmt(100 * fraction(blocked, (r) => r.homeTick >= 0 && r.homeTick < DEADLINE), 0)} %; ` +
+    `distance to QB at 2.5 s: unblocked ${fmt(mean(free.map((r) => r.distAtDeadline)))} yd, blocked ${fmt(mean(blocked.map((r) => r.distAtDeadline)))} yd; unblocked outcomes ${JSON.stringify(tally(free.map((r) => r.outcome)))}`);
+
+  // (a) Whenever the quarterback still had the ball in the pocket when the end arrived (or never got rid of it
+  // before 2.5 s), the end was home before 2.5 s.
+  const held = free.filter((r) => r.goneTick >= Math.min(DEADLINE, never(r.homeTick, r.ticks)));
+  assert.ok(held.length >= free.length * 0.5, `the slow-processing quarterback got rid of the ball before the rusher could arrive in ${free.length - held.length}/${free.length} seeds; cannot observe the free rusher`);
+  for (const r of held) {
+    assert.ok(r.homeTick >= 0 && r.homeTick < DEADLINE,
+      `seed ${r.seed}: the quarterback held the ball but the unblocked end was not within ${HOME} yd of him (or his set spot) by 2.5 s (home tick ${r.homeTick}, ${fmt(r.distAtDeadline)} yd away at 2.5 s)`);
+  }
+  // (b) No comfortable pocket: in EVERY seed, by 2.5 s the end is home, or the quarterback has been forced to
+  // throw / flee / go down.
+  for (const r of free) {
+    const comfortable = !(r.homeTick >= 0 && r.homeTick < DEADLINE) && r.goneTick >= DEADLINE;
+    assert.ok(!comfortable, `seed ${r.seed}: at 2.5 s the quarterback still stands in the pocket with the ball and the unblocked end is ${fmt(r.distAtDeadline)} yd away`);
+  }
+  // The same end, blocked, is not a free runner: he is home by 2.5 s in at most a quarter of the seeds, and on
+  // average at least a second later.
+  assert.ok(fraction(blocked, (r) => r.homeTick >= 0 && r.homeTick < DEADLINE) <= 0.25, 'a blocked end must not get home inside 2.5 s as a rule');
+  assert.ok((mean(homeBlocked) - mean(homeFree)) * DT >= 1.0, `unblocked the end gets home only ${fmt((mean(homeBlocked) - mean(homeFree)) * DT)} s earlier than blocked`);
+  // Paired: the free end is closer to the quarterback at 2.5 s (or at the end of the play) in nearly every seed.
+  assert.ok(fraction(free, (r, i) => never(r.closeTick, r.ticks) < never(blocked[i].closeTick, blocked[i].ticks)) >= 0.9, 'the unblocked end must close to 3 yd earlier than the blocked end in (almost) every seed');
+});
+
+test('rule 6c: the unblocked end wrecks the play - earlier pressure and far more sacks / hits / throwaways / scrambles', (t) => {
+  const base = defaultPlay(); // the stock quarterback this time
+  const free = SEEDS.map((s) => watch(protection(base, false), s));
+  const blocked = SEEDS.map((s) => watch(protection(base, true), s));
+  const cap = (r) => (r.timeToPressure === null || r.timeToPressure === undefined ? 4.0 : Math.min(4.0, r.timeToPressure));
+  const ttpFree = mean(free.map(cap));
+  const ttpBlocked = mean(blocked.map(cap));
+  const hardDisrupt = (r) => r.sacked || r.qbHit || r.throwaway || r.scrambled;
+  // "hurried": the ball came out at least 0.25 s earlier than in the same seed with the end blocked
+  const disruptedFree = fraction(free, (r, i) => hardDisrupt(r) || (r.releaseTick >= 0 && blocked[i].releaseTick >= 0 && r.releaseTick <= blocked[i].releaseTick - ticksOf(0.25)));
+  const disruptedBlocked = fraction(blocked, hardDisrupt);
+  const sackFree = fraction(free, (r) => r.sacked);
+  const sackBlocked = fraction(blocked, (r) => r.sacked);
+  t.diagnostic(`time to pressure: unblocked ${fmt(ttpFree)} s vs blocked ${fmt(ttpBlocked)} s (no pressure counted as 4.0 s); disrupted ${fmt(100 * disruptedFree, 0)} % vs ${fmt(100 * disruptedBlocked, 0)} %; sacks ${fmt(100 * sackFree, 0)} % vs ${fmt(100 * sackBlocked, 0)} %`);
+
+  // Pressure is logged in (nearly) every unblocked play, and early: a free runner needs well under 2 s.
+  assert.ok(fraction(free, (r) => r.timeToPressure !== null && r.timeToPressure !== undefined && r.timeToPressure < 2.0) >= 0.9, 'the unblocked end must register as pressure inside 2.0 s in (almost) every seed');
+  assert.ok(ttpBlocked - ttpFree >= 0.7, `time to pressure dropped by only ${fmt(ttpBlocked - ttpFree)} s when the end was left unblocked`);
+  // The play is disrupted in the large majority of seeds, far more often than with him blocked.
+  assert.ok(disruptedFree >= 0.85, `the unblocked end disrupted only ${fmt(100 * disruptedFree, 0)} % of plays`);
+  assert.ok(disruptedFree - disruptedBlocked >= 0.4, `disruption rate ${fmt(100 * disruptedFree, 0)} % unblocked vs ${fmt(100 * disruptedBlocked, 0)} % blocked: not a sharp rise`);
+  assert.ok(sackFree >= sackBlocked, 'leaving the end unblocked must not reduce sacks');
+  // And when there is a sack in the unblocked version, it is (mostly) the free man who gets it.
+  const sacks = free.filter((r) => r.sacked);
+  if (sacks.length >= 5) assert.ok(fraction(sacks, (r) => r.sackedBy === 'LE') >= 0.7, 'the sacks must come from the unblocked end');
+});
+
+function tally(list) {
+  const out = {};
+  for (const k of list) out[k] = (out[k] || 0) + 1;
+  return out;
+}

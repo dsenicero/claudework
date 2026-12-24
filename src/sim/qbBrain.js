@@ -1,133 +1,480 @@
-// BASELINE STUB - to be replaced.
 // =====================================================================================================================
-// WORK ORDER: qbBrain.js - the autonomous quarterback: pre-snap read, dropback, progression, pocket movement,
-// the throw / scramble / throwaway decision, and the plain-English decision log.
+// qbBrain.js - the autonomous quarterback: pre-snap read, dropback, progression, pocket movement, the throw /
+// scramble / throwaway decision, and the plain-English decision log.
 // =====================================================================================================================
 // Engine contract:
-//   init(world)     once after createWorld: drop point and timing in world.qb.
+//   init(world)     once after createWorld.
 //   update(world)   engine step 3 (last offense brain), every tick, every phase. Owns the QB's intent / state /
 //                   brain and ALL of world.qb except `pressure` (linePlay writes it).
 //
-// world.qb fields (created by world.js; this module maintains them):
-//   idx              QB player index
-//   readIdx          index into play.offense.qb.progression of the receiver he is reading
-//   lookX, lookY     PUBLIC: where his eyes and shoulders point. perception records it every tick and defenders read
-//                    it (delayed) through perception.ballObservation - this is how they "read the QB's eyes".
-//   visionHalfAngle  rad, from P.qbVisionHalfAngleDeg
-//   dropDone         he has reached the top of his drop
-//   windup           seconds of throwing motion left; > 0 means committed (the motion start is public: defenders
-//                    may react to state 'qb_windup')
-//   pressure         0..1, written by linePlay.resolveEngagements
-//   pocketTime       seconds since he received the snap
-//   targetIdx        PRIVATE intended receiver (-1 until commit). Nobody on defense may read it.
-//   scramble         true once he has decided to run (the engine then also runs pursuit.update)
-//   lastEval         the qbEval result behind his latest decision (JSON; for the dev diagnostics panel)
-//   setX, setY       (stub) top-of-drop spot
+// The state machine (world.qb.mode):
+//   'presnap'  -> reads the defensive SHELL FROM ALIGNMENT ONLY (deep safeties, corner cushion / leverage, box,
+//                 walked-up rushers vs his protectors, matchups) and guesses a coverage family. A disguise shows him
+//                 a different shell and genuinely misleads him; a seeded mental error (probability from
+//                 d.optionReadSkill = awr / prc, logged) can also make him misjudge the corners' technique.
+//   'drop'     -> drops to DROP_DEPTH[dropType]; his eyes start on the safeties; at ~0.4-0.6 s (sooner for a sharp
+//                 QB) he confirms or corrects the shell from how the deep defenders MOVE (postsnap_confirm); being
+//                 fooled costs him a processing delay. He may read during the drop but waits for his feet to throw
+//                 (except hot).
+//   'set'      -> works the progression (see below), manages the pocket.
+//   'windup'   -> committed: d.releaseTime of throwing motion (public: state 'qb_windup'). Locked, except one
+//                 pump / pull-down when the lane he committed to gets jumped early in the motion.
+//   'scramble' -> world.qb.scramble: runs to open grass, may throw on the run behind the line, throws it away,
+//                 slides or steps out past the line.
+//   'done'     -> the ball is gone; he watches.
 //
-// Reads:  play.offense.qb (dropType, progressionMode, progression, aggressiveness, riskTolerance, minSeparation,
-//         anticipation), play.situation (down / distance: world.firstDownX), own d.{readTime, releaseTime,
-//         pocketSense, anticipationLead, ...}, qbEval.evaluateTarget / evaluateAll, linePlay.pressureOn,
-//         world.ball (does he have it yet).
-// Writes: QB intent / state / brain, world.qb, world.stats.{readSequence, estCompletionProb, estInterceptionProb,
-//         scrambled}; calls ball.throwBall(world, spec) on release (which writes the throw stats and the
-//         'throw_release' / 'throwaway' event).
-// Events (every one must carry the numbers it was decided on in `data`): 'presnap_read', 'postsnap_confirm',
-//   'dropback_set', 'read_start', 'read_reject', 'read_progress', 'lane_blocked', 'window_open', 'window_closed',
-//   'anticipation', 'throw_commit', 'scramble', 'step_up'. Example text:
-//   "1.68s: Underneath LB occupies throwing lane; QB progresses to intermediate dig".
+// Progression (play.offense.qb.progression, mode play.offense.qb.progressionMode):
+//   every read costs an eye transition proportional to the angle his head must turn, then d.readTime (derived from
+//   pro / awr x P.qbProcessingScale) before he may decide; under felt pressure the clock speeds up and his looks get
+//   hurried (qbEval `hurry`). At each decision tick the read is evaluated by qbEval.evaluateTarget: he throws when
+//   the window is open, otherwise he leaves the read with the REAL reason in the log.
+//   'pure'          1 -> 2 -> 3 -> checkdown in the listed order.
+//   'half_field'    picks a side from the pre / post-snap picture and works that side first.
+//   'high_low'      the first keyed read and the next read are a high-low on a conflict defender: eyes on HIM; if he
+//                   sinks, throw low; if he squats, throw high.
+//   'defender_key'  a read with keyDefender ('auto' = the defender nearest the read area, or a defender id) is thrown
+//                   off that defender's movement: eyes on him; if he drives on the route the read is dead at once.
+//   'coverage'      re-orders the reads by how their routes fit the shell he believes he is seeing.
+//   kind 'alert'    a pre-snap "only if the look is there" shot: peeked at first, and only when the look is favourable.
+//   kind 'hot'      thrown NOW (without the usual look) when he perceives a free rusher he cannot outlast.
+//   kind 'checkdown' last; on 3rd / 4th down a throw short of the sticks is deferred while better reads remain.
+//   After the list: back to a deferred read, one faster second pass, then scramble / throwaway by the internal clock.
 //
-// What the full version must add: the pre-snap shell / leverage / blitz read from defender POSITIONS (fooled by
-// disguises), progression modes (pure, half-field, high-low, defender-key, coverage), d.readTime per read and a
-// minimum time per read (progression[i].minTime), hot throws against pressure, anticipation, checkdowns, pocket
-// movement (step up / slide away from the nearest free rusher using d.pocketSense), scramble and throwaway rules,
-// throw-type choice. The stub: drop, stare at the first non-alert read; at STUB_THROW_SEC take one qbEval look at the whole progression
-// and throw to the first open receiver (or the most open one).
+// world.qb fields: idx, readIdx (progression index), readId, lookX / lookY (PUBLIC eyes: defenders may read them, so
+//   staring a receiver down draws zone defenders), visionHalfAngle, dropDone, windup (> 0 = committed), pressure
+//   (linePlay), pocketTime, targetIdx (PRIVATE), scramble, lastEval, mode, setX / setY, order, orderPos, cycle,
+//   readTarget, presnap {..}, confirm {..}, felt { level, idx, eta, seen }, reads [per-read history for the UI],
+//   mem / open (qbEval's vision memory and window hysteresis), committed, thrown.
+//
+// No omniscience: defenders are seen only through perception.observe (via qbEval's cone and memory). He never reads a
+// defender's call or responsibility; he does know his own play (routes, protection count).
+// Simplification (documented in DECISIONS.md): intentional grounding is modelled as a rule he obeys, not a penalty -
+// inside the tackle box he may only throw the ball away toward an eligible receiver's area.
 
-import { DT, FIELD } from '../core/constants.js';
-import { arriveIntent, stopIntent } from './kinematics.js';
+import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
+import { rngNext } from '../core/rng.js';
+import { setIntent, arriveIntent, stopIntent } from './kinematics.js';
 import { observe } from './perception.js';
-import { emit } from './events.js';
+import { emit, endPlay } from './events.js';
 import { throwBall } from './ball.js';
-import { evaluateTarget, evaluateAll, EVAL_EVERY_TICKS } from './qbEval.js';
+import { pressureOn } from './linePlay.js';
+import { routeWaypoints, isReleased } from './routeRunner.js';
+import { evaluateTarget, evaluateAll, updateVision, windowThresholds, EVAL_EVERY_TICKS } from './qbEval.js';
 
-/** Seconds after the snap at which the baseline QB starts his throwing motion. */
-export const STUB_THROW_SEC = 2.5;
-/** With nobody to throw to, the baseline QB throws it away at this time. */
-export const STUB_THROWAWAY_SEC = 4.0;
-/** Window score (qbEval) the baseline QB accepts for a normal read, and for an 'alert' shot. */
-export const STUB_OPEN_WINDOW = 0.45;
-export const STUB_ALERT_WINDOW = 0.8;
 /** Depth of the set point behind the line of scrimmage by drop type (yd). */
 export const DROP_DEPTH = Object.freeze({ gun_quick: 6, gun_3: 7, gun_5: 8.5, uc_3: 4.5, uc_5: 7, uc_7: 9, pistol: 7 });
+/** Internal clock (s after the snap): past it he gets rid of the ball or runs. Aggressive plans hold a little longer. */
+export const CLOCK_BASE_SEC = 3.6;
+/** After the clock has run out this long with no way out, he throws it away whatever the look (s). */
+export const CLOCK_GRACE_SEC = 0.9;
+/** A defender (not the widest on his side) at least this deep (yd past the line) is a deep safety. */
+export const DEEP_SAFETY_DX = 9.5;
+/** Post-snap confirmation happens between these times (s), earlier for a sharper QB. */
+export const CONFIRM_MIN_SEC = 0.38;
+export const CONFIRM_MAX_SEC = 0.62;
+/** Eye / head transition: fixed part (s) and seconds per radian of turn. */
+export const EYE_FIXED_SEC = 0.06;
+export const EYE_SEC_PER_RAD = 0.2;
+/** Free rushers: he sees them inside this angle (rad) of his eyes; outside it he only FEELS them up close. */
+export const RUSH_SEE_ANGLE = 1.3;
+/** Felt pressure ramps from 0 at this distance (yd) to 1 at the near distance. */
+export const FEEL_FAR = 7;
+export const FEEL_NEAR = 1.5;
+/** Half-width (yd) of the tackle box around the ball's lateral spot: outside it a throwaway is always legal. */
+export const TACKLE_BOX_HALF = 5;
 
 const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
-const EVAL = {};
+const OBS2 = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+const EV = { reasons: [] };
+const EV2 = { reasons: [] };
+const TH = {};
+const OPTS = { windup: -1, hurry: 0 };
+const KEY = { idx: -1, x: 0, y: 0, vx: 0, vy: 0 };
+const SPOT = { x: 0, y: 0, clear: 0 };
+const SPEC = { targetIdx: -1, aimX: 0, aimY: 0, aimZ: 1.4, type: 'bullet', clearance: null };
+const SPEC_CLEAR = { dist: 0, height: 0 };
+
+const POS_WORD = { ILB: 'linebacker', OLB: 'linebacker', LB: 'linebacker', CB: 'cornerback', S: 'safety', NB: 'nickel back', DE: 'end', DT: 'tackle' };
+const SHELL_WORD = ['zero-high', 'single-high', 'two-high', 'three-deep'];
 
 function r2(v) {
   return Math.round(v * 100) / 100;
 }
 
+function r1(v) {
+  return Math.round(v * 10) / 10;
+}
+
+function clamp01(v) {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function num(v, d) {
+  return typeof v === 'number' && v === v ? v : d;
+}
+
+function pct(v) {
+  return `${Math.round(v * 100)}%`;
+}
+
 function planOf(world) {
-  return world.play.offense && world.play.offense.qb ? world.play.offense.qb : null;
+  return world.play && world.play.offense && world.play.offense.qb ? world.play.offense.qb : null;
 }
 
-// Index of the receiver for progression entry k, or -1.
-function readTarget(world, k) {
+function progOf(world) {
   const plan = planOf(world);
-  const prog = plan && Array.isArray(plan.progression) ? plan.progression : null;
-  if (prog && prog[k]) {
-    const idx = world.byId[prog[k].targetId];
-    if (idx !== undefined && world.players[idx].eligible) return idx;
+  return plan && Array.isArray(plan.progression) ? plan.progression : [];
+}
+
+function entryTarget(world, k) {
+  const e = progOf(world)[k];
+  if (!e) return -1;
+  const idx = world.byId[e.targetId];
+  return idx !== undefined && idx < OFFENSE_COUNT && world.players[idx].eligible ? idx : -1;
+}
+
+function defLabel(pl) {
+  return `${POS_WORD[pl.pos] || 'defender'} ${pl.id}`;
+}
+
+function routeLabel(world, idx, k) {
+  const e = k >= 0 ? progOf(world)[k] : null;
+  const p = world.players[idx];
+  const name = (p.route && p.route.name) || (e && e.tag) || 'route';
+  return String(name).replace(/_/g, ' ');
+}
+
+function recvLabel(world, idx, k) {
+  return `${world.players[idx].id} (${routeLabel(world, idx, k)})`;
+}
+
+function sinceSnap(world) {
+  return (world.tick - world.snapTick) * DT;
+}
+
+// Perceived defender, extrapolated to now. Writes KEY-like { x, y, vx, vy } into `o`.
+function seeDefender(world, i, o) {
+  observe(world, world.qb.idx, i, OBS2);
+  o.x = OBS2.x + OBS2.vx * OBS2.age;
+  o.y = OBS2.y + OBS2.vy * OBS2.age;
+  o.vx = OBS2.vx;
+  o.vy = OBS2.vy;
+  return o;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pre-snap read and post-snap confirmation (positions only)
+// ---------------------------------------------------------------------------------------------------------------------
+
+// The defensive picture from perceived positions. `ahead` (s) projects each defender along his perceived velocity
+// (0 before the snap; after it, a safety coming down no longer counts as deep).
+function readPicture(world, ahead, o) {
+  const players = world.players;
+  const losX = world.losX;
+  const ballY = world.ballY;
+  let wideL = -1;
+  let wideR = -1;
+  let wl = -Infinity;
+  let wr = Infinity;
+  for (let i = OFFENSE_COUNT; i < players.length; i++) {
+    seeDefender(world, i, KEY);
+    if (KEY.y > wl) {
+      wl = KEY.y;
+      wideL = i;
+    }
+    if (KEY.y < wr) {
+      wr = KEY.y;
+      wideR = i;
+    }
   }
-  return -1;
-}
-
-// The baseline's one read: the first progression entry that is a real read (an 'alert' is a pre-snap "only if
-// the look is there" shot, which the stub cannot judge), else the first entry of any kind, else any eligible.
-function firstTarget(world) {
-  const plan = planOf(world);
-  const prog = plan && Array.isArray(plan.progression) ? plan.progression : [];
-  for (let pass = 0; pass < 2; pass++) {
-    for (let k = 0; k < prog.length; k++) {
-      if (pass === 0 && prog[k] && prog[k].kind === 'alert') continue;
-      const idx = readTarget(world, k);
-      if (idx >= 0) {
-        world.qb.readIdx = k;
-        return idx;
+  let deep = 0;
+  let deepId = null;
+  let deepDx = 0;
+  let deepSumY = 0;
+  let box = 0;
+  let threats = 0;
+  for (let i = OFFENSE_COUNT; i < players.length; i++) {
+    seeDefender(world, i, KEY);
+    const dx = KEY.x - losX;
+    const dy = KEY.y - ballY;
+    const pdx = dx + KEY.vx * ahead;
+    if (i !== wideL && i !== wideR && pdx >= DEEP_SAFETY_DX - (ahead > 0 ? 0.5 : 0) && (ahead === 0 || KEY.vx > -2.5)) {
+      deep++;
+      deepSumY += dy;
+      if (deepId === null || dx > deepDx) {
+        deepId = players[i].id;
+        deepDx = dx;
       }
     }
+    if (dx <= 6.5 && Math.abs(dy) <= 7) box++;
+    if (dx <= 1.6 || (dx <= 3.2 && Math.abs(dy) <= 10)) threats++;
   }
-  return world.eligible.length > 0 ? world.eligible[0] : -1;
+  o.deep = deep;
+  o.deepId = deepId;
+  o.deepDx = deepDx;
+  o.deepY = deep > 0 ? deepSumY / deep : 0;
+  o.box = box;
+  o.threats = threats;
+  // Corners: the widest defender on each side against the widest eligible receiver there.
+  let cushion = 0;
+  let nc = 0;
+  let lev = 'head-up';
+  o.cushionL = -1;
+  o.cushionR = -1;
+  for (let s = 0; s < 2; s++) {
+    const ci = s === 0 ? wideL : wideR;
+    if (ci < 0) continue;
+    seeDefender(world, ci, KEY);
+    if (Math.abs(KEY.y - ballY) < 8) continue; // nobody split out on that side
+    const c = KEY.x - losX;
+    if (s === 0) o.cushionL = c;
+    else o.cushionR = c;
+    cushion += c;
+    nc++;
+    let ry = NaN;
+    for (let k = 0; k < world.eligible.length; k++) {
+      const r = players[world.eligible[k]];
+      if ((s === 0 && r.y > ballY && !(r.y <= ry)) || (s === 1 && r.y < ballY && !(r.y >= ry))) ry = r.y;
+    }
+    if (ry === ry) {
+      const off = Math.abs(KEY.y - ballY) - Math.abs(ry - ballY);
+      lev = off > 0.7 ? 'outside' : off < -0.7 ? 'inside' : lev;
+    }
+  }
+  o.cushion = nc > 0 ? cushion / nc : 7;
+  o.leverage = lev;
+  return o;
 }
 
-// Progression order; first receiver with a clean lane and window >= STUB_OPEN_WINDOW, else the best window.
-function chooseTarget(world, fallback) {
+function guessCoverage(deep, cushion, swap) {
+  if (deep <= 0) return 'Cover 0';
+  if (deep === 1) return (cushion <= 3.5) !== swap ? 'Cover 1' : 'Cover 3';
+  if (deep === 2) return (cushion <= 5.5) !== swap ? 'Cover 2' : 'Cover 4';
+  return 'Cover 4';
+}
+
+function protectorCount(world) {
+  let n = 0;
+  for (let i = 0; i < OFFENSE_COUNT; i++) {
+    const p = world.players[i];
+    if (p.pos === 'OL' || p.role === 'block' || p.role === 'check_release') n++;
+  }
+  return n;
+}
+
+// Final point of a receiver's designed route relative to the ball (his own play: allowed knowledge).
+function routeEnd(world, idx, o) {
+  const wps = routeWaypoints(world, idx);
+  const p = world.players[idx];
+  if (wps && wps.length > 0) {
+    o.x = wps[wps.length - 1].x - world.losX;
+    o.y = wps[wps.length - 1].y - world.ballY;
+  } else {
+    o.x = p.x - world.losX;
+    o.y = p.y - world.ballY;
+  }
+  return o;
+}
+
+// Is a pre-snap 'alert' worth a peek against this picture?
+function alertFavourable(world, idx, pic) {
+  routeEnd(world, idx, SPOT);
+  const depth = SPOT.x;
+  const wide = Math.abs(SPOT.y);
+  const cush = SPOT.y > 0 ? (pic.cushionL >= 0 ? pic.cushionL : pic.cushion) : pic.cushionR >= 0 ? pic.cushionR : pic.cushion;
+  if (depth >= 16) {
+    if (pic.deep === 0) return true; // nobody deep
+    if (pic.deep >= 2) return wide < 9; // middle of the field open: seam / post splits the safeties
+    return wide >= 12 && cush <= 4.5; // single-high: only an outside one-on-one against a tight corner
+  }
+  return cush >= 6; // a quick alert needs an off corner
+}
+
+// How well a route fits the shell he believes in (coverage-dependent progression).
+function coverageFit(world, idx, pic) {
+  routeEnd(world, idx, SPOT);
+  const depth = SPOT.x;
+  const wide = Math.abs(SPOT.y);
+  if (pic.deep === 0) return (depth < 9 ? 2 : 0) + (wide < 8 ? 1 : 0); // man, no help: quick and crossing
+  if (pic.deep === 1) return (wide >= 11 ? 2 : 0) + (depth >= 9 && depth <= 18 ? 1 : 0); // attack outside the post safety
+  return (wide < 9 ? 2 : 0) + (depth >= 9 ? 1 : 0); // two-high: the middle is open
+}
+
+function buildOrder(world) {
+  const q = world.qb;
   const plan = planOf(world);
-  const prog = plan && Array.isArray(plan.progression) ? plan.progression : [];
-  let best = fallback;
-  let bestScore = -1;
-  let bestK = world.qb.readIdx;
+  const prog = progOf(world);
+  const pic = q.confirm || q.presnap;
+  const mode = plan ? plan.progressionMode : 'pure';
+  const order = q.order;
+  order.length = 0;
+  const reads = [];
   for (let k = 0; k < prog.length; k++) {
-    const idx = readTarget(world, k);
+    if (entryTarget(world, k) < 0) continue;
+    const kind = prog[k].kind;
+    if (kind !== 'alert' && kind !== 'checkdown') reads.push(k);
+  }
+  if (pic && mode === 'half_field' && reads.length > 1) {
+    const side = q.side || 0;
+    reads.sort((a, b) => {
+      const sa = (world.players[entryTarget(world, a)].y - world.ballY) * side > 0 ? 0 : 1;
+      const sb = (world.players[entryTarget(world, b)].y - world.ballY) * side > 0 ? 0 : 1;
+      return sa - sb || a - b;
+    });
+  } else if (pic && mode === 'coverage' && reads.length > 1) {
+    const fit = {};
+    for (let i = 0; i < reads.length; i++) fit[reads[i]] = coverageFit(world, entryTarget(world, reads[i]), pic);
+    reads.sort((a, b) => fit[b] - fit[a] || a - b);
+  }
+  let ri = 0;
+  for (let k = 0; k < prog.length; k++) {
+    const idx = entryTarget(world, k);
     if (idx < 0) continue;
-    evaluateTarget(world, idx, EVAL);
-    const need = prog[k].kind === 'alert' ? STUB_ALERT_WINDOW : STUB_OPEN_WINDOW;
-    if (!EVAL.laneBlocked && EVAL.windowScore >= need) {
-      world.qb.readIdx = k;
-      return idx;
-    }
-    const score = EVAL.laneBlocked ? EVAL.windowScore * 0.5 : EVAL.windowScore;
-    if (score > bestScore) {
-      bestScore = score;
-      best = idx;
-      bestK = k;
+    const kind = prog[k].kind;
+    if (kind === 'checkdown') continue;
+    if (kind === 'alert') {
+      if (pic && alertFavourable(world, idx, pic)) order.push(k);
+    } else {
+      order.push(reads[ri++]);
     }
   }
-  world.qb.readIdx = bestK;
-  return best;
+  for (let k = 0; k < prog.length; k++) if (prog[k].kind === 'checkdown' && entryTarget(world, k) >= 0) order.push(k);
+  if (order.length === 0) for (let k = 0; k < prog.length; k++) if (entryTarget(world, k) >= 0) order.push(k);
 }
 
-/** Engine hook: where the drop ends. */
+// Half-field: the side with the better numbers (receivers minus perceived coverage defenders), ties to the softer corner.
+function pickSide(world, pic) {
+  let l = 0;
+  let r = 0;
+  for (let k = 0; k < world.eligible.length; k++) {
+    const p = world.players[world.eligible[k]];
+    if (p.y > world.ballY + 2) l++;
+    else if (p.y < world.ballY - 2) r++;
+  }
+  for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+    seeDefender(world, i, KEY);
+    if (KEY.x - world.losX < 1.6) continue;
+    if (KEY.y > world.ballY + 2) l--;
+    else if (KEY.y < world.ballY - 2) r--;
+  }
+  if (l !== r) return l > r ? 1 : -1;
+  const cl = pic.cushionL >= 0 ? pic.cushionL : 0;
+  const cr = pic.cushionR >= 0 ? pic.cushionR : 0;
+  return cl >= cr ? 1 : -1;
+}
+
+function presnapRead(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const plan = planOf(world);
+  const pic = readPicture(world, 0, {});
+  const skill = clamp01(num(p.d.optionReadSkill, 0.5));
+  // Seeded mental error: misjudging the corners' technique (the family inside the shell he sees).
+  const prob = r2(0.3 * Math.pow(1 - skill, 1.5));
+  const roll = r2(rngNext(world.rng));
+  const misread = roll < prob;
+  pic.guess = guessCoverage(pic.deep, pic.cushion, misread);
+  pic.shell = SHELL_WORD[pic.deep > 3 ? 3 : pic.deep];
+  pic.protectors = protectorCount(world);
+  pic.hotAlert = pic.threats > pic.protectors;
+  q.presnap = pic;
+  q.hotAlert = pic.hotAlert;
+  q.side = pickSide(world, pic);
+  // Matchup worth knowing: a wide receiver with a linebacker or safety as the nearest defender.
+  let matchup = '';
+  for (let k = 0; k < world.eligible.length && !matchup; k++) {
+    const r = world.players[world.eligible[k]];
+    if (r.pos !== 'WR') continue;
+    let best = -1;
+    let bd = 64;
+    for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+      seeDefender(world, i, KEY);
+      const d2 = (KEY.x - r.x) * (KEY.x - r.x) + (KEY.y - r.y) * (KEY.y - r.y);
+      if (d2 < bd) {
+        bd = d2;
+        best = i;
+      }
+    }
+    if (best >= 0 && (POS_WORD[world.players[best].pos] === 'linebacker')) matchup = `${r.id} on ${defLabel(world.players[best])}`;
+  }
+  pic.matchup = matchup || null;
+  buildOrder(world);
+  // Alerts: say what he decided about them.
+  const prog = progOf(world);
+  let alertText = '';
+  const alerts = [];
+  for (let k = 0; k < prog.length; k++) {
+    const idx = entryTarget(world, k);
+    if (idx < 0 || prog[k].kind !== 'alert') continue;
+    const on = q.order.indexOf(k) >= 0;
+    alerts.push({ id: world.players[idx].id, on });
+    alertText += `; alert ${routeLabel(world, idx, k)} to ${world.players[idx].id} ${on ? 'is ON' : 'is off'}`;
+  }
+  const corner = pic.cushion <= 2.5 ? 'pressed' : pic.cushion >= 6 ? 'off' : 'at medium depth';
+  const mode = plan ? plan.progressionMode : 'pure';
+  let extra = '';
+  if (mode === 'half_field') extra = `; works the ${q.side > 0 ? 'left' : 'right'} half`;
+  else if (mode === 'coverage' && q.order.length > 0) extra = `; starts with ${world.players[entryTarget(world, q.order[0])].id}`;
+  emit(world, 'presnap_read', {
+    actor: p,
+    text: `Pre-snap: ${pic.shell} shell${pic.deepId ? ` (${pic.deepId} ${r1(pic.deepDx)} yd deep)` : ''}, corners ${corner} at ${r1(pic.cushion)} yd with ${pic.leverage} leverage, `
+      + `${pic.box} in the box, ${pic.threats} rush threats vs ${pic.protectors} protectors${pic.hotAlert ? ' (hot alert)' : ''} -> expects ${pic.guess}`
+      + `${matchup ? `; likes ${matchup}` : ''}${alertText}${extra}.`,
+    data: {
+      shell: pic.shell, deep: pic.deep, cushion: r2(pic.cushion), leverage: pic.leverage, box: pic.box, threats: pic.threats,
+      protectors: pic.protectors, hotAlert: pic.hotAlert, guess: pic.guess, misread, prob, roll, readSkill: r2(skill), matchup: pic.matchup,
+      alerts, mode, side: q.side > 0 ? 'L' : 'R', order: q.order.map((k) => prog[k].targetId),
+    },
+  });
+}
+
+function postsnapConfirm(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const pre = q.presnap;
+  const pic = readPicture(world, 0.8, {});
+  const skill = clamp01(num(p.d.optionReadSkill, 0.5));
+  pic.shell = SHELL_WORD[pic.deep > 3 ? 3 : pic.deep];
+  pic.guess = guessCoverage(pic.deep, pre ? pre.cushion : pic.cushion, false);
+  pic.cushionL = pre ? pre.cushionL : pic.cushionL; // corner technique was judged before the snap
+  pic.cushionR = pre ? pre.cushionR : pic.cushionR;
+  pic.cushion = pre ? pre.cushion : pic.cushion;
+  const changed = !!pre && pre.deep !== pic.deep;
+  pic.changed = changed;
+  // Fooled by the disguise: time to re-set his picture before he can process the next read.
+  const delay = changed ? r2(0.12 + 0.4 * (1 - skill)) : 0;
+  pic.delay = delay;
+  q.confirm = pic;
+  if (changed) {
+    q.delayUntilTick = world.tick + Math.round(delay / DT);
+    const was = q.order.slice();
+    q.side = pickSide(world, pic);
+    const cur = q.orderPos >= 0 ? q.order[q.orderPos] : -1;
+    buildOrder(world);
+    // Keep working from the read he is on (if it survived), else start over on the new picture.
+    const at = q.order.indexOf(cur);
+    if (at >= 0) q.orderPos = at;
+    else if (q.orderPos >= 0) {
+      closeRead(world, 'reorder', null);
+      q.orderPos = -1;
+      q.readTarget = -1;
+    }
+    pic.reordered = was.join(',') !== q.order.join(',');
+  }
+  emit(world, 'postsnap_confirm', {
+    actor: p,
+    text: changed
+      ? `${pre.shell.charAt(0).toUpperCase()}${pre.shell.slice(1)} shell rotates to ${pic.shell}: the look was a disguise, now reads ${pic.guess} (${delay}s to re-set).`
+      : `Post-snap: ${pic.shell} shell confirmed (${pic.guess}).`,
+    data: { shell: pic.shell, deep: pic.deep, was: pre ? pre.shell : null, changed, guess: pic.guess, delay, readSkill: r2(skill) },
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Engine hook: drop point and decision state. */
 export function init(world) {
   const q = world.qb;
   const p = world.players[q.idx];
@@ -135,25 +482,955 @@ export function init(world) {
   const depth = DROP_DEPTH[plan && plan.dropType] || DROP_DEPTH.gun_3;
   q.setX = Math.min(p.x, world.losX - depth);
   q.setY = p.y;
-  q.readTarget = -1; // idx of the receiver being read (stub scratch)
+  q.mode = 'presnap';
+  q.readTarget = -1; // idx of the receiver he is reading
+  q.readId = null;
+  q.order = []; // progression indices in the order he will work them
+  q.orderPos = -1;
+  q.cycle = 0;
+  q.readStartTick = -1;
+  q.readReadyTick = 0; // tick his eyes arrive on the read
+  q.postBreakTick = -1;
+  q.keyIdx = -1; // defender he is keying (high-low / defender-key reads)
+  q.keyPhase = 0; // 1 = eyes on the key defender, 0 = on the receiver
+  q.pairK = -1; // high-low partner (progression index) of the current read
+  q.fromX = q.lookX;
+  q.fromY = q.lookY;
+  q.eyeStartTick = 0;
   q.committed = false;
   q.thrown = false;
-  p.brain.lookAt = { x: q.lookX, y: q.lookY };
+  q.throwaway = false;
+  q.hot = false;
+  q.windupTotal = 0;
+  q.aborts = 0;
+  q.presnap = null;
+  q.confirm = null;
+  q.hotAlert = false;
+  q.side = 1;
+  q.delayUntilTick = 0;
+  q.felt = { level: 0, idx: -1, eta: 99, seen: false, dx: 0, dy: 0 };
+  q.reads = [];
+  q.fallbackK = -1;
+  q.fallbackScore = -9;
+  q.winOpen = false;
+  q.moveUntilTick = 0;
+  q.moveCooldownTick = 0;
+  q.scrambleTick = 0;
+  q.runTick = 0;
+  q.runX = 0;
+  q.runY = 0;
+  const aggr = plan ? num(plan.aggressiveness, 0.5) : 0.5;
+  q.clock = CLOCK_BASE_SEC + 0.5 * (aggr - 0.5);
+  if (!p.brain.lookAt || typeof p.brain.lookAt !== 'object') p.brain.lookAt = { x: q.lookX, y: q.lookY };
 }
 
-function commitData(e) {
+// ---------------------------------------------------------------------------------------------------------------------
+// Eyes
+// ---------------------------------------------------------------------------------------------------------------------
+
+function lookToward(world, tx, ty) {
+  const q = world.qb;
+  const tick = world.tick;
+  if (tick >= q.readReadyTick) {
+    q.lookX = tx;
+    q.lookY = ty;
+  } else {
+    const span = q.readReadyTick - q.eyeStartTick;
+    const a = span > 0 ? (tick - q.eyeStartTick) / span : 1;
+    q.lookX = q.fromX + (tx - q.fromX) * a;
+    q.lookY = q.fromY + (ty - q.fromY) * a;
+  }
+}
+
+// Start moving his eyes to (tx, ty): the transition takes EYE_FIXED_SEC + EYE_SEC_PER_RAD x the angle.
+function startEyeMove(world, tx, ty, clockMul) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const a0 = Math.atan2(q.lookY - p.y, q.lookX - p.x);
+  const a1 = Math.atan2(ty - p.y, tx - p.x);
+  let d = a1 - a0;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  if (d < 0) d = -d;
+  const sec = (EYE_FIXED_SEC + EYE_SEC_PER_RAD * d) * clockMul;
+  q.fromX = q.lookX;
+  q.fromY = q.lookY;
+  q.eyeStartTick = world.tick;
+  q.readReadyTick = world.tick + Math.max(1, Math.round(sec / DT));
+  return sec;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pressure: what he sees and feels
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Is one of his protectors standing between this rusher and him? (His own protection: he knows who blocks.)
+function blockerInPath(world, p, rx, ry, dist) {
+  const ux = (p.x - rx) / dist;
+  const uy = (p.y - ry) / dist;
+  for (let i = 0; i < OFFENSE_COUNT; i++) {
+    const b = world.players[i];
+    if (i === p.idx || b.state === 'down') continue;
+    if (b.pos !== 'OL' && b.role !== 'block' && !(b.role === 'check_release' && !isReleased(b))) continue;
+    if (b.engagedWith >= 0) continue; // busy with somebody else
+    const along = (b.x - rx) * ux + (b.y - ry) * uy;
+    if (along < 0.2 || along > dist - 0.4) continue;
+    const off = Math.abs(-(b.x - rx) * uy + (b.y - ry) * ux);
+    if (off < 1.4) return true;
+  }
+  return false;
+}
+
+function feelPressure(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const players = world.players;
+  const sense = clamp01(num(p.d.pocketSense, 0.5));
+  const look = Math.atan2(q.lookY - p.y, q.lookX - p.x);
+  const feelRange = 2 + 5 * sense;
+  let level = 0;
+  let idx = -1;
+  let eta = 99;
+  let seen = false;
+  let tdx = 0;
+  let tdy = 0;
+  for (let i = OFFENSE_COUNT; i < players.length; i++) {
+    const r = players[i];
+    if (r.state === 'down' || r.engagedWith >= 0) continue; // locked up with a blocker: no immediate threat
+    seeDefender(world, i, KEY);
+    const dx = KEY.x - p.x;
+    const dy = KEY.y - p.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist > 9 || (KEY.x > world.losX + 0.5 && dist > 5)) continue;
+    if (dist > 2.5 && blockerInPath(world, p, KEY.x, KEY.y, dist)) continue; // somebody is there to pick him up
+    const closing = dist > 1e-6 ? -(KEY.vx * dx + KEY.vy * dy) / dist : 0;
+    if (closing < 1 && dist > 2.5) continue;
+    let off = Math.atan2(dy, dx) - look;
+    while (off > Math.PI) off -= 2 * Math.PI;
+    while (off < -Math.PI) off += 2 * Math.PI;
+    const visible = Math.abs(off) <= RUSH_SEE_ANGLE;
+    if (!visible && dist > feelRange) continue; // blind side: he does not know yet
+    let lv = clamp01((FEEL_FAR - dist) / (FEEL_FAR - FEEL_NEAR));
+    if (!visible) lv *= 0.6 + 0.4 * sense;
+    const e = Math.max(0, dist - 1) / Math.max(closing, 3);
+    if (lv > level) level = lv;
+    if (e < eta) {
+      eta = e;
+      idx = i;
+      seen = visible;
+      tdx = dx;
+      tdy = dy;
+    }
+  }
+  // The general state of the pocket (linePlay's number), dulled by a poor feel for it.
+  const pocket = pressureOn(world) * (0.35 + 0.5 * sense);
+  if (pocket > level) level = pocket;
+  const f = q.felt;
+  f.level = level;
+  f.idx = idx;
+  f.eta = eta;
+  f.seen = seen;
+  f.dx = tdx;
+  f.dy = tdy;
+}
+
+// Smallest distance from (x, y) to a perceived, free defender (projected `ahead` s), ignoring index `skip`.
+function clearanceAt(world, x, y, ahead, skip) {
+  let best = 99;
+  for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+    const r = world.players[i];
+    if (i === skip || r.state === 'down') continue;
+    seeDefender(world, i, KEY);
+    const dx = KEY.x + KEY.vx * ahead - x;
+    const dy = KEY.y + KEY.vy * ahead - y;
+    let d = Math.sqrt(dx * dx + dy * dy);
+    if (r.engagedWith >= 0) d += 1.2; // a blocked rusher is half a threat
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+// Step up / slide / retreat inside the pocket. One decision per ~0.5 s; the move is ~2 yd.
+function managePocket(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const f = q.felt;
+  if (world.tick < q.moveCooldownTick || f.idx < 0) return;
+  const sense = clamp01(num(p.d.pocketSense, 0.5));
+  if (f.level < 0.3 + 0.35 * (1 - sense)) return;
+  const d = Math.sqrt(f.dx * f.dx + f.dy * f.dy) || 1;
+  const tx = f.dx / d;
+  const ty = f.dy / d;
+  const rusher = world.players[f.idx];
+  let move = '';
+  let mx = p.x;
+  let my = p.y;
+  const away = ty >= 0 ? -1 : 1;
+  if (Math.abs(ty) > 0.55 || tx < 0) {
+    // Edge / back-side pressure: climb the pocket if the interior is clean, else slide away from it.
+    const ux = Math.min(world.losX - 2, p.x + 2.2);
+    const up = clearanceAt(world, ux, p.y + away * 0.4, 0.3, f.idx);
+    if (ux > p.x + 0.8 && up >= 2.4) {
+      move = 'step_up';
+      mx = ux;
+      my = p.y + away * 0.4;
+    } else if (clearanceAt(world, p.x, p.y + away * 2.2, 0.3, f.idx) >= 2.2) {
+      move = 'slide';
+      my = p.y + away * 2.2;
+    }
+  } else {
+    // Interior pressure: slide to the cleaner side, else give ground.
+    const cl = clearanceAt(world, p.x, p.y + 2.3, 0.3, f.idx);
+    const cr = clearanceAt(world, p.x, p.y - 2.3, 0.3, f.idx);
+    if (Math.max(cl, cr) >= 2.4) {
+      move = 'slide';
+      my = p.y + (cl >= cr ? 2.3 : -2.3);
+    } else if (clearanceAt(world, p.x - 2, p.y, 0.3, f.idx) >= 2) {
+      move = 'retreat';
+      mx = p.x - 2;
+    }
+  }
+  if (!move) return;
+  q.setX = mx;
+  q.setY = my;
+  q.moveUntilTick = world.tick + 36;
+  q.moveCooldownTick = world.tick + 30;
+  const dirWord = my > p.y + 0.5 ? 'left' : my < p.y - 0.5 ? 'right' : '';
+  emit(world, 'step_up', {
+    actor: p,
+    target: rusher,
+    text: move === 'step_up' ? `${p.id} steps up in the pocket away from ${defLabel(rusher)} (${r1(d)} yd away).`
+      : move === 'slide' ? `${p.id} slides ${dirWord} away from ${defLabel(rusher)} (${r1(d)} yd away).`
+        : `${p.id} gives ground from ${defLabel(rusher)} (${r1(d)} yd away).`,
+    data: { move, rusher: rusher.id, rdx: r2(f.dx), rdy: r2(f.dy), dist: r2(d), felt: r2(f.level), eta: r2(f.eta), seen: f.seen, pocketSense: r2(sense), toX: r2(mx), toY: r2(my) },
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------------------------------------------------
+
+function evalData(world, e) {
   return {
-    dist: r2(e.dist), flightTime: r2(e.flightTime), separation: r2(e.separation), arrivalMargin: r2(e.arrivalMargin),
-    laneBlocked: !!e.laneBlocked, laneClearance: e.laneClearance === Infinity ? null : r2(e.laneClearance),
-    windowScore: r2(e.windowScore), completionProb: r2(e.completionProb), interceptionProb: r2(e.interceptionProb),
-    throwType: e.throwType,
+    target: world.players[e.receiverIdx].id, throwType: e.throwType, dist: r2(e.dist), flightTime: r2(e.flightTime),
+    sep: r2(e.sep), projSep: r2(e.projSep), laneBlocked: !!e.laneBlocked, laneBlockerId: e.laneBlockerId,
+    intRisk: r2(e.intRisk), deflectRisk: r2(e.deflectRisk), compProb: r2(e.compProb), expYards: r2(e.expYards),
+    sticks: r2(e.sticks), toSticks: r2(e.toSticks), score: r2(e.score), windowScore: r2(e.windowScore),
+    catchX: r2(e.catchX), catchY: r2(e.catchY), sigma: r2(e.sigma), pressure: r2(e.pressure), leverage: e.leverage,
+    closingSpeed: r2(e.closingSpeed), anticipation: !!e.anticipation, breakIn: r2(e.breakIn), reasons: e.reasons.slice(),
+    // SUBSYSTEMS names kept for the diagnostics panel
+    separation: r2(e.sep), arrivalMargin: r2(e.projSep), completionProb: r2(e.compProb), interceptionProb: r2(e.intRisk),
   };
 }
+
+function clockMulOf(q) {
+  return 1 - 0.45 * clamp01(q.felt.level);
+}
+
+function hurryOf(q) {
+  const l = q.felt.level;
+  return l > 0.25 ? clamp01((l - 0.25) / 0.6) : 0;
+}
+
+// The defender a keyed read is thrown off: a named defender, else the free perceived defender nearest (ax, ay).
+function findKey(world, entry, ax, ay) {
+  if (entry && typeof entry.keyDefender === 'string' && entry.keyDefender !== 'auto') {
+    const i = world.byId[entry.keyDefender];
+    if (i !== undefined && i >= OFFENSE_COUNT) return i;
+  }
+  let best = -1;
+  let bd = 144;
+  for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+    const r = world.players[i];
+    if (r.state === 'down' || r.engagedWith >= 0) continue;
+    seeDefender(world, i, KEY);
+    if (KEY.x < world.losX + 1.5) continue; // not a rusher
+    const d2 = (KEY.x - ax) * (KEY.x - ax) + (KEY.y - ay) * (KEY.y - ay);
+    if (d2 < bd) {
+      bd = d2;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function closeRead(world, outcome, e) {
+  const q = world.qb;
+  const h = q.reads.length > 0 ? q.reads[q.reads.length - 1] : null;
+  if (!h || h.end !== null) return;
+  h.end = r2(sinceSnap(world));
+  h.dwell = r2(h.end - h.start);
+  h.outcome = outcome;
+  if (e) {
+    h.compProb = r2(e.compProb);
+    h.intRisk = r2(e.intRisk);
+    h.sep = r2(e.sep);
+    h.projSep = r2(e.projSep);
+    h.score = r2(e.score);
+    h.laneBlocked = !!e.laneBlocked;
+    h.throwType = e.throwType;
+    h.reasons = e.reasons.slice();
+  }
+}
+
+// Put his eyes on progression entry `pos` of the order (pos may be q.order.length -> nothing left).
+function startRead(world, pos, why) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const prog = progOf(world);
+  const plan = planOf(world);
+  q.orderPos = pos;
+  const k = q.order[pos];
+  const idx = entryTarget(world, k);
+  q.readTarget = idx;
+  q.readIdx = k;
+  q.readId = world.players[idx].id;
+  q.readStartTick = world.tick;
+  q.postBreakTick = -1;
+  q.winOpen = false;
+  q.keyIdx = -1;
+  q.keyPhase = 0;
+  q.pairK = -1;
+  const entry = prog[k];
+  const mode = plan ? plan.progressionMode : 'pure';
+  const r = world.players[idx];
+  observe(world, q.idx, idx, OBS);
+  let tx = OBS.x;
+  let ty = OBS.y;
+  let keyText = '';
+  if (entry.kind !== 'alert' && entry.kind !== 'checkdown' && entry.keyDefender && (mode === 'defender_key' || mode === 'high_low')) {
+    let ax = OBS.x;
+    let ay = OBS.y;
+    if (mode === 'high_low') {
+      // The partner is the next read in the order: the two stretch one defender high and low.
+      const nk = pos + 1 < q.order.length ? q.order[pos + 1] : -1;
+      if (nk >= 0 && prog[nk].kind !== 'checkdown' && prog[nk].kind !== 'alert') {
+        q.pairK = nk;
+        const o2 = world.players[entryTarget(world, nk)];
+        routeEnd(world, idx, SPOT);
+        const ex = SPOT.x + world.losX;
+        const ey = SPOT.y + world.ballY;
+        routeEnd(world, o2.idx, SPOT);
+        ax = (ex + SPOT.x + world.losX) / 2;
+        ay = (ey + SPOT.y + world.ballY) / 2;
+      }
+    } else {
+      routeEnd(world, idx, SPOT);
+      ax = SPOT.x + world.losX;
+      ay = SPOT.y + world.ballY;
+    }
+    q.keyIdx = findKey(world, entry, ax, ay);
+    if (q.keyIdx < 0) q.pairK = -1;
+    if (q.keyIdx >= 0) {
+      q.keyPhase = 1;
+      seeDefender(world, q.keyIdx, KEY);
+      tx = KEY.x;
+      ty = KEY.y;
+      keyText = mode === 'high_low' && q.pairK >= 0
+        ? `, high-low with ${world.players[entryTarget(world, q.pairK)].id} on ${defLabel(world.players[q.keyIdx])}`
+        : `, keying ${defLabel(world.players[q.keyIdx])}`;
+    }
+  }
+  const eye = startEyeMove(world, tx, ty, clockMulOf(q));
+  world.stats.readSequence.push(r.id);
+  q.reads.push({ id: r.id, k, kind: entry.kind, route: routeLabel(world, idx, k), start: r2(sinceSnap(world)), end: null, dwell: 0, outcome: null, key: q.keyIdx >= 0 ? world.players[q.keyIdx].id : null });
+  const n = q.reads.length;
+  emit(world, 'read_start', {
+    actor: p,
+    target: r,
+    text: `${why || (n === 1 ? `${p.id} opens on` : `${p.id}'s eyes go to`)} ${recvLabel(world, idx, k)}${entry.kind === 'alert' ? ' - alert peek' : entry.kind === 'checkdown' ? ' - checkdown' : ''}${keyText}.`,
+    data: { readIdx: k, kind: entry.kind, order: pos, cycle: q.cycle, eyeTime: r2(eye), readTime: r2(p.d.readTime * clockMulOf(q)), key: q.keyIdx >= 0 ? world.players[q.keyIdx].id : null, felt: r2(q.felt.level) },
+  });
+}
+
+function rejectText(world, e, k) {
+  const players = world.players;
+  const who = recvLabel(world, e.receiverIdx, k);
+  const rs = e.reasons;
+  const has = (c) => rs.indexOf(c) >= 0;
+  const arr = e.arrivalDefenderIdx >= 0 ? players[e.arrivalDefenderIdx] : null;
+  const near = e.nearestDefenderIdx >= 0 ? players[e.nearestDefenderIdx] : arr;
+  if (has('not_released')) return `${who} is still in protection`;
+  if (has('lane_blocked') && e.laneDefenderIdx >= 0) {
+    const b = players[e.laneDefenderIdx];
+    if (b.pos === 'DE' || b.pos === 'DT') return `Rusher ${b.id} is in the throwing lane to ${who} with his hands up`;
+    const under = b.x < e.catchX - 3 ? 'Underneath ' : '';
+    const label = defLabel(b);
+    return `${under}${under ? label : label.charAt(0).toUpperCase() + label.slice(1)} occupies the throwing lane to ${who} (${r1(e.sep)} yd of separation is not enough)`;
+  }
+  if (has('pre_break')) return `${who} has not broken yet (${r1(Math.max(0, e.breakIn))}s to the break)`;
+  if (has('closing_defender') && arr) return `${defLabel(arr)} is driving on ${who} at ${r1(e.closingSpeed)} yd/s: ${r1(e.projSep)} yd of window at arrival`;
+  if ((has('tight_coverage') || has('covered_now')) && (arr || near)) {
+    const d = arr || near;
+    const lev = e.leverage && e.leverage !== 'none' ? `${e.leverage === 'under' ? 'underneath' : e.leverage === 'over' ? 'over-the-top' : e.leverage} leverage` : 'coverage';
+    return `${who} is covered by ${defLabel(d)}'s ${lev} (${r1(e.sep)} yd now, ${r1(e.projSep)} yd at arrival)`;
+  }
+  if (has('int_risk')) return `Throw to ${who} is too dangerous (interception risk ${pct(e.intRisk)})`;
+  if (has('out_of_range')) return `${who} is out of range (${r1(e.dist)} yd)`;
+  if (has('low_completion')) return `${who} is a low-percentage throw (${pct(e.compProb)} to complete, ${r1(e.dist)} yd)`;
+  return `${who} is not there (window ${pct(e.windowScore)})`;
+}
+
+// Leave the current read: log why, move on (or decide what to do when nothing is left).
+function leaveRead(world, e, outcome, textOverride) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const prog = progOf(world);
+  const k = q.order[q.orderPos];
+  closeRead(world, outcome, e);
+  // What is next?
+  let nextPos = q.orderPos + 1;
+  if (q.pairK >= 0 && nextPos < q.order.length && q.order[nextPos] === q.pairK && outcome !== 'defer') nextPos++; // the pair was decided together
+  let nextWhy = '';
+  let tail;
+  if (nextPos < q.order.length) {
+    const nk = q.order[nextPos];
+    tail = `${p.id} progresses to the ${routeLabel(world, entryTarget(world, nk), nk)} (${prog[nk].targetId})`;
+  } else if (q.fallbackK >= 0) {
+    tail = `${p.id} comes back to ${prog[q.fallbackK].targetId}`;
+  } else if (q.cycle < 1 && sinceSnap(world) + 0.6 < q.clock) {
+    tail = `${p.id} resets to the top of the progression`;
+  } else {
+    tail = `${p.id} is out of reads`;
+  }
+  const lane = e && e.laneBlocked && e.laneDefenderIdx >= 0;
+  const text = `${textOverride || rejectText(world, e, k)}; ${tail}.`;
+  const data = e ? evalData(world, e) : {};
+  data.readIdx = k;
+  data.dwell = q.reads.length > 0 ? q.reads[q.reads.length - 1].dwell : 0;
+  data.outcome = outcome;
+  q.lastEval = data;
+  emit(world, lane && outcome !== 'defer' ? 'lane_blocked' : outcome === 'defer' ? 'read_progress' : 'read_reject', {
+    actor: p,
+    target: e ? world.players[e.receiverIdx] : undefined,
+    text,
+    data,
+  });
+  if (nextPos < q.order.length) {
+    startRead(world, nextPos, nextWhy);
+  } else if (q.fallbackK >= 0) {
+    const pos = q.order.indexOf(q.fallbackK);
+    q.fallbackK = -1;
+    q.cycle = 2; // nothing more to defer for
+    startRead(world, pos >= 0 ? pos : 0, `${p.id} comes back to`);
+  } else if (q.cycle < 1 && sinceSnap(world) + 0.6 < q.clock) {
+    q.cycle = 1;
+    let pos = 0;
+    while (pos < q.order.length - 1 && prog[q.order[pos]].kind === 'alert') pos++;
+    startRead(world, pos, `${p.id} resets to`);
+  } else {
+    q.readTarget = -1;
+    q.orderPos = q.order.length;
+  }
+}
+
+function commit(world, e, how) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const r = world.players[e.receiverIdx];
+  const k = q.readIdx;
+  const data = evalData(world, e);
+  let windup = p.d.releaseTime;
+  if (how === 'hot') windup *= 0.88; // no hitch, just get it out
+  else if (q.scramble) windup *= 0.92;
+  data.windup = r2(windup);
+  data.windupTicks = Math.max(1, Math.ceil(windup / DT - 1e-6));
+  data.how = how;
+  data.set = !!q.dropDone;
+  data.felt = r2(q.felt.level);
+  q.lastEval = data;
+  q.targetIdx = e.receiverIdx;
+  q.committed = true;
+  q.throwaway = false;
+  q.hot = how === 'hot';
+  q.windup = data.windupTicks * DT;
+  q.windupTotal = q.windup;
+  q.commitBlocked = !!e.laneBlocked;
+  q.mode = 'windup';
+  p.state = 'qb_windup';
+  world.stats.estCompletionProb = data.compProb;
+  world.stats.estInterceptionProb = data.intRisk;
+  closeRead(world, how === 'hot' ? 'hot' : 'throw', e);
+  const who = recvLabel(world, e.receiverIdx, k);
+  const type = e.throwType.replace('_', ' ');
+  if (e.anticipation && e.preBreak) {
+    emit(world, 'anticipation', {
+      actor: p,
+      target: r,
+      text: `${p.id} throws ${r.id} open: the ball will leave ${r1(Math.max(0, e.breakIn))}s before his break, to a ${r1(e.projSep)} yd window at the anticipated catch point.`,
+      data: { breakIn: r2(e.breakIn), lead: r2(e.anticipationLead), projSep: r2(e.projSep), catchX: r2(e.catchX), catchY: r2(e.catchY) },
+    });
+  }
+  let text;
+  if (how === 'hot') {
+    const rusher = q.felt.idx >= 0 ? world.players[q.felt.idx] : null;
+    text = `Free rusher${rusher ? ` ${rusher.id}` : ''} ${r1(q.felt.eta)}s away: ${p.id} throws hot to ${who} - ${type}, ${r1(e.dist)} yd, ${pct(e.compProb)} to complete.`;
+  } else {
+    text = `${p.id} commits to ${who}: ${r1(e.sep)} yd of separation, ${r1(e.projSep)} yd at arrival, ${type} ${r1(e.dist)} yd, `
+      + `${pct(e.compProb)} to complete, ${pct(e.intRisk)} interception risk${how === 'forced' ? ' (clock is up: takes what is there)' : ''}${e.reasons.indexOf('touch_over_lane') >= 0 && e.laneBlockerId ? `, over ${e.laneBlockerId}` : ''}.`;
+  }
+  emit(world, 'throw_commit', { actor: p, target: r, text, data });
+}
+
+function commitThrowaway(world, why) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  closeRead(world, 'throwaway', null);
+  q.targetIdx = -1;
+  q.committed = true;
+  q.throwaway = true;
+  q.hot = false;
+  const ticks = Math.max(1, Math.ceil((p.d.releaseTime * 0.85) / DT - 1e-6));
+  q.windup = ticks * DT;
+  q.windupTotal = q.windup;
+  q.mode = 'windup';
+  p.state = 'qb_windup';
+  emit(world, 'throw_commit', {
+    actor: p,
+    text: `${p.id} decides to throw it away: ${why}.`,
+    data: { how: 'throwaway', windup: r2(q.windup), windupTicks: ticks, felt: r2(q.felt.level), eta: r2(q.felt.eta), outsidePocket: Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF, t: r2(sinceSnap(world)) },
+  });
+}
+
+function release(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  if (q.throwaway || q.targetIdx < 0) {
+    // Out of bounds past the line when he is outside the tackle box; otherwise at the feet of the nearest
+    // eligible receiver (the intentional-grounding rule he obeys).
+    let ax;
+    let ay;
+    if (Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF) {
+      ax = Math.max(world.losX + 6, p.x + 14);
+      ay = p.y < world.ballY ? -3.5 : FIELD.WIDTH + 3.5;
+    } else {
+      let best = -1;
+      let bd = Infinity;
+      for (let k = 0; k < world.eligible.length; k++) {
+        const r = world.players[world.eligible[k]];
+        const side = Math.min(r.y, FIELD.WIDTH - r.y);
+        if (side < bd) {
+          bd = side;
+          best = r.idx;
+        }
+      }
+      if (best >= 0) {
+        observe(world, q.idx, best, OBS);
+        ax = Math.max(OBS.x + 4, world.losX + 3);
+        ay = OBS.y < FIELD.WIDTH / 2 ? -3 : FIELD.WIDTH + 3;
+      } else {
+        ax = world.losX + 12;
+        ay = p.y < world.ballY ? -3.5 : FIELD.WIDTH + 3.5;
+      }
+    }
+    throwBall(world, { targetIdx: -1, aimX: ax, aimY: ay, type: 'touch', throwaway: true });
+  } else {
+    OPTS.windup = 0;
+    OPTS.hurry = 0;
+    const e = evaluateTarget(world, q.targetIdx, EV, OPTS);
+    world.stats.estCompletionProb = r2(e.compProb);
+    world.stats.estInterceptionProb = r2(e.intRisk);
+    const data = evalData(world, e);
+    data.how = q.lastEval && q.lastEval.how;
+    data.atRelease = true;
+    q.lastEval = data;
+    if (q.reads.length > 0) q.reads[q.reads.length - 1].atRelease = { compProb: data.compProb, intRisk: data.intRisk, projSep: data.projSep, throwType: data.throwType };
+    // The aim point (catch point + placement), type and clearance are his; the execution ERROR is ball.js's
+    // (derived sigmas x pressure x platform, which it measures from his own motion at the release).
+    SPEC.targetIdx = q.targetIdx;
+    SPEC.aimX = e.aimX;
+    SPEC.aimY = e.aimY;
+    SPEC.aimZ = e.aimZ;
+    SPEC.type = e.throwType;
+    if (e.clearDist > 0) {
+      SPEC_CLEAR.dist = e.clearDist;
+      SPEC_CLEAR.height = e.clearHeight;
+      SPEC.clearance = SPEC_CLEAR;
+    } else {
+      SPEC.clearance = null;
+    }
+    throwBall(world, SPEC);
+  }
+  q.windup = 0;
+  q.committed = false;
+  q.thrown = true;
+  q.mode = 'done';
+  p.state = 'qb_set';
+}
+
+// Can he start the throwing motion from this platform? (Set feet, or the drop ends inside the motion.)
+function feetReady(world) {
+  const q = world.qb;
+  if (q.dropDone || q.scramble) return true;
+  const p = world.players[q.idx];
+  const dx = q.setX - p.x;
+  const dy = q.setY - p.y;
+  return Math.sqrt(dx * dx + dy * dy) / Math.max(2, p.speed) <= p.d.releaseTime * 0.6;
+}
+
+// Does this open read fall short of the sticks on a money down while better things may still come?
+function shouldDefer(world, e) {
+  const q = world.qb;
+  const sit = world.play && world.play.situation ? world.play.situation : null;
+  const down = sit ? num(sit.down, 1) : 1;
+  if (down < 3 || e.sticks >= 0.85 || q.cycle >= 2) return false;
+  if (q.felt.level > 0.45 || sinceSnap(world) > q.clock - 0.7) return false;
+  return q.orderPos + 1 < q.order.length || q.cycle < 1;
+}
+
+function workRead(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const prog = progOf(world);
+  const plan = planOf(world);
+  const idx = q.readTarget;
+  const k = q.order[q.orderPos];
+  const entry = prog[k];
+  const cm = clockMulOf(q);
+  // Eyes.
+  if (q.keyPhase === 1 && q.keyIdx >= 0) {
+    seeDefender(world, q.keyIdx, KEY);
+    lookToward(world, KEY.x, KEY.y);
+  } else {
+    observe(world, q.idx, idx, OBS);
+    lookToward(world, OBS.x + OBS.vx * OBS.age, OBS.y + OBS.vy * OBS.age);
+  }
+  if (world.tick < q.readReadyTick || world.tick < q.delayUntilTick) return;
+  if (((world.tick - q.readReadyTick) & 1) === 1) return; // decision interval: every other tick
+  OPTS.windup = -1;
+  OPTS.hurry = hurryOf(q);
+  const e = evaluateTarget(world, idx, EV, OPTS);
+  const dwell = (world.tick - q.readReadyTick) * DT;
+  const kindMul = entry.kind === 'alert' ? 0.6 : entry.kind === 'checkdown' ? 0.7 : 1;
+  const need = p.d.readTime * kindMul * cm * (q.cycle >= 1 ? 0.7 : 1);
+  if (!e.preBreak && q.postBreakTick < 0) q.postBreakTick = world.tick;
+
+  // Window transitions on the read he is looking at.
+  if (q.keyPhase === 0 && e.windowOpen !== q.winOpen) {
+    q.winOpen = e.windowOpen;
+    emit(world, e.windowOpen ? 'window_open' : 'window_closed', {
+      actor: p,
+      target: world.players[idx],
+      text: e.windowOpen
+        ? `Window opens for ${recvLabel(world, idx, k)}: ${r1(e.projSep)} yd at arrival, ${pct(e.compProb)} to complete.`
+        : `Window closes on ${recvLabel(world, idx, k)}: ${rejectText(world, e, k)}.`,
+      data: evalData(world, e),
+    });
+  }
+  if (dwell + 1e-9 < need) return;
+
+  // Keyed reads: the decision comes off the defender, then the eyes go to the receiver it leaves open.
+  if (q.keyPhase === 1 && q.keyIdx >= 0) {
+    const kd = world.players[q.keyIdx];
+    seeDefender(world, q.keyIdx, KEY);
+    const mode = plan ? plan.progressionMode : 'pure';
+    if (mode === 'high_low' && q.pairK >= 0) {
+      const oIdx = entryTarget(world, q.pairK);
+      const e2 = evaluateTarget(world, oIdx, EV2, OPTS);
+      // Which of the two is he leaving? Distance now, and where his feet are taking him.
+      const hi = e.catchX >= e2.catchX ? e : e2;
+      const lo = hi === e ? e2 : e;
+      const dHi = Math.hypot(KEY.x + KEY.vx * 0.5 - hi.catchX, KEY.y + KEY.vy * 0.5 - hi.catchY);
+      const dLo = Math.hypot(KEY.x + KEY.vx * 0.5 - lo.catchX, KEY.y + KEY.vy * 0.5 - lo.catchY);
+      const sinks = dHi < dLo;
+      const pick = sinks ? lo : hi;
+      emit(world, 'read_progress', {
+        actor: p,
+        target: world.players[pick.receiverIdx],
+        text: `High-low on ${defLabel(kd)}: he ${sinks ? 'sinks under the deeper route' : 'squats on the short route'} (${r1(dHi)} yd from the high, ${r1(dLo)} yd from the low) -> ${p.id} takes ${world.players[pick.receiverIdx].id} ${sinks ? 'low' : 'high'}.`,
+        data: { key: kd.id, sinks, distHigh: r2(dHi), distLow: r2(dLo), high: world.players[hi.receiverIdx].id, low: world.players[lo.receiverIdx].id, pick: world.players[pick.receiverIdx].id },
+      });
+      if (pick !== e) {
+        // His eyes go to the partner: it becomes the read (the first of the pair is done).
+        closeRead(world, 'key', e);
+        const pos = q.order.indexOf(q.pairK);
+        q.order.splice(q.orderPos, 1); // drop the read the key defender took away
+        startRead(world, pos > q.orderPos ? pos - 1 : pos, `${p.id} comes down to`);
+        q.keyPhase = 0;
+        q.keyIdx = -1;
+        q.pairK = -1;
+        return;
+      }
+      // Taking this one: the partner is dead.
+      const pos = q.order.indexOf(q.pairK);
+      if (pos >= 0) q.order.splice(pos, 1);
+      q.pairK = -1;
+    } else {
+      const dx = e.catchX - KEY.x;
+      const dy = e.catchY - KEY.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const closing = (KEY.vx * dx + KEY.vy * dy) / d;
+      if (closing > 1.5 || d < 3) {
+        leaveRead(world, e, 'key', `Key defender ${defLabel(kd)} ${d < 3 ? `sits on ${recvLabel(world, idx, k)} (${r1(d)} yd away)` : `drives on ${recvLabel(world, idx, k)} at ${r1(closing)} yd/s`}`);
+        return;
+      }
+      emit(world, 'read_progress', {
+        actor: p,
+        target: world.players[idx],
+        text: `Key defender ${defLabel(kd)} ${closing < -1 ? 'widens away from' : 'stays off'} ${recvLabel(world, idx, k)} (${r1(d)} yd away): the read is on.`,
+        data: { key: kd.id, dist: r2(d), closing: r2(closing) },
+      });
+    }
+    q.keyPhase = 0;
+    observe(world, q.idx, idx, OBS);
+    startEyeMove(world, OBS.x, OBS.y, cm);
+    return;
+  }
+
+  // Throw?
+  let ok = e.windowOpen;
+  if (ok && entry.kind === 'alert') ok = e.projSep >= 1.3 * e.needSep && e.intRisk <= 0.8 * e.maxInt; // a shot needs to be clean
+  if (ok) {
+    if (!feetReady(world)) return; // wait for the platform
+    if (shouldDefer(world, e)) {
+      if (e.score > q.fallbackScore) {
+        q.fallbackK = k;
+        q.fallbackScore = e.score;
+      }
+      const sit = world.play.situation;
+      leaveRead(world, e, 'defer', `${recvLabel(world, idx, k)} is open but ${r1(Math.max(0, e.toSticks))} yd short of the sticks on ${sit.down === 3 ? '3rd' : '4th'} & ${r1(sit.distance)}`);
+      return;
+    }
+    commit(world, e, e.anticipation && e.preBreak ? 'anticipation' : 'read');
+    return;
+  }
+
+  // Stay on him, or move on?
+  const tSnap = sinceSnap(world);
+  if (entry.minTime > 0 && tSnap < entry.minTime) return;
+  const blockedNow = e.laneBlocked || e.reasons.indexOf('not_released') >= 0;
+  if (entry.kind !== 'alert' && e.preBreak && !blockedNow) {
+    // A timing route that has not declared: wait for it when the break is near (longer for the first real read).
+    const first = q.reads.length <= 1 || (q.reads.length === 2 && q.reads[0].kind === 'alert');
+    const patience = (first ? 1.4 : 0.5) * (q.cycle >= 1 ? 0.5 : 1);
+    if (e.breakIn <= patience + (e.anticipationLead > 0 ? e.anticipationLead : 0) && dwell < 1.7 && e.geomOpen) return;
+    if (e.breakIn <= patience && dwell < 1.7 && e.projSep >= 0.5 * e.needSep) return;
+  } else if (entry.kind !== 'alert' && !e.preBreak && q.postBreakTick >= 0 && !blockedNow) {
+    // Just out of his break: give the window a beat to show.
+    if ((world.tick - q.postBreakTick) * DT < 0.5 * p.d.readTime * cm && dwell < 1.7) return;
+  }
+  leaveRead(world, e, e.laneBlocked ? 'lane' : 'reject', null);
+}
+
+// Hot: a free rusher he cannot outlast. Returns true when he acted.
+function tryHot(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const f = q.felt;
+  if (f.idx < 0) return false;
+  const tSnap = sinceSnap(world);
+  // Time he would need to finish the read he is on and get it out.
+  let needTime = p.d.releaseTime + 0.15;
+  if (q.readTarget >= 0) needTime += Math.max(0, p.d.readTime * clockMulOf(q) - (world.tick - q.readReadyTick) * DT);
+  if (f.eta > needTime + (q.hotAlert ? 0.4 : 0.25)) return false;
+  if (f.eta < p.d.releaseTime * 0.8) return false; // too late to get anything off: escape or eat it
+  const prog = progOf(world);
+  windowThresholds(world, TH);
+  OPTS.windup = p.d.releaseTime * 0.88;
+  OPTS.hurry = Math.max(0.4, hurryOf(q));
+  // Candidates: designated hot reads, then the checkdown, then whoever is closest.
+  let best = -1;
+  let bestK = -1;
+  let bestScore = -9;
+  for (let pass = 0; pass < 3 && best < 0; pass++) {
+    for (let j = 0; j < (pass < 2 ? prog.length : world.eligible.length); j++) {
+      let idx;
+      let k = -1;
+      if (pass < 2) {
+        if (prog[j].kind !== (pass === 0 ? 'hot' : 'checkdown')) continue;
+        idx = entryTarget(world, j);
+        k = j;
+      } else {
+        idx = world.eligible[j];
+        for (let m = 0; m < prog.length; m++) if (entryTarget(world, m) === idx) k = m;
+      }
+      if (idx < 0) continue;
+      const e = evaluateTarget(world, idx, EV2, OPTS);
+      if (e.dist > 22 || !e.released || e.laneBlocked) continue;
+      if (e.intRisk > 1.25 * TH.maxInt || e.compProb < TH.needComp - 0.12 || e.projSep < 0.6 * TH.needSep) continue;
+      if (e.score > bestScore) {
+        bestScore = e.score;
+        best = idx;
+        bestK = k;
+      }
+    }
+  }
+  if (best < 0) return false;
+  const e = evaluateTarget(world, best, EV, OPTS);
+  closeRead(world, 'hot_off', null);
+  const r = world.players[best];
+  q.readTarget = best;
+  q.readIdx = bestK >= 0 ? bestK : q.readIdx;
+  q.readId = r.id;
+  world.stats.readSequence.push(r.id);
+  q.reads.push({ id: r.id, k: bestK, kind: 'hot', route: routeLabel(world, best, bestK), start: r2(tSnap), end: null, dwell: 0, outcome: null, key: null });
+  observe(world, q.idx, best, OBS);
+  q.lookX = OBS.x;
+  q.lookY = OBS.y;
+  q.readReadyTick = world.tick;
+  commit(world, e, 'hot');
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Scramble / bail-out
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Best direction to run: clearance from perceived defenders 4 yd out, plus forward progress. Writes SPOT.
+function pickRunLane(world, forwardOnly) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  let best = -Infinity;
+  for (let a = -4; a <= 4; a++) {
+    const ang = a * (forwardOnly ? 0.33 : 0.52);
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    const x = p.x + ux * 4;
+    const y = p.y + uy * 4;
+    if (y < 1.5 || y > FIELD.WIDTH - 1.5) continue;
+    const c = clearanceAt(world, x, y, 0.45, -1);
+    const s = Math.min(c, 6) + 1.6 * ux - 0.15 * Math.abs(a);
+    if (s > best) {
+      best = s;
+      SPOT.x = p.x + ux * 8;
+      SPOT.y = p.y + uy * 8;
+      SPOT.clear = c;
+    }
+  }
+  return best;
+}
+
+// Is running a real option? Speed against the generic pursuit he assumes, and grass to run into.
+function canScramble(world) {
+  const p = world.players[world.qb.idx];
+  pickRunLane(world, false);
+  const need = 2.2 + 1.2 * clamp01((9 - p.d.maxSpeed) / 2); // a slow quarterback needs a much bigger crease
+  return SPOT.clear >= need;
+}
+
+function startScramble(world, why) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  closeRead(world, 'scramble', null);
+  q.scramble = true;
+  q.scrambleTick = world.tick;
+  q.mode = 'scramble';
+  q.readTarget = -1;
+  q.runTick = 0;
+  world.stats.scrambled = true;
+  p.state = 'qb_scramble';
+  pickRunLane(world, false);
+  q.runX = SPOT.x;
+  q.runY = SPOT.y;
+  emit(world, 'scramble', {
+    actor: p,
+    text: `${p.id} escapes the pocket to his ${SPOT.y > p.y ? 'left' : 'right'}: ${why}.`,
+    data: { t: r2(sinceSnap(world)), felt: r2(q.felt.level), eta: r2(q.felt.eta), clearance: r2(SPOT.clear), speed: r2(p.d.maxSpeed), toX: r2(SPOT.x), toY: r2(SPOT.y) },
+  });
+}
+
+// Nothing is there and time is up (or the pocket is gone): take what is there, run, or throw it away.
+function bail(world, why) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const f = q.felt;
+  windowThresholds(world, TH);
+  // Take what is there: the read he is on, with the thresholds relaxed (he has looked at him).
+  if (q.readTarget >= 0 && world.tick >= q.readReadyTick && f.eta > p.d.releaseTime) {
+    OPTS.windup = -1;
+    OPTS.hurry = hurryOf(q);
+    const e = evaluateTarget(world, q.readTarget, EV, OPTS);
+    if (e.released && !e.laneBlocked && e.intRisk <= 1.3 * TH.maxInt && e.compProb >= TH.needComp - 0.1 && e.projSep >= 0.6 * TH.needSep
+      && (!e.preBreak || e.anticipationAllowed)) {
+      commit(world, e, 'forced');
+      return true;
+    }
+  }
+  if (canScramble(world)) {
+    startScramble(world, why);
+    return true;
+  }
+  const outside = Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF;
+  if (f.eta > p.d.releaseTime * 0.85 || f.idx < 0) {
+    commitThrowaway(world, `${why}${outside ? ', outside the pocket' : ''}`);
+    return true;
+  }
+  return false; // he feels it too late: nothing to do but cover the ball
+}
+
+function scrambleUpdate(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const f = q.felt;
+  p.state = 'qb_scramble';
+  const behind = p.x < world.losX - 0.3;
+  if (world.tick >= q.runTick) {
+    pickRunLane(world, !behind);
+    q.runX = SPOT.x;
+    q.runY = SPOT.y;
+    q.runTick = world.tick + 6;
+  }
+  setIntent(p, q.runX, q.runY, p.d.maxSpeed, 'run');
+  if (!behind) {
+    // A runner now. Give himself up before the hit unless he has the wheels to make one man miss.
+    q.lookX = p.x + 10;
+    q.lookY = p.y;
+    if (f.idx >= 0 && f.eta < 0.22 && p.d.maxSpeed < 9.4 && p.x > world.losX + 1) {
+      emit(world, 'scramble', {
+        actor: p,
+        text: `${p.id} slides after ${r1(p.x - world.losX)} yd with ${defLabel(world.players[f.idx])} closing.`,
+        data: { slide: true, yards: r2(p.x - world.losX), tackler: world.players[f.idx].id, eta: r2(f.eta) },
+      });
+      p.state = 'down';
+      endPlay(world, 'tackle', { x: p.x, y: p.y });
+    }
+    return;
+  }
+  // Behind the line: eyes downfield, one receiver at a time; throw on the run if somebody uncovers.
+  const el = world.eligible;
+  if (el.length > 0) {
+    if (q.readTarget < 0 || (world.tick - q.readReadyTick) * DT > 0.6 * p.d.readTime) {
+      // next look: the nearest receivers first, round-robin
+      q.scrLook = ((q.scrLook === undefined ? -1 : q.scrLook) + 1) % el.length;
+      const idx = el[q.scrLook];
+      observe(world, q.idx, idx, OBS);
+      startEyeMove(world, OBS.x, OBS.y, 0.7);
+      if (q.readTarget !== idx) world.stats.readSequence.push(world.players[idx].id);
+      q.readTarget = idx;
+      q.readId = world.players[idx].id;
+      const prog = progOf(world);
+      for (let m = 0; m < prog.length; m++) if (entryTarget(world, m) === idx) q.readIdx = m;
+    } else {
+      observe(world, q.idx, q.readTarget, OBS);
+      lookToward(world, OBS.x, OBS.y);
+      if (world.tick >= q.readReadyTick) {
+        OPTS.windup = -1;
+        OPTS.hurry = Math.max(0.3, hurryOf(q));
+        const e = evaluateTarget(world, q.readTarget, EV, OPTS);
+        if (e.windowOpen && f.eta > p.d.releaseTime) {
+          q.reads.push({ id: q.readId, k: q.readIdx, kind: 'scramble', route: routeLabel(world, q.readTarget, q.readIdx), start: r2(sinceSnap(world)), end: null, dwell: 0, outcome: null, key: null });
+          commit(world, e, 'on_the_run');
+          return;
+        }
+      }
+    }
+  }
+  // He has run as far as this gets him: a defender is about to catch him behind the line.
+  if (f.idx >= 0 && world.tick - q.scrambleTick > 24 && f.eta < p.d.releaseTime + 0.3 && f.eta > p.d.releaseTime * 0.8) {
+    commitThrowaway(world, `${defLabel(world.players[f.idx])} is about to run him down${Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF ? ' outside the pocket' : ''}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------------------------------------------------------
 
 /** Engine step 3. */
 export function update(world) {
   const q = world.qb;
   const p = world.players[q.idx];
+  if (q.mode === undefined) init(world);
+  if (!q.presnap && world.tick >= world.snapTick - 30) presnapRead(world);
   const phase = world.phase;
   if (phase === 'presnap' || p.state === 'down') return;
   const b = world.ball;
@@ -166,6 +1443,7 @@ export function update(world) {
     } else {
       // Ball is gone: watch it.
       q.windup = 0;
+      q.committed = false;
       p.state = 'qb_set';
       stopIntent(p, b.x, b.y);
       q.lookX = b.x;
@@ -175,110 +1453,190 @@ export function update(world) {
   }
   if (phase !== 'live') return;
   q.pocketTime += DT;
-  const t = (world.tick - world.snapTick) * DT;
-
-  // Eyes: the receiver he is reading.
-  if (q.readTarget < 0) {
-    q.readTarget = firstTarget(world);
-    if (q.readTarget >= 0) {
-      const r = world.players[q.readTarget];
-      world.stats.readSequence.push(r.id);
-      emit(world, 'read_start', { actor: p, target: r, text: `${p.id} takes the snap and looks to ${r.id}.`, data: { readIdx: q.readIdx } });
-    }
-  }
-  if (q.readTarget >= 0) {
-    observe(world, q.idx, q.readTarget, OBS);
-    q.lookX = OBS.x;
-    q.lookY = OBS.y;
-  } else {
-    q.lookX = p.x + 15;
-    q.lookY = p.y;
-  }
-  p.brain.lookAt.x = q.lookX;
-  p.brain.lookAt.y = q.lookY;
+  const t = sinceSnap(world);
+  if (q.mode === 'presnap') q.mode = 'drop';
+  updateVision(world);
+  feelPressure(world);
   if ((world.tick - world.snapTick) % EVAL_EVERY_TICKS === 0) evaluateAll(world);
+  const look = p.brain.lookAt && typeof p.brain.lookAt === 'object' ? p.brain.lookAt : (p.brain.lookAt = { x: q.lookX, y: q.lookY });
 
-  // Feet: drop to the set point, then stand in.
+  // --- committed: the throwing motion ---------------------------------------------------------------------------
+  if (q.committed) {
+    p.state = 'qb_windup';
+    if (q.scramble) setIntent(p, q.runX, q.runY, p.d.maxSpeed * 0.8, 'run');
+    else stopIntent(p, q.lookX, q.lookY);
+    if (q.targetIdx >= 0) {
+      observe(world, q.idx, q.targetIdx, OBS);
+      q.lookX = OBS.x;
+      q.lookY = OBS.y;
+      // Pump / pull-down: the lane he committed to got jumped early in the motion. Once per play.
+      if (!q.hot && !q.scramble && q.aborts < 1 && q.windup > 0.45 * q.windupTotal && !q.commitBlocked && world.tick % 3 === 0) {
+        OPTS.windup = q.windup;
+        OPTS.hurry = 0;
+        const e = evaluateTarget(world, q.targetIdx, EV, OPTS);
+        if (e.laneBlocked && e.laneDefenderIdx >= 0 && e.intRisk > 2 * e.maxInt) {
+          q.aborts++;
+          q.committed = false;
+          q.windup = 0;
+          q.targetIdx = -1;
+          q.mode = q.dropDone ? 'set' : 'drop';
+          q.delayUntilTick = world.tick + 9;
+          p.state = 'qb_set';
+          q.winOpen = false;
+          const k = q.readIdx;
+          emit(world, 'window_closed', {
+            actor: p,
+            target: world.players[e.receiverIdx],
+            text: `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world, e.receiverIdx, k)}.`,
+            data: evalData(world, e),
+          });
+          q.reads.push({ id: q.readId, k, kind: 'pump', route: routeLabel(world, e.receiverIdx, k), start: r2(t), end: null, dwell: 0, outcome: null, key: null });
+          if (q.orderPos < q.order.length) leaveRead(world, e, 'lane', null);
+          look.x = q.lookX;
+          look.y = q.lookY;
+          return;
+        }
+      }
+    }
+    look.x = q.lookX;
+    look.y = q.lookY;
+    q.windup -= DT;
+    if (q.windup <= 1e-9) release(world);
+    return;
+  }
+  if (q.thrown) return;
+
+  // --- scrambling ---------------------------------------------------------------------------------------------------
+  if (q.scramble) {
+    scrambleUpdate(world);
+    look.x = q.lookX;
+    look.y = q.lookY;
+    return;
+  }
+
+  // --- feet: drop, set, pocket movement -------------------------------------------------------------------------
   if (!q.dropDone) {
     const dx = q.setX - p.x;
     const dy = q.setY - p.y;
-    if (dx * dx + dy * dy < 0.16 || q.pocketTime > 2.2) {
+    const left = Math.sqrt(dx * dx + dy * dy);
+    if (left < 0.4 || q.pocketTime > 2.6) {
       q.dropDone = true;
+      q.mode = 'set';
       emit(world, 'dropback_set', {
         actor: p,
-        text: `${p.id} sets up ${(world.losX - p.x).toFixed(1)} yd deep.`,
-        data: { depth: r2(world.losX - p.x), pocketTime: r2(q.pocketTime) },
+        text: `${p.id} sets his feet ${r1(world.losX - p.x)} yd deep.`,
+        data: { depth: r2(world.losX - p.x), pocketTime: r2(q.pocketTime), dropType: planOf(world) ? planOf(world).dropType : null },
       });
     } else {
       p.state = 'qb_drop';
-      arriveIntent(p, q.setX, q.setY, p.d.maxSpeed, 'backpedal', q.lookX, q.lookY);
+      const plan = planOf(world);
+      const uc = plan && typeof plan.dropType === 'string' && plan.dropType.indexOf('uc_') === 0;
+      // Under center he turns and runs most of the drop, then gathers; in the gun he backpedals with his eyes up.
+      if (uc && left > 1.6) setIntent(p, q.setX, q.setY, p.d.maxSpeed * 0.85, 'run');
+      else arriveIntent(p, q.setX, q.setY, p.d.maxSpeed, 'backpedal', q.lookX, q.lookY);
     }
   }
   if (q.dropDone) {
-    stopIntent(p, q.lookX, q.lookY);
-    if (!q.committed) p.state = 'qb_set';
+    managePocket(world);
+    const dx = q.setX - p.x;
+    const dy = q.setY - p.y;
+    if (world.tick < q.moveUntilTick && dx * dx + dy * dy > 0.09) {
+      arriveIntent(p, q.setX, q.setY, p.d.maxSpeed * 0.6, 'shuffle', q.lookX, q.lookY);
+    } else {
+      stopIntent(p, q.lookX, q.lookY);
+    }
+    p.state = 'qb_set';
   }
 
-  // Arm: commit at the scripted time, release when the windup is done.
-  if (q.committed) {
-    q.windup -= DT;
-    if (q.windup <= 1e-9) {
-      q.windup = 0;
-      if (q.targetIdx >= 0) {
-        evaluateTarget(world, q.targetIdx, EVAL);
-        throwBall(world, { targetIdx: q.targetIdx, aimX: EVAL.aimX, aimY: EVAL.aimY, type: EVAL.throwType });
-      } else {
-        // Nobody to throw to: out of bounds beyond the line, toward the nearer sideline.
-        const right = p.y < world.ballY;
-        throwBall(world, { targetIdx: -1, aimX: world.losX + 12, aimY: right ? -4 : FIELD.WIDTH + 4, type: 'touch', throwaway: true });
-      }
-      q.thrown = true;
-      q.committed = false;
-      p.state = 'qb_set';
+  // --- eyes on the safeties, then the post-snap confirmation -----------------------------------------------------
+  if (!q.confirm) {
+    const skill = clamp01(num(p.d.optionReadSkill, 0.5));
+    const at = CONFIRM_MIN_SEC + (CONFIRM_MAX_SEC - CONFIRM_MIN_SEC) * (1 - skill);
+    if (q.readTarget < 0) {
+      q.lookX = world.losX + 14;
+      q.lookY = world.ballY + (q.presnap ? q.presnap.deepY * 0.5 : 0);
+      q.readReadyTick = world.tick;
     }
+    if (t >= at) postsnapConfirm(world);
+  }
+
+  // --- pressure decisions --------------------------------------------------------------------------------------------
+  const f = q.felt;
+  if (f.idx >= 0 && tryHot(world)) {
+    look.x = q.lookX;
+    look.y = q.lookY;
     return;
   }
-  if (q.thrown || !q.dropDone) return;
-  if (q.readTarget >= 0 && t >= STUB_THROW_SEC) {
-    // One look at the whole progression, in order: take the first receiver with a clean lane and an open window;
-    // if nobody qualifies, the most open one. (The full brain reads them one at a time, d.readTime apiece.)
-    const pick = chooseTarget(world, q.readTarget);
-    if (pick !== q.readTarget) {
-      const from = world.players[q.readTarget];
-      const to = world.players[pick];
-      evaluateTarget(world, q.readTarget, EVAL);
-      emit(world, 'read_progress', {
-        actor: p,
-        target: to,
-        text: `${from.id} is covered (window ${(EVAL.windowScore * 100).toFixed(0)}%${EVAL.laneBlocked ? ', defender in the lane' : ''}); ${p.id} comes off him to ${to.id}.`,
-        data: { from: from.id, to: to.id, windowScore: r2(EVAL.windowScore), laneBlocked: !!EVAL.laneBlocked, separation: r2(EVAL.separation) },
-      });
-      q.readTarget = pick;
-      world.stats.readSequence.push(to.id);
-      observe(world, q.idx, pick, OBS);
-      q.lookX = OBS.x;
-      q.lookY = OBS.y;
+  if (f.idx >= 0 && f.level >= 0.55 && f.eta < p.d.releaseTime + 0.12) {
+    // The pocket is gone and he knows it: get out if he can, get rid of it if he still has the time.
+    const rusher = world.players[f.idx];
+    const why = `${defLabel(rusher)} is ${r1(f.eta)}s from him`;
+    if (canScramble(world)) {
+      startScramble(world, why);
+      look.x = q.lookX;
+      look.y = q.lookY;
+      return;
     }
-    const r = world.players[q.readTarget];
-    evaluateTarget(world, q.readTarget, EVAL);
-    const data = commitData(EVAL);
-    q.lastEval = data;
-    q.targetIdx = q.readTarget;
-    q.committed = true;
-    q.windup = p.d.releaseTime;
-    p.state = 'qb_windup';
-    world.stats.estCompletionProb = data.completionProb;
-    world.stats.estInterceptionProb = data.interceptionProb;
-    emit(world, 'throw_commit', {
-      actor: p,
-      target: r,
-      text: `${p.id} commits to ${r.id}: ${data.separation} yd of separation, window ${(EVAL.windowScore * 100).toFixed(0)}%${EVAL.laneBlocked ? ', defender in the lane' : ''}, ${data.dist} yd throw.`,
-      data,
-    });
-  } else if (q.readTarget < 0 && t >= STUB_THROWAWAY_SEC) {
-    q.targetIdx = -1;
-    q.committed = true;
-    q.windup = p.d.releaseTime;
-    p.state = 'qb_windup';
+    if (f.eta > p.d.releaseTime * 0.85) {
+      commitThrowaway(world, why);
+      return;
+    }
+    // too late: he takes the sack (linePlay resolves the contact)
   }
+
+  // --- the progression ---------------------------------------------------------------------------------------------
+  if (q.confirm || t >= CONFIRM_MAX_SEC || q.readTarget >= 0) {
+    if (q.readTarget < 0 && q.orderPos < 0 && q.order.length > 0) startRead(world, 0, null);
+    if (q.readTarget >= 0) workRead(world);
+  }
+  if (!q.committed && !q.scramble) {
+    if (t >= q.clock) {
+      // The internal clock is up: take what is there, run, or get rid of it.
+      const acted = bail(world, `nothing open after ${r1(t)}s`);
+      if (!acted && t >= q.clock + CLOCK_GRACE_SEC) commitThrowaway(world, `still holding it after ${r1(t)}s`);
+    } else if (q.orderPos >= q.order.length && q.order.length > 0) {
+      // Out of reads with time left: his eyes go back to work from the top.
+      q.cycle = 2;
+      let pos = 0;
+      const prog = progOf(world);
+      while (pos < q.order.length - 1 && prog[q.order[pos]].kind === 'alert') pos++;
+      startRead(world, pos, `${p.id} goes back to`);
+    }
+  }
+  look.x = q.lookX;
+  look.y = q.lookY;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Decision log helpers (analysis / UI)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Event types this module emits (the quarterback's decision log, together with ball.js's throw_release / throwaway). */
+export const QB_DECISION_EVENTS = Object.freeze(['presnap_read', 'postsnap_confirm', 'dropback_set', 'read_start', 'read_reject',
+  'read_progress', 'lane_blocked', 'window_open', 'window_closed', 'anticipation', 'throw_commit', 'throw_release', 'throwaway',
+  'scramble', 'step_up']);
+
+/**
+ * One line for the decision log: "1.68s: <sentence> [numbers]". The numbers come from the event's own data (the
+ * evaluator's breakdown at that tick), so the explanation can never disagree with the decision.
+ */
+export function describeDecision(event) {
+  if (!event) return '';
+  const t = typeof event.t === 'number' && event.t === event.t ? event.t : 0;
+  let s = `${t.toFixed(2)}s: ${event.text === undefined || event.text === null ? event.type : event.text}`;
+  const d = event.data;
+  if (d && typeof d.compProb === 'number') {
+    s += ` [${d.throwType ? `${String(d.throwType).replace('_', ' ')} ` : ''}${d.dist} yd, ${d.flightTime}s flight; sep ${d.sep} -> ${d.projSep} yd at arrival; `
+      + `completion ${pct(d.compProb)}, interception ${pct(d.intRisk)}${d.laneBlocked ? `, lane blocked by ${d.laneBlockerId}` : ''}; value ${d.expYards} yd x sticks ${d.sticks}; score ${d.score}]`;
+  }
+  return s;
+}
+
+/** The quarterback's decision events of a play, formatted (events: world.events or recording.events). */
+export function decisionLog(events) {
+  const out = [];
+  for (let i = 0; i < events.length; i++) {
+    if (QB_DECISION_EVENTS.indexOf(events[i].type) >= 0 || events[i].type === 'snap' || events[i].type === 'sack') out.push(describeDecision(events[i]));
+  }
+  return out;
 }
