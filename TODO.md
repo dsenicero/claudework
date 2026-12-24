@@ -1,0 +1,57 @@
+# GRIDIRON LAB — Overnight Build Plan
+
+Legend: `- [ ]` open · `- [x]` done and verified by automated tests. Contract: `docs/ARCHITECTURE.md`.
+
+## Phase 1 — Foundation (deterministic core, data, build)
+- [ ] Repo scaffold: package.json, node:test runner, branch `feat/overnight-prototype`, docs (SPEC/BRIEF/ARCHITECTURE)
+- [ ] `src/core/rng.js` seeded PRNG + tests (stream stability, fork independence)
+- [ ] `src/core/vec.js`, `constants.js` (field geometry, hashes, DT)
+- [ ] `src/core/params.js` Coaching-Lab tunables (reaction, accel curves, break penalties, ball velocity, pressure, catch difficulty…)
+- [ ] `src/core/attributes.js` 0–99 schema, archetypes, derive() formulas, fatigue + variance; `docs/FORMULAS.md`
+- [ ] Offense data: personnel 00/01/10/11/12/13/20/21/22; 14+ formations; mirroring; legality checker + sandbox
+- [ ] Route library (Go, Fade, Seam, Wheel, Slant, Dig, Post, Skinny Post, Glance, Out, Corner, Speed Out, Sail, Curl, Hitch, Comeback, Stop, Drag, Shallow, Deep Cross, Over, Sluggo, Post-Corner, Corner-Post, Out-and-Up, Swing, Texas, Angle, Flat, Check-Release, Option, Choice, Whip, Pivot, Sit, Screen)
+- [ ] 16 preset concepts (Dagger, Mesh, Flood, Smash, Four Verts, Stick, Drive, Levels, Mills, Y-Cross, Sail, Scissors, Shallow Cross, Hank, Spacing, Hoss Y-Juke) + motions
+- [ ] Defense data: personnel (4-3, 3-4, Nickel, Big Nickel, Dime, Dollar, Quarter), fronts, alignment vs formation, 14 coverages → assignments; `docs/COVERAGES.md`
+- [ ] `defaultPlay()` = 11p Shotgun Trips Dagger vs Nickel Cover 3
+- [ ] Zero-dependency bundler `scripts/build.mjs` → self-contained `index.html`; `serve.mjs`; build tests
+- [ ] Engine skeleton: world creation, tick loop, kinematics (accel/decel/turn limits), perception history, recorder
+- [ ] Gate: all Phase-1 tests green; commit + push
+
+## Phase 2 — Simulation systems
+- [ ] Route runner: stems, sharp/round/speed cuts with decel-plant-redirect by COD/route running, release delay, press release, option routes
+- [ ] Coverage brain: man (press/off/trail, leverage), zone drops with threat recognition, deep zones, robber, spy, break on ball
+- [ ] Pattern matching: receiver numbering, vertical/under/out recognition after delay, carry thresholds, pass-offs, comm errors (Quarters, Cover 3 match, Cover 6)
+- [ ] Line play: man/slide/half-slide/max protection assignment, rush lanes, engagement contests (strength/anchor/footwork vs power/finesse/shed), stunts, blitz pickup, RB/TE check-release
+- [ ] Pocket: pressure metric, time-to-pressure, pocket integrity, QB hit/sack contact
+- [ ] QB brain: pre-snap read (shell, leverage, blitz, disguise-susceptible), dropback, progression modes, read timing, anticipation, hot, checkdown, scramble, throwaway, step-up/slide
+- [ ] QB evaluator: projected catch point, defender closing, throwing-lane obstruction, INT/deflection risk, sticks awareness, YAC potential → explainable decision log
+- [ ] Ball physics: 3D flight, throw types (bullet/touch/lob/back-shoulder/high/low/lead), accuracy error from attributes + pressure, wind
+- [ ] Catch: reach/timing contest, tips, PBU, INT, drops, catch-in-traffic
+- [ ] YAC: carrier lane-finding, pursuit angles, tackles / broken / missed, sideline, TD, INT returns
+- [ ] Telemetry inputs captured each tick (separation, window, lane obstruction, pressure)
+- [ ] Gate: the 12 Simulation Integrity tests (`tests/integrity/`) all green; demo play produces sane outcomes vs Cover 3 / Tampa 2 / Quarters; commit + push
+
+## Phase 3 — Laboratory UI & analysis
+- [ ] Canvas field renderer (proportional field, hashes, numbers, end zones), camera zoom/pan/follow/overview, portrait rotation
+- [ ] Player markers (position label, number, heading), selection, drag-drop alignment with snapping
+- [ ] Route editor: draw/edit control points, cut types, release delay, preset routes/concepts, mirror
+- [ ] Toolbar: play/formation/personnel/coverage selectors, sim controls, situation editor, one-tap Cover 3 / Tampa 2 / Quarters
+- [ ] Panels: attributes editor + archetypes, defensive rules editor (per-defender assignment, zones, cushion, leverage), protection + QB progression editor, Coaching-Lab params
+- [ ] Replay: play/pause/restart/step/loop/scrub, 0.1×–4×, follow player, side-by-side synchronized compare
+- [ ] Overlays (15 toggles): routes, trails, zones, man lines, leverage, velocity, QB vision/progression, catch points, lanes, windows, separation, pressure, engagements, pursuit, conflicts
+- [ ] Decision log + event log + post-play telemetry report; per-receiver report + separation/window time-series chart
+- [ ] Defensive diagnostics (plain-English, both offensive and defensive successes)
+- [ ] Monte Carlo 10/100/1k/10k chunked async + progress + cancel; coverage comparison matrix; heatmaps
+- [ ] What-If A/B identical-seed comparison with diff report
+- [ ] Playbook: localStorage, JSON import/export, duplicate/branch, undo/redo, mirror; PNG export
+- [ ] Mobile layout: bottom tab bar + sheets, touch editing, pinch zoom
+- [ ] Developer diagnostics panel (assignments, state transitions, decision scores, frame timing, sim perf)
+- [ ] Gate: Playwright headless smoke tests on built `index.html` (desktop + mobile viewport, file://); commit + push
+
+## Phase 4 — Audit, expansion, handoff
+- [ ] Adversarial audits: sim integrity/no-omniscience, determinism, football realism calibration, dead-control sweep, mobile touch ergonomics, canvas performance
+- [ ] Defensive Conflict Analyzer (high-low / horizontal binds, who becomes open by defender choice)
+- [ ] Automated play-variation tester / optimizer with held-out seeds
+- [ ] Defensive counterplay suggestions (stretch)
+- [ ] `DECISIONS.md` (design choices, simplifications, limitations), `README.md`, `OVERNIGHT_LOG.md`
+- [ ] Final gate: full test suite + smoke green, built `index.html` committed; push
