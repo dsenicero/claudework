@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
   buildHtml, BuildError, escapeInlineScript, escapeInlineStyle, findExternalRefs, parseArgs, discoverWorkerEntries,
+  sharedEntrySource, ENTRY_GLOBAL, minifyCss,
   DEFAULTS, JS_SLOT, CSS_SLOT, EXTRA_SLOT,
 } from '../../scripts/build.mjs';
 import { FIXTURES, REPO_ROOT, writeTree } from './helpers.js';
@@ -61,13 +62,13 @@ test('buildHtml: CSS and JS are inlined, nothing external is referenced, files a
   }
 });
 
-test('buildHtml: extraScripts are embedded as inert text/plain blobs before the main script', async () => {
+test('buildHtml: extraScripts share the main script (one registry), the HTML only carries empty placeholders', async () => {
   const tree = await writeTree({
     'tpl.html': TEMPLATE,
     'tpl-slot.html': TEMPLATE.replace('<div id="app"></div>', `<div id="app"></div>\n${EXTRA_SLOT}<p>after</p>`),
     'worker.mjs': "import { helper } from './helper.mjs';\nglobalThis.__workerRan = helper('</script>');\n",
-    'helper.mjs': 'export function helper(s) { return `worker:${s}`; }\n',
-    'main.mjs': "globalThis.__mainRan = true;\n",
+    'helper.mjs': 'globalThis.__helperLoads = (globalThis.__helperLoads || 0) + 1;\nexport function helper(s) { return `worker:${s}`; }\n',
+    'main.mjs': "import { helper } from './helper.mjs';\nglobalThis.__mainRan = helper('main');\n",
   });
   try {
     const opts = {
@@ -77,18 +78,52 @@ test('buildHtml: extraScripts are embedded as inert text/plain blobs before the 
     const r = await buildHtml({ ...opts, template: tree.file('tpl.html') });
     const found = scripts(r.html);
     assert.equal(found.length, 3);
-    assert.match(found[0].attrs, /type="text\/plain" id="gl-worker-mc"/);
-    assert.match(found[1].attrs, /type="text\/plain" id="second"/);
+    assert.match(found[0].attrs, /type="text\/plain" id="gl-worker-mc" data-gl-shared/);
+    assert.match(found[1].attrs, /type="text\/plain" id="second" data-gl-shared/);
+    assert.equal(found[0].body, '', 'placeholder is empty: the worker source is not duplicated in the file');
+    assert.equal(found[1].body, '');
     assert.equal(found[2].attrs, '');
+    assert.equal(r.html.split('worker:${s}').length - 1, 1, 'the shared helper module appears once in the file');
     assert.equal(r.extra.length, 2);
     assert.equal(r.extra[0].id, 'gl-worker-mc');
     assert.equal(r.extra[0].modules.length, 2);
+    assert.equal(r.extra[0].ownModules, 1);
+    assert.ok(r.extra[0].bytes < 100);
     assert.deepEqual(r.outFiles, []);
-    // The blob text is a runnable classic script (what a Blob-URL worker would execute).
-    const ctx = vm.createContext({});
-    vm.runInContext(found[0].body, ctx);
-    assert.equal(ctx.__workerRan, 'worker:</script>');
-    assert.equal(ctx.__mainRan, undefined);
+
+    // In the page (a `document` exists) the main entry runs, the shared entries do not, and every placeholder
+    // answers textContent with "self.__GL_ENTRY=<id>" + the text of the running script.
+    const mainEl = { textContent: found[2].body, parentNode: null };
+    const els = { 'gl-worker-mc': {}, second: {} };
+    const page = vm.createContext({ document: { currentScript: mainEl, getElementById: (id) => els[id] || null } });
+    vm.runInContext(found[2].body, page);
+    assert.equal(page.__mainRan, 'worker:main');
+    assert.equal(page.__workerRan, undefined);
+    assert.equal(els['gl-worker-mc'].textContent, r.extra[0].js);
+    assert.equal(els.second.textContent, r.extra[1].js);
+    assert.equal(r.extra[0].js, sharedEntrySource('gl-worker-mc', found[2].body));
+
+    // In a worker (no `document`, self.__GL_ENTRY set by the first line) ONLY that entry and its imports run.
+    const self = {};
+    const worker = vm.createContext({ self });
+    vm.runInContext(els['gl-worker-mc'].textContent, worker);
+    assert.equal(self[ENTRY_GLOBAL], 'gl-worker-mc');
+    assert.equal(worker.__workerRan, 'worker:</script>');
+    assert.equal(worker.__mainRan, undefined);
+    assert.equal(worker.__helperLoads, 1);
+    // An unknown entry name (or none) falls through to the main entry instead of running nothing.
+    const stray = vm.createContext({ self: { [ENTRY_GLOBAL]: 'nope' } });
+    vm.runInContext(found[2].body, stray);
+    assert.equal(stray.__mainRan, 'worker:main');
+    // A page whose placeholder is missing (hand-edited file) gets one created next to the main script.
+    const made = [];
+    const parent = { insertBefore: (el) => made.push(el) };
+    const bare = vm.createContext({ document: {
+      currentScript: { textContent: 'X', parentNode: parent }, getElementById: () => null, createElement: () => ({}),
+    } });
+    vm.runInContext(found[2].body, bare);
+    assert.deepEqual(made.map((el) => [el.id, el.type]), [['gl-worker-mc', 'text/plain'], ['second', 'text/plain']]);
+    assert.equal(made[0].textContent, sharedEntrySource('gl-worker-mc', 'X'));
 
     const slotted = await buildHtml({ ...opts, template: tree.file('tpl-slot.html') });
     assert.ok(!slotted.html.includes(EXTRA_SLOT));
@@ -158,8 +193,9 @@ test('parseArgs: defaults and flags', () => {
   assert.equal(d.template, DEFAULTS.template);
   assert.deepEqual(d.css, [DEFAULTS.css]);
   assert.deepEqual(d.outFiles, ['dist/index.html', 'index.html']);
-  assert.equal(d.minify, false);
-  const o = parseArgs(['--entry', 'a.js', '--template', 't.html', '--css', '1.css', '--css', '2.css', '--out', 'o.html', '--extra', 'w=src/w.js', '--minify', '--quiet']);
+  assert.equal(d.minify, true, 'the CLI minifies by default (comments / white space only)');
+  assert.equal(parseArgs(['--no-minify']).minify, false);
+  const o = parseArgs(['--entry', 'a.js', '--template', 't.html', '--css', '1.css', '--css', '2.css', '--out', 'o.html', '--extra', 'w=src/w.js', '--no-minify', '--minify', '--quiet']);
   assert.deepEqual(o, {
     entry: 'a.js', template: 't.html', css: ['1.css', '2.css'], outFiles: ['o.html'],
     extraScripts: [{ id: 'w', entry: 'src/w.js' }], minify: true, quiet: true, help: false,
@@ -188,15 +224,17 @@ test('CLI: builds to the requested files, prints size and module count, exits no
     const script = path.join(REPO_ROOT, 'scripts', 'build.mjs');
     const out = tree.file('built/index.html');
     const args = [script, '--entry', APP_ENTRY, '--template', tree.file('tpl.html'), '--css', tree.file('app.css'), '--out', out];
-    const ok = await run(process.execPath, args, { cwd: tree.dir });
+    const ok = await run(process.execPath, [...args, '--no-minify'], { cwd: tree.dir });
     assert.match(ok.stdout, /bundle\s+.*entry\.js: 12 modules, [\d.]+ kB JS/);
     assert.match(ok.stdout, /wrote\s+.*index\.html \([\d.]+ kB, self-contained\)/);
     const html = await readFile(out, 'utf8');
     assert.ok(html.includes('__gl_require('));
 
-    const min = await run(process.execPath, [...args, '--minify', '--quiet'], { cwd: tree.dir });
+    const min = await run(process.execPath, [...args, '--quiet'], { cwd: tree.dir });
     assert.equal(min.stdout, '');
-    assert.ok((await readFile(out, 'utf8')).length < html.length);
+    const small = await readFile(out, 'utf8');
+    assert.ok(small.length < html.length, 'minified by default');
+    assert.ok(small.includes('content: "$& $1 <\\/style>"'), 'CSS strings survive the CSS minifier');
 
     const bad = [script, '--entry', path.join(FIXTURES, 'errors', 'default-export.js'), '--template', tree.file('tpl.html'), '--css', tree.file('app.css'), '--out', out];
     await assert.rejects(run(process.execPath, bad, { cwd: tree.dir }), (err) => {
@@ -207,4 +245,18 @@ test('CLI: builds to the requested files, prints size and module count, exits no
   } finally {
     await tree.cleanup();
   }
+});
+
+test('minifyCss: comments and indentation go, strings and rules stay', () => {
+  const css = [
+    '/* header */', ':root {', '  --a: 1px; /* trailing */', '  --b: "/* not a comment */";', '}', '',
+    '.x::after { content: \'a  /* b */  c\'; background: url("data:image/svg+xml,%3Csvg/%3E"); }', '   ', '@media (min-width: 10px) {', '\t.y { margin: 0 }', '}', '',
+  ].join('\n');
+  const out = minifyCss(css);
+  assert.equal(out, [
+    ':root {', '--a: 1px;', '--b: "/* not a comment */";', '}',
+    '.x::after { content: \'a  /* b */  c\'; background: url("data:image/svg+xml,%3Csvg/%3E"); }', '@media (min-width: 10px) {', '.y { margin: 0 }', '}',
+  ].join('\n'));
+  assert.equal(minifyCss(out), out);
+  assert.equal(minifyCss('a{b:c}/* open'), 'a{b:c}');
 });

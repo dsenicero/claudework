@@ -1,9 +1,11 @@
 // GRIDIRON LAB - the overlays that ship with the foundation, registered through the overlay registry exactly like
 // any later overlay (this file is the reference example):
 //
-//   zones     Defense    zone shapes from each defender's zone / match assignment (src/defense/zones.js)
+//   zones     Defense    zone shapes from each defender's zone / match assignment (src/defense/zones.js); the shapes
+//                        are a static part (cached by the renderer), only the defender-to-landmark lines are per frame
 //   man       Defense    man-coverage, double and spy lines
-//   routes    Offense    drawn route paths with arrowheads, cut styling and read-order badges
+//   routes    Offense    drawn route paths with arrowheads, cut styling and read-order badges (all static: repainted
+//                        only when the play, the selection or the camera changes)
 //   trails    Movement   where every player has actually been, up to the replay cursor
 //   velocity  Movement   velocity vectors (0.4 s of travel)
 
@@ -29,6 +31,8 @@ export const OVERLAY_COLORS = Object.freeze({
 });
 
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+/** Trail vertices closer than this on screen (CSS px, squared) to the previous one are dropped. */
+const TRAIL_MIN_PX2 = 2.5 * 2.5;
 const a = { x: 0, y: 0 };
 const b = { x: 0, y: 0 };
 const c = { x: 0, y: 0 };
@@ -187,22 +191,52 @@ function drawTrails(ctx, view) {
   const last = Math.min(frames.length - 1, Math.floor(view.tick));
   const n = rec.meta.playerIds.length;
   const step = last > 360 ? 3 : 2;
+  const list = view.frame.players;
+  const w = view.width + 24;
+  const h = view.height + 24;
   ctx.lineWidth = 1.6;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  for (let i = 0; i < n; i++) {
-    const k = i * stride;
-    const cur = view.frame.players[i];
+  // One path (one stroke) per team; a vertex is added only when the player has moved at least MIN_PX on screen, and a
+  // run of vertices outside the canvas is skipped, so a standing lineman or an off-screen receiver costs nothing.
+  for (let team = 0; team < 2; team++) {
+    const want = team === 0 ? 'O' : 'D';
+    let any = false;
     ctx.beginPath();
-    view.toScreen(frames[0].p[k], frames[0].p[k + 1], a);
-    ctx.moveTo(a.x, a.y);
-    for (let f = step; f <= last; f += step) {
-      view.toScreen(frames[f].p[k], frames[f].p[k + 1], a);
-      ctx.lineTo(a.x, a.y);
+    for (let i = 0; i < n; i++) {
+      const cur = list[i];
+      if (!cur || cur.team !== want) continue;
+      const k = i * stride;
+      view.toScreen(frames[0].p[k], frames[0].p[k + 1], a);
+      let px = a.x;
+      let py = a.y;
+      let pIn = px > -24 && py > -24 && px < w && py < h;
+      let pen = false; // a moveTo for the current run has been issued
+      for (let f = step; ; f += step) {
+        const end = f > last;
+        if (end) view.toScreen(cur.x, cur.y, a);
+        else view.toScreen(frames[f].p[k], frames[f].p[k + 1], a);
+        const dx = a.x - px;
+        const dy = a.y - py;
+        if (end || dx * dx + dy * dy >= TRAIL_MIN_PX2) {
+          const inside = a.x > -24 && a.y > -24 && a.x < w && a.y < h;
+          if (inside || pIn) {
+            if (!pen) {
+              ctx.moveTo(px, py);
+              pen = true;
+            }
+            ctx.lineTo(a.x, a.y);
+            any = true;
+          } else pen = false;
+          px = a.x;
+          py = a.y;
+          pIn = inside;
+        }
+        if (end) break;
+      }
     }
-    view.toScreen(cur.x, cur.y, a);
-    ctx.lineTo(a.x, a.y);
-    ctx.strokeStyle = cur.team === 'D' ? OVERLAY_COLORS.trailDef : OVERLAY_COLORS.trailOff;
+    if (!any) continue;
+    ctx.strokeStyle = team === 0 ? OVERLAY_COLORS.trailOff : OVERLAY_COLORS.trailDef;
     ctx.stroke();
   }
 }
@@ -259,7 +293,8 @@ function clampY(y) {
   return y < 0 ? 0 : y > FIELD.WIDTH ? FIELD.WIDTH : y;
 }
 
-function drawZones(ctx, view) {
+/** Static part of the zones overlay: shapes, outlines, landmark dots and labels (nothing here follows a player). */
+function drawZoneShapes(ctx, view) {
   const asg = view.assignments;
   const list = view.frame.players;
   const inset = 0.35; // yards: neighbouring zones read as separate shapes
@@ -299,18 +334,11 @@ function drawZones(ctx, view) {
     ctx.setLineDash(match ? [5, 4] : []);
     ctx.stroke();
     ctx.setLineDash([]);
-    // Landmark: where the defender is dropping to, tied to him by a faint line.
+    // Landmark: where the defender is dropping to.
     if (zone.landmark) {
       const lx = clampX(view.losX + zone.landmark.dx);
       const ly = clampY(view.ballY + zone.landmark.dy);
       view.toScreen(lx, ly, a);
-      view.toScreen(d.x, d.y, b);
-      ctx.beginPath();
-      ctx.moveTo(b.x, b.y);
-      ctx.lineTo(a.x, a.y);
-      ctx.strokeStyle = deep ? 'rgba(125,180,255,0.28)' : 'rgba(242,205,90,0.28)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
       ctx.beginPath();
       ctx.arc(a.x, a.y, 2.5, 0, Math.PI * 2);
       ctx.fillStyle = deep ? OVERLAY_COLORS.zoneDeepLine : OVERLAY_COLORS.zoneUnderLine;
@@ -324,6 +352,53 @@ function drawZones(ctx, view) {
       }
     }
   }
+}
+
+/** Per-frame part of the zones overlay: the faint line that ties each zone defender to his landmark. */
+function drawZoneTethers(ctx, view) {
+  const asg = view.assignments;
+  const list = view.frame.players;
+  ctx.lineWidth = 1;
+  for (let pass = 0; pass < 2; pass++) {
+    // One path per colour (deep, then underneath) instead of one stroke per defender.
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      if (d.team !== 'D') continue;
+      const zone = zoneOf(asg[d.id], view);
+      if (!zone || !zone.landmark) continue;
+      const deep = typeof zone.zone === 'string' && isDeepZone(zone.zone);
+      if (deep !== (pass === 0)) continue;
+      view.toScreen(clampX(view.losX + zone.landmark.dx), clampY(view.ballY + zone.landmark.dy), a);
+      view.toScreen(d.x, d.y, b);
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(a.x, a.y);
+      any = true;
+    }
+    if (!any) continue;
+    ctx.strokeStyle = pass === 0 ? 'rgba(125,180,255,0.28)' : 'rgba(242,205,90,0.28)';
+    ctx.stroke();
+  }
+}
+
+const zoneKey = [null, 0, 0, null, null];
+/** The zone shapes change with the assignments, the ball spot and the zone tuning - not with the players. */
+function zonesStaticKey(view) {
+  zoneKey[0] = view.assignments;
+  zoneKey[1] = view.losX;
+  zoneKey[2] = view.ballY;
+  zoneKey[3] = view.play.defense.zoneParams;
+  zoneKey[4] = view.recording || view.play;
+  return zoneKey;
+}
+
+const routeKey = [null, null];
+/** Route paths are a function of the play on screen and of which player is selected. */
+function routesStaticKey(view) {
+  routeKey[0] = view.play;
+  routeKey[1] = view.selection.playerId;
+  return routeKey;
 }
 
 function drawVelocity(ctx, view) {
@@ -354,9 +429,9 @@ function drawVelocity(ctx, view) {
 
 /** Register the foundation overlays. Called once from main.js before the first render. */
 export function registerBasicOverlays() {
-  registerOverlay({ id: 'zones', label: 'Coverage zones', group: 'Defense', defaultOn: true, order: 10, draw: drawZones });
+  registerOverlay({ id: 'zones', label: 'Coverage zones', group: 'Defense', defaultOn: true, order: 10, draw: drawZoneTethers, staticKey: zonesStaticKey, drawStatic: drawZoneShapes });
   registerOverlay({ id: 'man', label: 'Man lines', group: 'Defense', defaultOn: true, order: 20, draw: drawManLines });
-  registerOverlay({ id: 'routes', label: 'Routes', group: 'Offense', defaultOn: true, order: 30, draw: drawRoutes });
+  registerOverlay({ id: 'routes', label: 'Routes', group: 'Offense', defaultOn: true, order: 30, staticKey: routesStaticKey, drawStatic: drawRoutes });
   registerOverlay({ id: 'trails', label: 'Movement trails', group: 'Movement', defaultOn: true, order: 40, modes: ['replay'], draw: drawTrails });
   registerOverlay({ id: 'velocity', label: 'Velocity vectors', group: 'Movement', defaultOn: false, order: 50, layer: 'over', modes: ['replay'], draw: drawVelocity });
 }

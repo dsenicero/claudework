@@ -1,9 +1,11 @@
 // GRIDIRON LAB - Monte Carlo lab worker (docs/UI_GUIDE.md section 9.7; src/ui/features/montecarlo/runner.js).
 //
-// scripts/build.mjs embeds this file as <script type="text/plain" id="gl-worker-montecarlo">; the runner starts one
-// or more copies from a Blob URL and hands each a SLICE of the batch (plays start .. start + n - 1).
+// scripts/build.mjs adds this file to the app's module registry and leaves an empty
+// <script type="text/plain" id="gl-worker-montecarlo"> placeholder; in the running page its textContent is the worker
+// source (entry selector + the main script, see scripts/build.mjs). The runner starts one or more copies from a Blob
+// URL and hands each a SLICE of the batch (plays start .. start + n - 1).
 //
-// Why a second worker next to batch.worker.js: the lab needs three things the shared batch protocol does not carry -
+// Why a second worker entry next to batch.worker.js (it costs a few kB, not a second engine): the lab needs three things the shared batch protocol does not carry -
 // the completed ROWS streamed back while the batch runs (live statistics are counted from them, integrity rule 12),
 // a slice start (several workers share one batch) and the spatial samples for the heatmaps.
 //

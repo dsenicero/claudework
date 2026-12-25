@@ -120,13 +120,15 @@ test('bundle: a shadowed cyclic import is reported as a warning and still behave
   assert.match(r.warnings[0], /cycle-a\.js:\d+: import 'B_NAME' is shadowed/);
 });
 
-test('bundle: --minify strips whole-line comments and blank lines without changing behaviour', async () => {
+test('bundle: minify removes comments and insignificant white space without changing behaviour', async () => {
   const native = await nativeApp();
   const plain = await bundle({ entry: APP_ENTRY, globalName: '__fx' });
   const min = await bundle({ entry: APP_ENTRY, globalName: '__fx', minify: true });
   assert.ok(min.bytes < plain.bytes);
   assert.ok(!min.js.includes("// import { nope } from './does-not-exist.js';"));
   assert.ok(!/\n[ \t]*\n\(globalThis/.test(min.js));
+  assert.ok(!/^[ \t]+\S/m.test(min.js.replace(/`[^`]*`/g, '``')), 'no indentation left outside template literals');
+  assert.deepEqual(min.warnings, plain.warnings, 'every module round-tripped through the minifier');
   const a = evalBundle(min.js).exports;
   // The log differs from the native run only if evaluation order changed; everything else must match too.
   assert.equal(JSON.stringify(a.run()), JSON.stringify(native.run()));

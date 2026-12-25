@@ -1,3 +1,5 @@
+> **RESUME NOTICE (phase 4):** if you are the optimizer, sim-realism, perf-bundle or repair engineer, read notes/RESUME-phase4.md first.
+
 # GRIDIRON LAB - UI guide
 
 The contract for everybody who adds to the user interface. Read sections 2-4 before writing a panel or an overlay.

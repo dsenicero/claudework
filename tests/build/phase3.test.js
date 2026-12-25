@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, stat, readdir } from 'node:fs/promises';
-import { discoverFeatureStyles, discoverWorkerEntries, DEFAULTS } from '../../scripts/build.mjs';
+import { discoverFeatureStyles, discoverWorkerEntries, DEFAULTS, minifyCss, sharedEntrySource } from '../../scripts/build.mjs';
 import { parseArgs as smokeArgs, DEFAULT_OUT_DIR, toUrl, discoverFeatureCheckFiles } from '../../scripts/smoke.mjs';
 import { writeTree, REPO_ROOT } from './helpers.js';
 
@@ -32,7 +32,7 @@ test('the app build: --out writes only that file, feature CSS follows styles.css
     const before = [await mtime('index.html'), await mtime('dist/index.html')];
     const out = tree.file('private/index.html');
     const { stdout } = await run(process.execPath, [path.join(REPO_ROOT, 'scripts', 'build.mjs'), '--out', out], { cwd: REPO_ROOT });
-    assert.match(stdout, /extra\s+#gl-worker-batch: \d+ modules/);
+    assert.match(stdout, /extra\s+#gl-worker-batch: \d+ modules \(1 not in the app graph\), shares the main script/);
     assert.match(stdout, /css\s+[\d.]+ kB \(\d+ files\)/);
     assert.equal((stdout.match(/^wrote /gm) || []).length, 1, 'exactly one file written');
     assert.deepEqual([await mtime('index.html'), await mtime('dist/index.html')], before, 'default outputs untouched');
@@ -44,18 +44,24 @@ test('the app build: --out writes only that file, feature CSS follows styles.css
     const base = css.indexOf('.gl-chart__tip');
     assert.ok(core > 0 && base > core, 'styles.css first, then src/ui/styles/*.css');
     for (const f of await discoverFeatureStyles()) {
-      const text = (await readFile(path.join(REPO_ROOT, f), 'utf8')).trim();
+      const text = minifyCss(await readFile(path.join(REPO_ROOT, f), 'utf8')).trim();
       assert.ok(css.includes(text.slice(-60)), `${f} is inlined`);
     }
 
-    // The embedded worker is a runnable classic script that announces itself and answers a run request.
-    const m = /<script type="text\/plain" id="gl-worker-batch">([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(m, 'worker blob present');
+    // Both workers share the app's module registry: the file holds empty placeholders and ONE copy of the engine.
     assert.deepEqual(await discoverWorkerEntries(), [{ id: 'gl-worker-batch', entry: 'src/ui/batch.worker.js' }, { id: 'gl-worker-montecarlo', entry: 'src/ui/montecarlo.worker.js' }]);
+    for (const id of ['gl-worker-batch', 'gl-worker-montecarlo']) {
+      assert.ok(html.includes(`<script type="text/plain" id="${id}" data-gl-shared></script>`), `${id} placeholder present and empty`);
+    }
+    assert.equal(html.split('src/sim/engine.js ----').length - 1, 1, 'the engine is embedded exactly once');
+    const all = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+    const mainJs = all[all.length - 1][2];
+    // What a Blob worker executes: the entry selector + the main script text. It announces itself and installs a
+    // message handler without touching any UI module (there is no document in this context).
     const posted = [];
     const self = { postMessage: (x) => posted.push(x), importScripts() {}, onmessage: null };
     const ctx = vm.createContext({ self, setTimeout, clearTimeout, console });
-    vm.runInContext(m[1].replace(/<\\\/script/g, '</script'), ctx);
+    vm.runInContext(sharedEntrySource('gl-worker-batch', mainJs), ctx);
     assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ type: 'ready' }]);
     assert.equal(typeof self.onmessage, 'function');
     self.onmessage({ data: { type: 'run', id: 1, play: null, opts: { n: 1 } } });

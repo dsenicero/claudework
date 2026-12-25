@@ -4,6 +4,10 @@
 //   node scripts/serve.mjs            serves the repo root on http://localhost:5173
 //   PORT=8080 node scripts/serve.mjs  port override (HOST overrides the bind address, default 0.0.0.0
 //                                     so a phone on the same network can open the build)
+//   node scripts/serve.mjs --csp      send the strictest Content-Security-Policy the single-file build can run
+//                                     under (STRICT_CSP below) with every HTML response, to prove the page needs
+//                                     nothing else: no network, no eval, no external script / style / font / image
+//   node scripts/serve.mjs --root dir serve another directory (e.g. a private --out build)
 
 import http from 'node:http';
 import path from 'node:path';
@@ -36,6 +40,26 @@ export const MIME_TYPES = Object.freeze({
   '.pdf': 'application/pdf',
 });
 
+/**
+ * The tightest policy the self-contained build works under. An inline bundle cannot avoid 'unsafe-inline' for its
+ * one <script> and <style> (a hash or nonce would have to be issued by whoever serves the file); everything else is
+ * closed: no network at all (connect-src 'none'), no eval, images only from data: / blob: (the inline favicon, PNG
+ * export previews), workers only from blob: (the Monte Carlo workers are started from the page's own script text).
+ */
+export const STRICT_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  'img-src data: blob:',
+  'worker-src blob:',
+  'child-src blob:',
+  "connect-src 'none'",
+  "font-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
 export function mimeType(file) {
   return MIME_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
 }
@@ -62,10 +86,12 @@ export function resolveRequestPath(root, requestUrl) {
 
 /**
  * Creates (but does not start) the static server.
- * @param {{ root?: string, log?: (line: string) => void }} [opts]
+ * @param {{ root?: string, log?: (line: string) => void, csp?: string|boolean }} [opts]
+ *        csp: a Content-Security-Policy value sent with HTML responses (true = STRICT_CSP)
  * @returns {import('node:http').Server}
  */
-export function createStaticServer({ root = REPO_ROOT, log = null } = {}) {
+export function createStaticServer({ root = REPO_ROOT, log = null, csp = null } = {}) {
+  const policy = csp === true ? STRICT_CSP : typeof csp === 'string' && csp ? csp : null;
   return http.createServer(async (req, res) => {
     const send = (status, body, headers = {}) => {
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
@@ -84,11 +110,14 @@ export function createStaticServer({ root = REPO_ROOT, log = null } = {}) {
         info = await stat(file);
       }
       if (!info.isFile()) return send(404, 'Not Found\n');
-      res.writeHead(200, {
+      const headers = {
         'Content-Type': mimeType(file),
         'Content-Length': info.size,
         'Cache-Control': 'no-store',
-      });
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (policy && /^text\/html/.test(headers['Content-Type'])) headers['Content-Security-Policy'] = policy;
+      res.writeHead(200, headers);
       if (log) log(`200 ${req.method} ${req.url}`);
       if (req.method === 'HEAD') return res.end();
       const stream = createReadStream(file);
@@ -106,9 +135,9 @@ export function createStaticServer({ root = REPO_ROOT, log = null } = {}) {
  * Starts the server and resolves once it is listening.
  * @returns {Promise<{ server: import('node:http').Server, port: number, url: string, close: () => Promise<void> }>}
  */
-export function startServer({ root = REPO_ROOT, port = DEFAULT_PORT, host = '0.0.0.0', log = null } = {}) {
+export function startServer({ root = REPO_ROOT, port = DEFAULT_PORT, host = '0.0.0.0', log = null, csp = null } = {}) {
   return new Promise((resolve, reject) => {
-    const server = createStaticServer({ root, log });
+    const server = createStaticServer({ root, log, csp });
     server.once('error', reject);
     server.listen(port, host, () => {
       const actual = server.address().port;
@@ -125,8 +154,12 @@ export function startServer({ root = REPO_ROOT, port = DEFAULT_PORT, host = '0.0
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
   const host = process.env.HOST || '0.0.0.0';
-  startServer({ port, host, log: (line) => console.log(line) }).then(({ url }) => {
-    console.log(`GRIDIRON LAB dev server: ${url}  (serving ${REPO_ROOT}, Ctrl+C to stop)`);
+  const argv = process.argv.slice(2);
+  const csp = argv.includes('--csp');
+  const rootAt = argv.indexOf('--root');
+  const root = rootAt >= 0 && argv[rootAt + 1] ? path.resolve(argv[rootAt + 1]) : REPO_ROOT;
+  startServer({ root, port, host, csp, log: (line) => console.log(line) }).then(({ url }) => {
+    console.log(`GRIDIRON LAB dev server: ${url}  (serving ${root}${csp ? ', strict Content-Security-Policy' : ''}, Ctrl+C to stop)`);
   }).catch((err) => {
     console.error(`serve failed: ${err.code === 'EADDRINUSE' ? `port ${port} is already in use (set PORT=...)` : err.message}`);
     process.exit(1);

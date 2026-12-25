@@ -3,7 +3,7 @@
 //
 //   node scripts/build.mjs [--entry src/ui/main.js] [--template src/ui/index.template.html]
 //                          [--css src/ui/styles.css] [--out dist/index.html --out index.html]
-//                          [--extra id=path/to/entry.js] [--minify] [--quiet]
+//                          [--extra id=path/to/entry.js] [--no-minify] [--quiet]
 //
 // What it does
 //   1. Resolves the static import graph of relative ES modules starting at the entry.
@@ -15,8 +15,15 @@
 //   docs/UI_GUIDE.md section 9). Passing --css replaces that whole list with exactly the files given.
 // Output: with no --out the build writes dist/index.html AND ./index.html. With one or more --out flags it writes
 //   ONLY those files (e.g. `--out /tmp/gl-film/index.html` for a private build that clobbers nobody).
-// Workers: every src/ui/<name>.worker.js is bundled separately and embedded as an inert
-//   <script type="text/plain" id="gl-worker-<name>"> (started from a Blob URL, see src/ui/batchClient.js).
+// Workers: every src/ui/<name>.worker.js joins the SAME module registry as the app (one copy of the engine in the
+//   file, not one per worker). The HTML carries an empty <script type="text/plain" id="gl-worker-<name>"> placeholder;
+//   at start-up the bundle gives that element a `textContent` that is "self.__GL_ENTRY='<id>';" + the text of the
+//   main inline script, so `new Worker(URL.createObjectURL(new Blob([el.textContent])))` keeps working unchanged
+//   (src/ui/batchClient.js). Inside a worker (no `document`, self.__GL_ENTRY set) the bundle evaluates only that
+//   worker's entry module; UI modules are defined but never run there.
+// Minify: on by default for the CLI (`--no-minify` turns it off). Only comments and insignificant white space are
+//   removed, guided by the tokenizer below, and every minified module is re-tokenized and compared token by token
+//   with its source (minifyJs); a module that does not round-trip is emitted unminified with a warning.
 //
 // Supported module syntax (the contract in docs/ARCHITECTURE.md §0.5):
 //   import { a, b as c } from './x.js';      import './side-effect.js';      (multi-line lists are fine)
@@ -642,7 +649,7 @@ async function isFile(p) {
   try { return (await stat(p)).isFile(); } catch { return false; }
 }
 
-async function loadGraph(entryFile) {
+async function loadGraph(entryFile, extraFiles = []) {
   const mods = new Map(); // abs file -> module record
   const order = [];       // post-order (dependencies first)
   const visit = async (file, from) => {
@@ -674,7 +681,9 @@ async function loadGraph(entryFile) {
     return mod;
   };
   const entry = await visit(entryFile, null);
-  return { mods, order, entry };
+  const extras = [];
+  for (const f of extraFiles) extras.push(await visit(f, null));
+  return { mods, order, entry, extras };
 }
 
 /** Tarjan strongly-connected components; sets mod.scc (an integer) on every module. */
@@ -938,23 +947,123 @@ export function stripCommentLines(code, file = '<bundle>') {
   return out.join('\n');
 }
 
+const SAFE_TIGHT = new Set(['(', ')', '[', ']', '{', '}', ',', ';']);
+
+/**
+ * Safe minifier: removes comments and insignificant white space, nothing else.
+ *   - token text is copied verbatim (strings, template literals and regex literals are single tokens);
+ *   - a gap that held a line terminator (also inside a block comment) becomes ONE newline, so automatic semicolon
+ *     insertion sees exactly what it saw before;
+ *   - any other gap that held white space or a comment becomes ONE space, or nothing when one of its neighbours is
+ *     a bracket, comma or semicolon (those can never fuse with a neighbour into a different token).
+ * The result is tokenized again and must give the same token sequence (type, text, line-break-before flag) as the
+ * input; otherwise a BuildError is thrown and the caller keeps the original text.
+ */
+export function minifyJs(code, file = '<bundle>') {
+  const { tokens } = tokenize(code, file);
+  if (!tokens.length) return '';
+  const tight = (t) => t.type === 'punct' && SAFE_TIGHT.has(t.value);
+  const parts = [];
+  let prev = null;
+  for (const t of tokens) {
+    if (prev) {
+      if (t.nl) parts.push('\n');
+      else if (t.start > prev.end && !tight(prev) && !tight(t)) parts.push(' ');
+    }
+    parts.push(t.value);
+    prev = t;
+  }
+  const out = parts.join('');
+  const again = tokenize(out, file).tokens;
+  let same = again.length === tokens.length;
+  for (let i = 0; same && i < tokens.length; i++) {
+    const a = tokens[i];
+    const b = again[i];
+    // The first token's flag depends on leading blank lines / comments only, which cannot matter.
+    if (a.type !== b.type || a.value !== b.value || (i > 0 && a.nl !== b.nl)) same = false;
+  }
+  if (!same) throw new BuildError('internal error: minified module does not tokenize like its source', file, 1);
+  return out;
+}
+
+/** Removes CSS comments and insignificant leading / trailing white space and blank lines (strings are kept). */
+export function minifyCss(css) {
+  let out = '';
+  let i = 0;
+  const n = css.length;
+  while (i < n) {
+    const c = css[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < n && css[j] !== c) j += css[j] === '\\' ? 2 : 1;
+      out += css.slice(i, Math.min(n, j + 1));
+      i = j + 1;
+    } else if (c === '/' && css[i + 1] === '*') {
+      const e = css.indexOf('*/', i + 2);
+      out += ' ';
+      i = e < 0 ? n : e + 2;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  // Strings never span lines in valid CSS (a newline inside one needs a backslash, kept above), so trimming lines is safe
+  // unless the line ends inside such a continued string: leave those lines alone.
+  const lines = out.split('\n');
+  const kept = [];
+  for (let k = 0; k < lines.length; k++) {
+    const line = lines[k];
+    if (line.endsWith('\\') || (k > 0 && lines[k - 1].endsWith('\\'))) { kept.push(line); continue; }
+    const t = line.trim();
+    if (t) kept.push(t);
+  }
+  return kept.join('\n');
+}
+
+/** Name of the worker-global variable that selects which shared entry a worker evaluates. */
+export const ENTRY_GLOBAL = '__GL_ENTRY';
+
+/** Source text a worker runs for shared entry `id`, given the text of the main bundle. */
+export function sharedEntrySource(id, mainJs) {
+  return `self.${ENTRY_GLOBAL}=${JSON.stringify(id)};\n${mainJs}`;
+}
+
+// Runs in the page before the app entry: every shared entry gets a <script type="text/plain" id="..."> whose
+// textContent is the worker source (computed on demand from the running inline script, so the file holds one copy).
+const SHARE_RUNTIME = [
+  'function __gl_share(x){',
+  'if(typeof document==="undefined"||!document.currentScript||typeof document.getElementById!=="function")return;',
+  'var s=document.currentScript,p=s.parentNode;',
+  'Object.keys(x).forEach(function(id){',
+  'var el=document.getElementById(id);',
+  'if(!el){el=document.createElement("script");el.type="text/plain";el.id=id;if(p)p.insertBefore(el,s);}',
+  `var get=function(){return "self.${ENTRY_GLOBAL}="+JSON.stringify(id)+";\\n"+s.textContent;};`,
+  'try{Object.defineProperty(el,"textContent",{configurable:true,enumerable:true,get:get});}catch(e){try{el.textContent=get();}catch(e2){}}',
+  '});}',
+].join('');
+
 /**
  * Bundle an ES-module graph into one classic script.
  * @param {object} opts
  * @param {string} opts.entry       entry module path (absolute, or relative to opts.root / the repo root)
  * @param {string} [opts.root]      base for relative paths and for the paths shown in the bundle
- * @param {boolean} [opts.minify]   strip blank lines and whole-line comments
+ * @param {boolean} [opts.minify]   remove comments and insignificant white space (minifyJs)
  * @param {string} [opts.globalName] when set, the bundle is `var <globalName> = <entry exports object>;`
+ * @param {{id:string, entry:string}[]} [opts.sharedEntries]  further entry modules that join the same registry.
+ *        The script evaluates `entry` as usual; run where there is no `document` and `self.__GL_ENTRY === id`
+ *        (a Web Worker started from sharedEntrySource(id, js)) it evaluates that shared entry INSTEAD.
  * @returns {Promise<{ js:string, modules:{id:number,file:string,path:string,bytes:number,imports:string[]}[],
- *                     entry:string, bytes:number, warnings:string[] }>}
+ *                     entry:string, bytes:number, warnings:string[],
+ *                     shared:{id:string, entry:string, moduleId:number, modules:object[]}[] }>}
  */
-export async function bundle({ entry, root = REPO_ROOT, minify = false, globalName = null } = {}) {
+export async function bundle({ entry, root = REPO_ROOT, minify = false, globalName = null, sharedEntries = [] } = {}) {
   if (!entry) throw new TypeError('bundle(): `entry` is required');
   if (globalName !== null && !/^[$_A-Za-z][$_A-Za-z0-9]*$/.test(globalName)) {
     throw new TypeError(`bundle(): invalid globalName ${JSON.stringify(globalName)}`);
   }
   const entryFile = path.resolve(root, entry);
-  const { mods, order, entry: entryMod } = await loadGraph(entryFile);
+  const sharedFiles = sharedEntries.map((e) => path.resolve(root, e.entry));
+  const { mods, order, entry: entryMod, extras } = await loadGraph(entryFile, sharedFiles);
   computeSccs(mods);
   const warnings = [];
   const parts = [];
@@ -966,7 +1075,14 @@ export async function bundle({ entry, root = REPO_ROOT, minify = false, globalNa
   for (const mod of order) {
     const { prelude, body } = linkModule(mods, mod);
     let code = body;
-    if (minify) code = stripCommentLines(code, mod.file);
+    if (minify) {
+      try {
+        code = minifyJs(code, mod.file);
+      } catch (err) {
+        if (!(err instanceof BuildError)) throw err;
+        warnings.push(`${displayPath(mod.file)}: not minified (${err.reason})`);
+      }
+    }
     const shown = displayPath(mod.file, root);
     parts.push(`// ---- [${mod.id}] ${shown} ----\n__gl_defs[${mod.id}]=function(${WRAP_PARAMS}){${prelude}\n${code}\n};`);
     modules.push({
@@ -978,10 +1094,32 @@ export async function bundle({ entry, root = REPO_ROOT, minify = false, globalNa
     });
   }
   const head = globalName ? `var ${globalName}=(function(){` : '(function(){';
-  const js = `${head}\n"use strict";\n${RUNTIME}\n${parts.join('\n')}\nreturn __gl_require(${entryMod.id});\n})();\n`;
+  // Modules reachable from each shared entry (for reporting and tests).
+  const reach = (start) => {
+    const seen = new Set();
+    const walk = (m) => {
+      if (seen.has(m.id)) return;
+      seen.add(m.id);
+      for (const target of m.resolved.values()) walk(mods.get(target));
+    };
+    walk(start);
+    return modules.filter((m) => seen.has(m.id));
+  };
+  const shared = sharedEntries.map((e, i) => ({ id: e.id, entry: displayPath(sharedFiles[i], root), moduleId: extras[i].id, modules: reach(extras[i]) }));
+  let tail = `return __gl_require(${entryMod.id});`;
+  let runtime = RUNTIME;
+  if (shared.length) {
+    const table = `{${shared.map((e) => `${JSON.stringify(e.id)}:${e.moduleId}`).join(',')}}`;
+    runtime += `\n${SHARE_RUNTIME}`;
+    tail = `var __gl_x=${table};\n`
+      + `var __gl_w=(typeof document==="undefined"&&typeof self!=="undefined"&&self)?self.${ENTRY_GLOBAL}:void 0;\n`
+      + 'if(typeof __gl_w==="string"&&Object.prototype.hasOwnProperty.call(__gl_x,__gl_w))return __gl_require(__gl_x[__gl_w]);\n'
+      + `__gl_share(__gl_x);\n${tail}`;
+  }
+  const js = `${head}\n"use strict";\n${runtime}\n${parts.join('\n')}\n${tail}\n})();\n`;
   const finalErr = syntaxCheck(js, '<bundle>');
   if (finalErr) throw new BuildError(`internal error: emitted bundle does not parse: ${finalErr.message}`, entryFile, 1);
-  return { js, modules, entry: displayPath(entryFile, root), bytes: Buffer.byteLength(js), warnings };
+  return { js, modules, entry: displayPath(entryFile, root), bytes: Buffer.byteLength(js), warnings, shared };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1029,13 +1167,17 @@ const fmtBytes = (n) => (n >= 1024 * 1024 ? `${(n / 1048576).toFixed(2)} MB` : n
  * @param {string} opts.template             HTML template containing the CSS_SLOT and JS_SLOT markers
  * @param {string|string[]} [opts.css]       stylesheet file(s), concatenated in order
  * @param {string[]} [opts.outFiles]         files to write (none are written when empty/omitted)
- * @param {{id:string, entry:string}[]} [opts.extraScripts]  extra bundles embedded as inert
- *        `<script type="text/plain" id="...">` blobs just before the main script (e.g. a Web-Worker bundle:
- *        `new Worker(URL.createObjectURL(new Blob([document.getElementById(id).textContent])))`)
+ * @param {{id:string, entry:string}[]} [opts.extraScripts]  extra entry modules (Web Workers). They share the main
+ *        script's module registry; the HTML only gets an empty `<script type="text/plain" id="..." data-gl-shared>`
+ *        placeholder just before the main script, and the running page answers
+ *        `document.getElementById(id).textContent` with the worker source, so
+ *        `new Worker(URL.createObjectURL(new Blob([document.getElementById(id).textContent])))` works.
  * @param {boolean} [opts.minify]
  * @param {string} [opts.root]
  * @returns {Promise<{ html:string, js:string, css:string, modules:object[], bytes:number, jsBytes:number,
- *                     cssBytes:number, extra:{id:string,bytes:number,modules:object[]}[], outFiles:string[], warnings:string[] }>}
+ *                     cssBytes:number, extra:{id:string,bytes:number,modules:object[],js:string}[], outFiles:string[],
+ *                     warnings:string[] }>}  (extra[i].bytes = bytes the entry adds to the file; extra[i].js = the
+ *                     source a worker runs for it)
  */
 export async function buildHtml({ entry, template, css = [], outFiles = [], extraScripts = [], minify = false, root = REPO_ROOT } = {}) {
   if (!entry) throw new TypeError('buildHtml(): `entry` is required');
@@ -1062,19 +1204,28 @@ export async function buildHtml({ entry, template, css = [], outFiles = [], extr
     }
   }
 
-  const main = await bundle({ entry, root, minify });
-  const warnings = main.warnings.slice();
-  const extra = [];
-  let extraHtml = '';
+  if (minify) cssText = minifyCss(cssText);
   const ids = new Set();
   for (const item of extraScripts) {
     if (!item || !/^[A-Za-z][\w:.-]*$/.test(item.id || '')) throw new TypeError(`buildHtml(): invalid extraScripts id ${JSON.stringify(item && item.id)}`);
     if (ids.has(item.id)) throw new TypeError(`buildHtml(): duplicate extraScripts id '${item.id}'`);
     ids.add(item.id);
-    const b = await bundle({ entry: item.entry, root, minify });
-    warnings.push(...b.warnings);
-    extra.push({ id: item.id, bytes: b.bytes, modules: b.modules, js: b.js });
-    extraHtml += `<script type="text/plain" id="${item.id}">${escapeInlineScript(b.js)}</script>\n`;
+  }
+  const main = await bundle({ entry, root, minify, sharedEntries: extraScripts });
+  const alone = extraScripts.length ? await bundle({ entry, root, minify }) : main;
+  const warnings = main.warnings.slice();
+  // What is inlined is the escaped text; a worker reads it back through textContent, so it runs the same text.
+  const inlineJs = escapeInlineScript(main.js);
+  const extra = [];
+  let extraHtml = '';
+  for (const sh of main.shared) {
+    const placeholder = `<script type="text/plain" id="${sh.id}" data-gl-shared></script>\n`;
+    const own = sh.modules.filter((m) => !alone.modules.some((a) => a.file === m.file));
+    extra.push({
+      id: sh.id, modules: sh.modules, ownModules: own.length,
+      bytes: Buffer.byteLength(placeholder), js: sharedEntrySource(sh.id, inlineJs),
+    });
+    extraHtml += placeholder;
   }
 
   let html = tpl;
@@ -1091,7 +1242,7 @@ export async function buildHtml({ entry, template, css = [], outFiles = [], extr
     html = html.replace(EXTRA_SLOT, () => '');
   }
   html = html.replace(CSS_SLOT, () => escapeInlineStyle(cssText));
-  html = html.replace(JS_SLOT, () => escapeInlineScript(main.js));
+  html = html.replace(JS_SLOT, () => inlineJs);
 
   const external = findExternalRefs(html);
   if (external.length) {
@@ -1107,7 +1258,8 @@ export async function buildHtml({ entry, template, css = [], outFiles = [], extr
   }
   return {
     html, js: main.js, css: cssText, modules: main.modules, bytes: Buffer.byteLength(html), jsBytes: main.bytes,
-    cssBytes: Buffer.byteLength(cssText), extra, outFiles: written, warnings,
+    cssBytes: Buffer.byteLength(cssText), extra, outFiles: written, warnings, minify: !!minify,
+    sharedBytes: main.bytes - alone.bytes,
   };
 }
 
@@ -1125,7 +1277,7 @@ export const DEFAULTS = Object.freeze({
 });
 
 export function parseArgs(argv) {
-  const opts = { entry: DEFAULTS.entry, template: DEFAULTS.template, css: [], outFiles: [], extraScripts: [], minify: false, quiet: false, help: false };
+  const opts = { entry: DEFAULTS.entry, template: DEFAULTS.template, css: [], outFiles: [], extraScripts: [], minify: true, quiet: false, help: false };
   const need = (i, flag) => {
     if (i >= argv.length) throw new TypeError(`${flag} needs a value`);
     return argv[i];
@@ -1142,6 +1294,7 @@ export function parseArgs(argv) {
       if (eq <= 0) throw new TypeError('--extra expects id=path/to/entry.js');
       opts.extraScripts.push({ id: v.slice(0, eq), entry: v.slice(eq + 1) });
     } else if (a === '--minify') opts.minify = true;
+    else if (a === '--no-minify') opts.minify = false;
     else if (a === '--quiet') opts.quiet = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new TypeError(`unknown argument '${a}'`);
@@ -1171,7 +1324,7 @@ export async function main(argv = process.argv.slice(2)) {
   // The default stylesheet is followed by the per-feature files; an explicit --css list is used exactly as given.
   if (!argv.includes('--css')) opts.css.push(...await discoverFeatureStyles());
   if (opts.help) {
-    console.log('usage: node scripts/build.mjs [--entry file] [--template file] [--css file]... [--out file]... [--extra id=entry]... [--minify] [--quiet]');
+    console.log('usage: node scripts/build.mjs [--entry file] [--template file] [--css file]... [--out file]... [--extra id=entry]... [--no-minify] [--quiet]');
     return null;
   }
   const have = new Set(opts.extraScripts.map((e) => e.id));
@@ -1183,7 +1336,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (!opts.quiet) {
     for (const w of result.warnings) console.warn(`warning: ${w}`);
     console.log(`bundle  ${opts.entry}: ${result.modules.length} module${result.modules.length === 1 ? '' : 's'}, ${fmtBytes(result.jsBytes)} JS${opts.minify ? ' (minified)' : ''}`);
-    for (const e of result.extra) console.log(`extra   #${e.id}: ${e.modules.length} module${e.modules.length === 1 ? '' : 's'}, ${fmtBytes(e.bytes)} JS`);
+    for (const e of result.extra) console.log(`extra   #${e.id}: ${e.modules.length} module${e.modules.length === 1 ? '' : 's'} (${e.ownModules} not in the app graph), shares the main script`);
+    if (result.extra.length) console.log(`shared  ${fmtBytes(result.sharedBytes)} added to the main script for ${result.extra.length} extra entr${result.extra.length === 1 ? 'y' : 'ies'}`);
     console.log(`css     ${fmtBytes(result.cssBytes)} (${opts.css.length} file${opts.css.length === 1 ? '' : 's'})`);
     for (const f of result.outFiles) console.log(`wrote   ${displayPath(f)} (${fmtBytes(result.bytes)}, self-contained)`);
   }

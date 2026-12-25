@@ -1218,7 +1218,10 @@ export function updateRushers(world) {
       continue;
     }
     // where he believes the quarterback is / will be
-    const lead = clamp(fnum(r.d.pursuitAngleSkill, 0.5), 0, 1) * clamp(dist / (r.d.maxSpeed > 1 ? r.d.maxSpeed : 8), 0, 0.6);
+    // (the angle: the time at which he could meet a quarterback who keeps the velocity he was seen with - a
+    // moving quarterback is cut off, not chased down a pursuit curve; how much of that lead he takes is his pursuit
+    // angle skill)
+    const lead = clamp(fnum(r.d.pursuitAngleSkill, 0.5), 0, 1) * interceptTime(OBS.x + OBS.vx * OBS.age - r.x, OBS.y + OBS.vy * OBS.age - r.y, OBS.vx, OBS.vy, r.d.maxSpeed > 1 ? r.d.maxSpeed : 8);
     let ex = OBS.x + OBS.vx * (OBS.age + lead);
     let ey = OBS.y + OBS.vy * (OBS.age + lead);
     if (lp.phase === 0) {
@@ -1251,6 +1254,33 @@ export function updateRushers(world) {
     }
     setIntent(r, ex, ey, r.d.maxSpeed, 'run');
   }
+}
+
+/** A rusher never aims further ahead of a moving quarterback than this (s). */
+export const RUSH_LEAD_MAX_SEC = 1.0;
+
+// Seconds until a chaser at `speed` meets a target at relative position (rx, ry) moving with (vx, vy): the smallest
+// positive root of |r + v t| = speed t, capped at RUSH_LEAD_MAX_SEC (also when the target cannot be caught).
+function interceptTime(rx, ry, vx, vy, speed) {
+  const a = vx * vx + vy * vy - speed * speed;
+  const b = 2 * (rx * vx + ry * vy);
+  const c = rx * rx + ry * ry;
+  let t = RUSH_LEAD_MAX_SEC;
+  if (Math.abs(a) < 1e-6) {
+    if (b < -1e-6) t = -c / b;
+  } else {
+    const disc = b * b - 4 * a * c;
+    if (disc >= 0) {
+      const sq = Math.sqrt(disc);
+      const t1 = (-b - sq) / (2 * a);
+      const t2 = (-b + sq) / (2 * a);
+      const lo = t1 < t2 ? t1 : t2;
+      const hi = t1 < t2 ? t2 : t1;
+      if (lo > 0) t = lo;
+      else if (hi > 0) t = hi;
+    }
+  }
+  return t < 0 ? 0 : t > RUSH_LEAD_MAX_SEC ? RUSH_LEAD_MAX_SEC : t;
 }
 
 // A loose rusher does not run into the back of a pile: a body that is already locked up (either team) and stands in

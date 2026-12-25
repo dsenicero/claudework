@@ -37,6 +37,8 @@ import { registerDefenseFeature } from './defense/index.js';
 import { registerOffenseFeature } from './offense/index.js';
 import { registerMonteCarloFeature } from './montecarlo/index.js';
 import { registerWhatIfFeature } from './whatif/index.js';
+import { registerOptimizerFeature } from './optimizer/index.js';
+import { registerConflictFeature } from './conflict/index.js';
 import { registerPlaybookFeature } from './playbook/index.js';
 import { registerHelpFeature } from './help/index.js';
 // ---- end imports -----------------------------------------------------------------------------------------------
@@ -70,6 +72,8 @@ export function registerFeatures(ctx) {
   add('offense', registerOffenseFeature);
   add('montecarlo', registerMonteCarloFeature);
   add('whatif', registerWhatIfFeature);
+  add('optimizer', registerOptimizerFeature);
+  add('conflict', registerConflictFeature);
   add('playbook', registerPlaybookFeature);
   add('help', registerHelpFeature);
   // ---- end calls -----------------------------------------------------------------------------------------------

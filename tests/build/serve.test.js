@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { startServer, resolveRequestPath, mimeType, DEFAULT_PORT } from '../../scripts/serve.mjs';
+import { startServer, resolveRequestPath, mimeType, DEFAULT_PORT, STRICT_CSP } from '../../scripts/serve.mjs';
 import {
   VIEWPORTS, DEFAULT_CHECKS, DEFAULT_URL, toUrl, isLocalRequest, runChecks, parseArgs as smokeArgs, loadExtraChecks,
 } from '../../scripts/smoke.mjs';
@@ -123,6 +123,32 @@ test('smoke: exported configuration and pure helpers (no browser needed)', async
     assert.equal((await loadExtraChecks(tree.file('good.mjs'))).length, 1);
     await assert.rejects(loadExtraChecks(tree.file('bad.mjs')), TypeError);
   } finally {
+    await tree.cleanup();
+  }
+});
+
+test('serve: --csp sends the strict policy with HTML only; the policy allows no network, no eval and blob workers', async () => {
+  const tree = await writeTree({ 'root/index.html': '<!DOCTYPE html><title>home</title>', 'root/a.js': '1;\n' });
+  const plain = await startServer({ root: tree.file('root'), port: 0, host: '127.0.0.1' });
+  const strict = await startServer({ root: tree.file('root'), port: 0, host: '127.0.0.1', csp: true });
+  const custom = await startServer({ root: tree.file('root'), port: 0, host: '127.0.0.1', csp: "default-src 'self'" });
+  try {
+    assert.equal((await request(plain.port, '/')).headers['content-security-policy'], undefined);
+    const home = await request(strict.port, '/');
+    assert.equal(home.headers['content-security-policy'], STRICT_CSP);
+    assert.equal(home.headers['x-content-type-options'], 'nosniff');
+    assert.equal((await request(strict.port, '/a.js')).headers['content-security-policy'], undefined);
+    assert.equal((await request(custom.port, '/index.html')).headers['content-security-policy'], "default-src 'self'");
+    const d = Object.fromEntries(STRICT_CSP.split('; ').map((x) => [x.split(' ')[0], x.split(' ').slice(1).join(' ')]));
+    assert.equal(d['default-src'], "'none'");
+    assert.equal(d['connect-src'], "'none'");
+    assert.equal(d['script-src'], "'unsafe-inline'", "inline only: no 'unsafe-eval', no host, no blob: scripts");
+    assert.equal(d['worker-src'], 'blob:');
+    assert.ok(!/https?:|\*|unsafe-eval/.test(STRICT_CSP));
+  } finally {
+    await plain.close();
+    await strict.close();
+    await custom.close();
     await tree.cleanup();
   }
 });

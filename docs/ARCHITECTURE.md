@@ -1,3 +1,5 @@
+> **RESUME NOTICE (phase 4):** if you are the optimizer, sim-realism, perf-bundle or repair engineer, read notes/RESUME-phase4.md first.
+
 # GRIDIRON LAB — Engineering Contract
 
 This document is the binding contract between all modules. If you need to deviate, do NOT silently change a

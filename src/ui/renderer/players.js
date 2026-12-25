@@ -13,6 +13,7 @@ export const PLAYER_COLORS = Object.freeze({
   defStroke: '#2b0d08',
   defText: '#ffffff',
   select: '#35d0ba',
+  selectHalo: 'rgba(53,208,186,0.28)',
   caption: 'rgba(240,244,248,0.92)',
   captionHalo: 'rgba(8,12,16,0.78)',
   ball: '#9a5a2c',
@@ -30,10 +31,35 @@ export function markerRadius(zoom) {
   return r < 6.5 ? 6.5 : r > 15 ? 15 : r;
 }
 
+// Font strings are built once per (weight, size): setting ctx.font to the same string object again is cheap, building
+// and parsing a new one for each of 22 markers every frame is not.
+const fontCache = new Map();
+function fontOf(weight, px) {
+  const size = Math.round(px * 10);
+  const key = weight * 10000 + size;
+  let f = fontCache.get(key);
+  if (f === undefined) {
+    if (fontCache.size > 400) fontCache.clear();
+    f = `${weight} ${(size / 10).toFixed(1)}px ${FONT}`;
+    fontCache.set(key, f);
+  }
+  return f;
+}
+
+// ctx.font is only assigned when it changes inside one drawPlayers() call (the setter re-resolves the font).
+let fontCtx = null;
+let fontNow = '';
+function setFont(ctx, f) {
+  if (ctx === fontCtx && f === fontNow) return;
+  ctx.font = f;
+  fontCtx = ctx;
+  fontNow = f;
+}
+
 function labelFont(label, r) {
   const n = label.length;
   const k = n <= 1 ? 1.12 : n === 2 ? 0.92 : 0.72;
-  return `700 ${Math.max(6.5, r * k).toFixed(1)}px ${FONT}`;
+  return fontOf(700, Math.max(6.5, r * k));
 }
 
 function haloText(ctx, text, x, y, fill) {
@@ -58,14 +84,15 @@ function drawOne(ctx, view, p, selected) {
   ctx.globalAlpha = down ? 0.55 : 1;
 
   if (selected) {
+    // Selection ring with a soft halo: two plain strokes (a canvas shadow blur costs a full blur pass per frame).
     ctx.beginPath();
     ctx.arc(sx, sy, r + (isDef ? 7 : 5), 0, TWO_PI);
+    ctx.strokeStyle = PLAYER_COLORS.selectHalo;
+    ctx.lineWidth = 7;
+    ctx.stroke();
     ctx.strokeStyle = PLAYER_COLORS.select;
     ctx.lineWidth = 2.25;
-    ctx.shadowColor = PLAYER_COLORS.select;
-    ctx.shadowBlur = 10;
     ctx.stroke();
-    ctx.shadowBlur = 0;
   }
 
   // Heading tick: a small wedge outside the marker pointing where the player faces.
@@ -118,7 +145,7 @@ function drawOne(ctx, view, p, selected) {
   ctx.stroke();
 
   const label = p.label || p.id;
-  ctx.font = labelFont(label, r);
+  setFont(ctx, labelFont(label, r));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = isDef ? PLAYER_COLORS.defText : PLAYER_COLORS.offText;
@@ -129,12 +156,12 @@ function drawOne(ctx, view, p, selected) {
     let cy = sy + (isDef ? r * 1.05 : r) + 3;
     ctx.textBaseline = 'top';
     if (p.num !== null && p.num !== undefined && (r >= 9.5 || selected)) {
-      ctx.font = `600 ${Math.max(8.5, r * 0.72).toFixed(1)}px ${FONT}`;
+      setFont(ctx, fontOf(600, Math.max(8.5, r * 0.72)));
       haloText(ctx, `#${p.num}`, sx, cy, PLAYER_COLORS.caption);
       cy += Math.max(8.5, r * 0.72) + 1;
     }
     if (view.showNames && p.name) {
-      ctx.font = `500 ${Math.max(8.5, r * 0.7).toFixed(1)}px ${FONT}`;
+      setFont(ctx, fontOf(500, Math.max(8.5, r * 0.7)));
       const parts = String(p.name).split(' ');
       haloText(ctx, parts[parts.length - 1], sx, cy, PLAYER_COLORS.caption);
     }
@@ -149,11 +176,13 @@ export function drawPlayers(ctx, view) {
   const sel = view.selection.playerId;
   let drawn = 0;
   let selected = null;
+  fontCtx = null; // whatever drew before may have changed ctx.font
   for (let i = 0; i < list.length; i++) {
     if (list[i].id === sel) selected = list[i];
     else if (drawOne(ctx, view, list[i], false)) drawn++;
   }
   if (selected && drawOne(ctx, view, selected, true)) drawn++;
+  fontCtx = null;
   return drawn;
 }
 

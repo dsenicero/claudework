@@ -1,12 +1,28 @@
 // GRIDIRON LAB - canvas renderer.
 //
-// createRenderer({ canvas, store }) owns the camera, the device-pixel-ratio aware backing store, the cached static
-// field layer and the on-demand requestAnimationFrame loop:
+// createRenderer({ canvas, store }) owns the camera, the device-pixel-ratio aware backing store, the cached layers
+// and the on-demand requestAnimationFrame loop:
 //
-//   requestRender()        mark the scene dirty; ONE frame is scheduled (nothing is drawn while nothing changes)
-//   frame:                 camera animation / follow  ->  static field (offscreen canvas, re-used while the camera
-//                          version, the size and the ball spot are unchanged)  ->  'under' overlays  ->  players  ->
-//                          ball  ->  'over' overlays
+//   requestRender()        mark the scene dirty; ONE frame is scheduled (nothing is drawn while nothing changes, and
+//                          nothing is scheduled while the page is hidden: the frame is drawn when it is shown again)
+//   frame:                 camera animation / follow  ->  scene layer (one blit)  ->  'under' overlays  ->  players
+//                          ->  ball  ->  'over' overlays
+//
+// Cached layers (offscreen canvases, all at the backing-store resolution)
+//   field layer            turf, lines, numbers, LOS: repainted only when the camera, the size or the ball spot change
+//                          (stats.staticDraws)
+//   scene layer            the field layer + the STATIC part of every enabled 'under' overlay that declares one
+//                          (overlays.js: staticKey / drawStatic - zone shapes, route paths). Rebuilt when the field
+//                          layer or one of those keys changes (stats.sceneDraws); with no static overlay on, the
+//                          field layer is used directly and no second canvas is touched.
+//
+// Render quality (the governor at the bottom of this file)
+//   The backing store is cssSize x min(2, devicePixelRatio) whenever the picture is at rest. While frames follow each
+//   other (playback, a drag, a camera move) the renderer watches the time between them; when the device cannot keep
+//   up (most frames later than SLOW_GAP_MS) it lowers the backing-store scale one step - never below 1 device pixel
+//   per CSS pixel - and IDLE_RESTORE_MS after the last frame it redraws at full resolution. Fewer pixels is the only
+//   thing that makes software rasterisation cheaper; a device that holds its frame rate never leaves full quality.
+//   renderNow() always draws at full resolution (exports and tests read the canvas right after it).
 //
 // The view handed to overlays (see overlays.js):
 //   { camera, toScreen(x, y, out), zoom, markerRadius, width, height, dpr, now,
@@ -20,10 +36,122 @@ import { FIELD } from '../../core/constants.js';
 import { createCamera, resolveOrientation, rotationFor, playBounds } from './camera.js';
 import { drawField } from './field.js';
 import { drawPlayers, drawBall, markerRadius } from './players.js';
-import { drawOverlays, onOverlaysChanged } from './overlays.js';
+import { drawOverlays, drawStaticOverlays, staticOverlayParts, onOverlaysChanged } from './overlays.js';
 import { createFrame, designFrame, replayFrame, framePlayer, createAssignmentTracker, playAssignments } from './frame.js';
 
 const FIT_MS = 320;
+const SKIP_STATIC = Object.freeze({ skipStatic: true });
+
+/** Largest backing-store scale (device pixels per CSS pixel). */
+export const MAX_PIXEL_RATIO = 2;
+/** Fractions of the full pixel ratio the governor may use while animating (the result never drops below 1). */
+export const QUALITY_STEPS = Object.freeze([1, 0.75, 0.625, 0.5]);
+/** At full resolution a frame that arrives later than this after the previous one counts as slow (60 Hz = 16.7 ms). */
+export const SLOW_GAP_MS = 24;
+/** Below full resolution only frames later than this count as slow: further steps are taken to hold 30 fps, not 60. */
+export const DEEP_SLOW_GAP_MS = 36;
+/** A frame this close to the previous one was on time for a 60 Hz display (needed to step back up). */
+export const FAST_GAP_MS = 20;
+/** Frames further apart than this do not belong to one animation (a pause, a simulation run). */
+export const ANIMATION_GAP_MS = 260;
+/** Frames looked at per decision. */
+export const QUALITY_WINDOW = 12;
+/** After the last frame of an animation the canvas is redrawn at full resolution this much later. */
+export const IDLE_RESTORE_MS = 160;
+
+/**
+ * The quality governor (pure: no DOM, no clock of its own). Feed it the timestamp of every frame of an animation;
+ * it answers with the index into QUALITY_STEPS to use from the next frame on.
+ *   - QUALITY_WINDOW consecutive frames with too many slow ones  -> one step down. At full resolution "slow" is
+ *     later than SLOW_GAP_MS and two thirds of the window must be slow (the first step is taken once 60 fps is out
+ *     of reach: it costs little sharpness on a dense screen). Below full resolution "slow" is later than
+ *     DEEP_SLOW_GAP_MS and one third is enough (deeper steps are only taken to hold 30 fps)
+ *   - a long run of windows in which nearly every frame was within FAST_GAP_MS  -> one step up, on probation: if that
+ *     turns out slow again the governor steps back down and waits twice as long before the next attempt
+ *   - maxStep limits how far it may go (the renderer passes the last step that still has >= 1 device px per CSS px)
+ */
+export function createQualityGovernor(opts) {
+  const o = opts || {};
+  const slowGap = o.slowGapMs > 0 ? o.slowGapMs : SLOW_GAP_MS;
+  const deepGap = o.deepSlowGapMs > 0 ? o.deepSlowGapMs : DEEP_SLOW_GAP_MS;
+  const fastGap = o.fastGapMs > 0 ? o.fastGapMs : FAST_GAP_MS;
+  const animGap = o.animationGapMs > 0 ? o.animationGapMs : ANIMATION_GAP_MS;
+  const win = o.window > 0 ? o.window : QUALITY_WINDOW;
+  const baseRaise = o.raiseAfter > 0 ? o.raiseAfter : 180;
+  let step = 0;
+  let last = -1;
+  let animating = false;
+  let n = 0;
+  let slow = 0;
+  let fast = 0;
+  let good = 0;        // consecutive on-time windows at the current (reduced) step
+  let raiseAfter = baseRaise;
+  let probation = 0;   // frames left in which a slow window after a raise doubles the wait
+  function clearWindow() {
+    n = 0;
+    slow = 0;
+    fast = 0;
+  }
+  return {
+    get step() { return step; },
+    /** True when the last frame followed another one closely enough to belong to the same animation. */
+    get animating() { return animating; },
+    /** Forget the running animation (the next frame starts a new measurement); the step is kept. */
+    pause() {
+      last = -1;
+      animating = false;
+      clearWindow();
+    },
+    reset() {
+      step = 0;
+      last = -1;
+      animating = false;
+      good = 0;
+      raiseAfter = baseRaise;
+      probation = 0;
+      clearWindow();
+    },
+    /** t = frame timestamp (ms), maxStep = lowest quality allowed. Returns the step to use next. */
+    frame(t, maxStep) {
+      const cap = maxStep >= 0 ? maxStep : QUALITY_STEPS.length - 1;
+      if (step > cap) step = cap;
+      const gap = last < 0 ? -1 : t - last;
+      last = t;
+      if (gap < 0 || gap > animGap) {
+        animating = false;
+        clearWindow();
+        return step;
+      }
+      animating = true;
+      n++;
+      if (gap > (step === 0 ? slowGap : deepGap)) slow++;
+      if (gap <= fastGap) fast++;
+      if (probation > 0) probation--;
+      if (n < win) return step;
+      // Full resolution is given up when two thirds of the frames miss 60 Hz; a reduced step is given up as soon as
+      // one third of them miss 30 Hz.
+      const wasSlow = step === 0 ? slow * 3 >= n * 2 : slow * 3 >= n;
+      const wasFast = fast * 6 >= n * 5;
+      clearWindow();
+      if (wasSlow) {
+        good = 0;
+        if (step < cap) {
+          step++;
+          if (probation > 0) raiseAfter = Math.min(raiseAfter * 2, baseRaise * 16);
+          probation = 0;
+        }
+      } else if (wasFast && step > 0) {
+        good += win;
+        if (good >= raiseAfter) {
+          good = 0;
+          step--;
+          probation = win * 4;
+        }
+      } else good = 0;
+      return step;
+    },
+  };
+}
 
 export function createRenderer(opts) {
   const canvas = opts.canvas;
@@ -32,9 +160,12 @@ export function createRenderer(opts) {
   const camera = createCamera();
   const staticCanvas = document.createElement('canvas');
   const staticCtx = staticCanvas.getContext('2d', { alpha: false });
+  let sceneCanvas = null; // created the first time a static overlay part is on
+  let sceneCtx = null;
   const frame = createFrame();
   const tracker = createAssignmentTracker();
-  const stats = { frames: 0, staticDraws: 0, markers: 0, lastMs: 0, overlayErrors: 0 };
+  const governor = createQualityGovernor();
+  const stats = { frames: 0, staticDraws: 0, sceneDraws: 0, markers: 0, lastMs: 0, overlayErrors: 0, quality: 1, qualityChanges: 0, skipped: 0 };
 
   let width = 0;
   let height = 0;
@@ -42,6 +173,15 @@ export function createRenderer(opts) {
   let dirty = false;
   let rafId = 0;
   let staticKey = '';
+  let sceneKeys = [];      // [overlay def, key, overlay def, key, ...] the scene layer was built from
+  let sceneValid = false;
+  let quality = 0;         // index into QUALITY_STEPS in use
+  let qualityFloor = Number.isFinite(opts.qualityFloor) ? Math.max(0, Math.min(QUALITY_STEPS.length - 1, Math.floor(opts.qualityFloor))) : QUALITY_STEPS.length - 1;
+  let idleTimer = 0;
+  let hidden = typeof document !== 'undefined' && document.hidden === true;
+  let lastState = null;    // store state of the last drawn frame
+  let lastCamVersion = -1;
+  let forced = true;       // something other than the store asked for a frame
   let autoFit = true; // the camera follows fit requests until the user pans / zooms by hand
   let fitMode = 'play';
   let orientation = 'right';
@@ -49,6 +189,7 @@ export function createRenderer(opts) {
   let designAsg = null;
   let destroyed = false;
   const tmp = { x: 0, y: 0 };
+  const scratchParts = [];
 
   const view = {
     camera,
@@ -78,9 +219,20 @@ export function createRenderer(opts) {
     return performance.now();
   }
 
+  function schedule() {
+    if (!rafId && !destroyed && !hidden) rafId = requestAnimationFrame(tick);
+  }
+
   function requestRender() {
     dirty = true;
-    if (!rafId && !destroyed) rafId = requestAnimationFrame(tick);
+    forced = true;
+    schedule();
+  }
+
+  /** The store changed: a frame is needed only if the state object really is a different one. */
+  function stateChanged() {
+    dirty = true;
+    schedule();
   }
 
   function targetFor(mode, rotation) {
@@ -111,14 +263,37 @@ export function createRenderer(opts) {
     return true;
   }
 
-  /** Resize the backing store to the element's CSS size x devicePixelRatio. */
+  function fullRatio() {
+    return Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1);
+  }
+
+  /** Lowest quality step allowed: it must leave one device pixel per CSS pixel and respect setQualityFloor(). */
+  function maxQualityStep() {
+    const full = fullRatio();
+    let m = 0;
+    for (let i = 1; i < QUALITY_STEPS.length && i <= qualityFloor; i++) if (full * QUALITY_STEPS[i] >= 1) m = i;
+    return m;
+  }
+
+  /**
+   * How far the governor may lower the resolution while animating: an index into QUALITY_STEPS
+   * (0 = never, always full resolution; default = the last step).
+   */
+  function setQualityFloor(step) {
+    const f = Math.max(0, Math.min(QUALITY_STEPS.length - 1, Math.floor(Number.isFinite(step) ? step : QUALITY_STEPS.length - 1)));
+    qualityFloor = f;
+    if (quality > maxQualityStep()) setQuality(maxQualityStep());
+  }
+
+  /** Resize the backing store to the element's CSS size x devicePixelRatio x the current quality step. */
   function resize() {
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
-    const d = Math.min(2, window.devicePixelRatio || 1);
+    const d = Math.max(Math.min(1, fullRatio()), fullRatio() * QUALITY_STEPS[quality]);
     if (w === width && h === height && d === dpr) return false;
     const first = width === 0;
+    const sized = w !== width || h !== height;
     width = w;
     height = h;
     dpr = d;
@@ -126,7 +301,20 @@ export function createRenderer(opts) {
     canvas.height = Math.round(h * d);
     staticCanvas.width = canvas.width;
     staticCanvas.height = canvas.height;
+    if (sceneCanvas) {
+      sceneCanvas.width = canvas.width;
+      sceneCanvas.height = canvas.height;
+    }
     staticKey = '';
+    sceneValid = false;
+    stats.quality = QUALITY_STEPS[quality];
+    forced = true;
+    if (!sized) {
+      // Only the resolution changed (quality step): the camera and the fit stay exactly as they are.
+      dirty = true;
+      schedule();
+      return true;
+    }
     camera.setViewport(w, h);
     const want = resolveOrientation(store.getState().ui.fieldOrientation, w, h);
     if (first || want !== orientation) {
@@ -246,39 +434,98 @@ export function createRenderer(opts) {
     view.dpr = dpr;
 
     const key = `${camera.version}|${width}|${height}|${dpr}|${view.losX}|${view.firstDownX}`;
+    let fieldChanged = false;
     if (key !== staticKey) {
       staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawField(staticCtx, camera, { width, height, losX: view.losX, firstDownX: view.firstDownX });
       staticKey = key;
       stats.staticDraws++;
+      fieldChanged = true;
     }
+    // Scene layer: the field plus the static part of the enabled 'under' overlays (zone shapes, route paths ...).
+    const parts = staticOverlayParts(view, 'under', scratchParts);
+    let base = staticCanvas;
+    if (parts.length > 0) {
+      let same = sceneValid && !fieldChanged && sceneKeys.length === parts.length;
+      for (let i = 0; same && i < parts.length; i++) if (sceneKeys[i] !== parts[i]) same = false;
+      if (!same) {
+        if (!sceneCanvas) {
+          sceneCanvas = document.createElement('canvas');
+          sceneCtx = sceneCanvas.getContext('2d', { alpha: false });
+          sceneCanvas.width = canvas.width;
+          sceneCanvas.height = canvas.height;
+        }
+        sceneCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sceneCtx.drawImage(staticCanvas, 0, 0);
+        sceneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawStaticOverlays(sceneCtx, view, parts, onOverlayError);
+        sceneKeys = parts.slice();
+        sceneValid = true;
+        stats.sceneDraws++;
+      }
+      base = sceneCanvas;
+    } else sceneValid = false;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(staticCanvas, 0, 0);
+    ctx.drawImage(base, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawOverlays(ctx, view, 'under', onOverlayError);
+    drawOverlays(ctx, view, 'under', onOverlayError, SKIP_STATIC);
     stats.markers = drawPlayers(ctx, view);
     drawBall(ctx, view);
     drawOverlays(ctx, view, 'over', onOverlayError);
     stats.frames++;
     stats.lastMs = now() - t0;
+    lastState = state;
+    lastCamVersion = camera.version;
+    forced = false;
+  }
+
+  /** Switch the backing store to a quality step (0 = full). Returns true when it changed. */
+  function setQuality(step) {
+    const q = Math.max(0, Math.min(maxQualityStep(), step));
+    if (q === quality) return false;
+    quality = q;
+    stats.qualityChanges++;
+    return resize();
+  }
+
+  function restoreQuality() {
+    idleTimer = 0;
+    governor.pause();
+    if (destroyed || quality === 0) return;
+    setQuality(0);
   }
 
   function tick(t) {
     rafId = 0;
-    if (destroyed) return;
+    if (destroyed || hidden) return;
     const animating = camera.update(t);
     if (animating) dirty = true;
     if (dirty && width > 0) {
       dirty = false;
-      draw(t);
+      // A dispatch that left the state object, the camera and the overlay registry untouched changes no pixel.
+      if (!forced && !animating && store.getState() === lastState && camera.version === lastCamVersion) stats.skipped++;
+      else {
+        // Quality: an animation that started at full resolution drops to the step the governor settled on as soon
+        // as a second frame follows the first; IDLE_RESTORE_MS after the last frame the picture is redrawn sharp.
+        const step = governor.frame(t, maxQualityStep());
+        if (governor.animating && step !== quality) {
+          setQuality(step);
+          dirty = false;
+        }
+        draw(t);
+        if (quality !== 0) {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(restoreQuality, IDLE_RESTORE_MS);
+        }
+      }
     }
-    if (animating || dirty) rafId = requestAnimationFrame(tick);
+    if (animating || dirty) schedule();
   }
 
   // ---- wiring ---------------------------------------------------------------------------------------------
 
   const unsub = [];
-  unsub.push(store.subscribe(() => requestRender()));
+  unsub.push(store.subscribe(() => stateChanged()));
   unsub.push(store.subscribe((s) => s.ui.fieldOrientation, () => applyOrientation(true)));
   // A new formation / ball spot / defense package re-frames the play while auto-fit is on.
   unsub.push(store.subscribe((s) => [s.play.situation.losX, s.play.situation.ballY, s.play.offense.formationId, s.play.defense.personnel], () => {
@@ -293,13 +540,37 @@ export function createRenderer(opts) {
   }
   const onWinResize = () => resize();
   window.addEventListener('resize', onWinResize);
+  // Rotating a phone: some browsers deliver `orientationchange` before the layout has its new size, so measure
+  // again on the next frame as well (resize() is a no-op when nothing changed).
+  const onOrientation = () => {
+    resize();
+    requestAnimationFrame(() => { if (!destroyed) resize(); });
+  };
+  window.addEventListener('orientationchange', onOrientation);
+  // Hidden page (tab in the background, screen off): no frame is scheduled and a pending one is cancelled; what was
+  // asked for meanwhile is drawn once when the page is shown again.
+  const onVisibility = () => {
+    hidden = document.hidden === true;
+    if (hidden) {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      governor.pause();
+    } else {
+      resize();
+      requestRender();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
   resize();
 
   function destroy() {
     destroyed = true;
     if (rafId) cancelAnimationFrame(rafId);
+    if (idleTimer) clearTimeout(idleTimer);
     if (ro) ro.disconnect();
     window.removeEventListener('resize', onWinResize);
+    window.removeEventListener('orientationchange', onOrientation);
+    document.removeEventListener('visibilitychange', onVisibility);
     for (let i = 0; i < unsub.length; i++) unsub[i]();
   }
 
@@ -312,6 +583,13 @@ export function createRenderer(opts) {
 
   /** Draw immediately (used once at boot and by tests so a frame exists without waiting for rAF). */
   function renderNow() {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = 0;
+    governor.pause();
+    if (quality !== 0) {
+      quality = 0;
+      stats.qualityChanges++;
+    }
     resize();
     dirty = false;
     camera.update(now());
@@ -320,8 +598,10 @@ export function createRenderer(opts) {
 
   return {
     canvas, camera, view, stats,
-    requestRender, renderNow, resize, fit, zoomBy, setInsets, userMoved, worldToClient, destroy,
+    requestRender, renderNow, resize, fit, zoomBy, setInsets, userMoved, worldToClient, destroy, setQualityFloor,
     get orientation() { return orientation; },
+    get pixelRatio() { return dpr; },
+    get hidden() { return hidden; },
     get autoFit() { return autoFit; },
   };
 }

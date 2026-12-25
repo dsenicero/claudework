@@ -355,6 +355,12 @@ export const OFF_ROUTE_SEEN_YD = 1.5;
 /** A defender this far (yd) behind the rush line is a rusher for the lane model whatever his momentary velocity. */
 export const RUSH_DEEP_YD = 1.0;
 
+/** Time constant (s) of the drift he credits a defender with while he WAITS for a route to break (a dropper settles). */
+export const WAIT_CARRY_TAU = 0.6;
+// Seconds the quarterback would still wait before starting this throw (a route whose break is further away than he
+// can anticipate): set by evaluateTarget around the catch-point / defender scans, 0 otherwise.
+let WAIT = 0;
+
 function projectReceiver(world, receiverIdx, ahead) {
   let x;
   let y;
@@ -416,7 +422,7 @@ function solveCatchPoint(world, q, receiverIdx, type, fixedTime, windup) {
     if (dist > MAX_LEAD_DIST) dist = MAX_LEAD_DIST;
     t = fixedTime > 0 ? fixedTime : flightTime(dist, type, q.d, world.P);
     if (!(t < MAX_LEAD_SEC)) t = MAX_LEAD_SEC;
-    projectReceiver(world, receiverIdx, windup + t);
+    projectReceiver(world, receiverIdx, windup + WAIT + t);
   }
   const dx = SOL.x - q.x;
   const dy = SOL.y - q.y;
@@ -485,6 +491,7 @@ function scanDefenders(world, q, cx, cy, rx, ry, pre, flight, breakAhead) {
   const shown = !OMNI && qs.committed && qs.windupTotal > pre ? qs.windupTotal - pre : 0;
   let reactLeft = DEFENDER_REACT_SEC - WINDUP_READ_FRAC * shown;
   if (reactLeft < 0) reactLeft = 0;
+  const waitCarry = WAIT > 0 ? WAIT_CARRY_TAU * (1 - Math.exp(-WAIT / WAIT_CARRY_TAU)) : 0;
   let best = Infinity;
   let bestIdx = -1;
   let second = Infinity;
@@ -508,7 +515,9 @@ function scanDefenders(world, q, cx, cy, rx, ry, pre, flight, breakAhead) {
     const sp = Math.sqrt(vx * vx + vy * vy);
     // He reads the passer: the throwing motion and the eyes are public, so part of the windup
     // (WINDUP_READ_FRAC) already counts as his break; until then he carries his perceived velocity.
-    const carry = (1 - WINDUP_READ_FRAC) * pre + reactLeft;
+    // (while he waits for a break the defender has nothing to break on: he keeps doing what he is doing, and a
+    // drop or a drift runs out - WAIT_CARRY_TAU)
+    const carry = (1 - WINDUP_READ_FRAC) * pre + reactLeft + waitCarry;
     let px = DX[i] + vx * carry;
     let py = DY[i] + vy * carry;
     // A defender drifting AWAY from the spot gets no credit for the yards he is about to give up (he may already
@@ -880,6 +889,14 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   const rsp = Math.sqrt(REC.vx * REC.vx + REC.vy * REC.vy);
   const lookAng = Math.atan2(ry - q.y, rx - q.x);
   loadDefenders(world, q, lookAng, hurry > 0 ? Math.round(hurry * 5) : 0);
+  // A route whose break is further off than he can anticipate is not thrown now: what he judges is the throw he
+  // WOULD make on time (the ball leaving `lead` before the break). The receiver is projected through the break and
+  // the defenders are given only their present drift for the wait - they cannot break on a ball that is not coming.
+  const plan = planOf(world);
+  const lead = num(q.d.anticipationLead, 0.15) * (0.4 + 1.2 * (plan ? num(plan.anticipation, 0.5) : 0.5));
+  const prevWait = WAIT;
+  WAIT = ROUTE.preBreak && ROUTE.onRoute && ROUTE.breakIn > lead ? ROUTE.breakIn - (lead >= MIN_ANTICIPATION_SEC ? lead : 0) : 0;
+  const waited = WAIT;
 
   // --- trajectory ---------------------------------------------------------------------------------------------------
   // Default: the flattest ball he can throw there. Alternatives are tried only when the geometry asks for them:
@@ -1068,7 +1085,7 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   if (SCAN.idx >= 0) {
     // The longer the look-ahead (rest of the windup + flight), the less a projected margin is worth: a defender
     // "2 yd away at arrival" on a 1.5 s projection is in the play, on a 0.6 s projection he is not.
-    const horizon = WINDUP_READ_FRAC * windup + flight;
+    const horizon = WINDUP_READ_FRAC * windup + flight + waited;
     const there = clamp01(1 - projSep / (2.5 + HORIZON_RISK_YD_PER_SEC * (horizon > 0.7 ? horizon - 0.7 : 0)));
     const pos = SCAN.relU > 0.5 ? 0.34 : SCAN.relU > -0.5 ? 0.16 : 0.07;
     // (squared: a defender projected a step and a half off the ball at arrival is a breakup threat at most -
@@ -1173,8 +1190,6 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
     pushReason(o, 'low_completion');
   }
   // Anticipation: the ball must be on its way before the break. Only as early as his rating and the plan allow.
-  const plan = planOf(world);
-  const lead = num(q.d.anticipationLead, 0.15) * (0.4 + 1.2 * (plan ? num(plan.anticipation, 0.5) : 0.5));
   const preBreak = ROUTE.preBreak && ROUTE.onRoute;
   const anticipationAllowed = preBreak && lead >= MIN_ANTICIPATION_SEC && ROUTE.breakIn <= lead;
   let open = geomOpen;
@@ -1255,6 +1270,8 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   o.needSep = TH.needSep;
   o.needComp = TH.needComp;
   o.maxInt = TH.maxInt;
+  o.wait = waited;
+  WAIT = prevWait;
   OMNI = prevOmni;
   return o;
 }

@@ -1,7 +1,9 @@
 // GRIDIRON LAB - Monte Carlo batch worker (docs/UI_GUIDE.md section 9.7).
 //
-// scripts/build.mjs bundles this file separately and embeds it in index.html as
-// <script type="text/plain" id="gl-worker-batch">. src/ui/batchClient.js starts it from a Blob URL.
+// scripts/build.mjs adds this file to the app's own module registry (ONE copy of the engine in index.html) and
+// leaves an empty <script type="text/plain" id="gl-worker-batch"> placeholder whose textContent, in the running page,
+// is "self.__GL_ENTRY='gl-worker-batch';" + the main script. src/ui/batchClient.js starts that text from a Blob URL;
+// inside the worker the bundle evaluates only this module and what it imports (no UI module runs).
 // The worker only forwards to src/analysis/montecarlo.js runBatch: the same function the main-thread fallback uses,
 // so a batch gives identical rows wherever it runs (integrity rule 12: statistics come from completed simulations).
 //

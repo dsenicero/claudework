@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tokenize, analyzeModule, BuildError, stripCommentLines } from '../../scripts/build.mjs';
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
+import { tokenize, analyzeModule, BuildError, stripCommentLines, minifyJs, REPO_ROOT } from '../../scripts/build.mjs';
 
 const kinds = (src) => tokenize(src).tokens.map((t) => `${t.type}:${t.value}`);
 const idents = (src) => tokenize(src).tokens.filter((t) => t.type === 'id').map((t) => t.value);
@@ -164,4 +167,84 @@ test('stripCommentLines: only whole-line comments and blank lines go, multi-line
     '// still inside the string \\',
     'y";',
   ].join('\n'));
+});
+
+test('minifyJs: comments and layout go; strings, templates, regex literals and line breaks that matter stay', () => {
+  const src = [
+    '#!/usr/bin/env node',
+    '// header',
+    'const a = 1; // trailing',
+    '',
+    '  /* block',
+    '     comment */ const b = a /* inline */ + 2;',
+    'const t = `line1',
+    '   // not a comment ${ a + /* real comment */ b } /* text */',
+    '  line3`;',
+    'const s = "x //  y  /* z */";',
+    "const q = 'it\\'s  // fine';",
+    'const re = /\\/\\/ [/*] "/g, d = a / b / 2; // tail',
+    'const u = a + +b - -a, v = a++ + b, w = a - --b;',
+    'function f ( x , y ) { return x',
+    '    + y }',
+    'let g = a',
+    '(function () { globalThis.__iife = 1; })()',
+    'if (a) /x/.test(s); else { g = [ 1 , 2 ] ; }',
+    'const obj = { get value ( ) { return 1 } , in : 2 };',
+    'const tight = a in obj ? typeof a : void 0;',
+    'label: for (const k of [1]) { continue label }',
+    'const r2 = a++ / 2, r3 = (a) / 2 / 1;',
+    'globalThis.__out = [a, b, t, s, q, re.source, d, u, v, w, f(1, 2), obj.value, tight, r2, r3];',
+  ].join('\n');
+  const out = minifyJs(src);
+  // Nothing outside a token may survive as a comment, and no line keeps its indentation.
+  assert.ok(!out.includes('header') && !out.includes('trailing') && !out.includes('inline') && !out.includes('real comment') && !out.includes('tail'));
+  assert.ok(out.includes('   // not a comment ${') && out.includes('} /* text */\n  line3`'), 'template text is untouched');
+  assert.ok(out.includes('"x //  y  /* z */"') && out.includes("'it\\'s  // fine'") && out.includes('/\\/\\/ [/*] "/g'));
+  assert.ok(out.includes('a+ +b- -a') === false && out.includes('a + +b - -a'), 'operators are never fused');
+  assert.ok(out.includes('function f(x,y){return x\n+ y}'));
+  assert.ok(out.includes('let g = a\n(function(){'), 'a line break that matters to the parser is kept as a line break');
+  assert.ok(out.length < src.length * 0.8);
+  assert.equal(minifyJs(out), out, 'idempotent');
+  // Same tokens, and the same behaviour (`let g = a(function...)()` throws in both: a is not a function).
+  const sig = (code) => tokenize(code).tokens.map((t) => `${t.type}:${t.value}`).join('\n');
+  assert.equal(sig(out), sig(src));
+  const run = (code) => {
+    const ctx = vm.createContext({});
+    let threw = null;
+    try { vm.runInContext(code.replace(/^#!.*/, '').replace('let g = a\n(function', 'let g = a;\n(function'), ctx); } catch (err) { threw = String(err); }
+    return JSON.stringify([threw, ctx.__out, ctx.__iife]);
+  };
+  assert.equal(run(out), run(src));
+  assert.notEqual(JSON.parse(run(src))[1], undefined);
+  assert.equal(minifyJs(''), '');
+  assert.equal(minifyJs('  // only a comment\n'), '');
+});
+
+test('minifyJs: every module under src/ round-trips (same token sequence) and still parses as a module body', async () => {
+  const files = [];
+  const walk = async (dir) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(f);
+      else if (e.name.endsWith('.js')) files.push(f);
+    }
+  };
+  await walk(path.join(REPO_ROOT, 'src'));
+  assert.ok(files.length > 100);
+  let before = 0;
+  let after = 0;
+  for (const f of files) {
+    const src = await readFile(f, 'utf8');
+    const out = minifyJs(src, f); // throws BuildError when the token sequence differs
+    before += src.length;
+    after += out.length;
+    // Strip module syntax the same way the bundler does, then let V8 parse the result.
+    const m = analyzeModule(out, f);
+    let body = '';
+    let pos = 0;
+    for (const e of m.edits.slice().sort((x, y) => x.start - y.start)) { body += out.slice(pos, e.start); pos = e.end; }
+    body += out.slice(pos);
+    assert.doesNotThrow(() => new vm.Script(`(function(){${body}\n})`, { filename: f }), `${f} parses after minifying`);
+  }
+  assert.ok(after < before * 0.8, `minified ${after} of ${before} characters`);
 });

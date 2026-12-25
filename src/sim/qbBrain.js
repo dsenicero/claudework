@@ -82,6 +82,9 @@ export const EYE_FIXED_SEC = 0.06;
 export const EYE_SEC_PER_RAD = 0.2;
 /** Free rushers: he sees them inside this angle (rad) of his eyes; outside it he only FEELS them up close. */
 export const RUSH_SEE_ANGLE = 1.3;
+/** ... but only this far (rad) on his BLIND side: he stands side-on to throw (right-handed: his back is to his left),
+ * so a rusher coming round that edge is out of his picture much sooner than one off his front shoulder. */
+export const BLIND_SIDE_SEE_ANGLE = 0.85;
 /** Felt pressure ramps from 0 at this distance (yd) to 1 at the near distance. */
 export const FEEL_FAR = 7;
 export const FEEL_NEAR = 1.5;
@@ -92,7 +95,7 @@ export const ESCAPE_MIN_ETA_SEC = 0.55;
 /** He gives up on the play (escape / outlet / throwaway) when the free rusher is, by his own feel, this much more than his release time away (s). */
 export const BAIL_MARGIN_SEC = 0.12;
 /** ... and he takes off, when there is somewhere to run, with this much margin (s). */
-export const ESCAPE_MARGIN_SEC = 0.22;
+export const ESCAPE_MARGIN_SEC = 0.4;
 /** He stays on his first read while its break is no further away than this (s); later reads get 0.5 s. */
 export const FIRST_READ_PATIENCE_SEC = 1.8;
 /** A blocked lane to a receiver whose break is further away than this (s) is not judged yet. */
@@ -699,8 +702,8 @@ const FREE_MEMORY_TICKS = 15;
 export const ETA_ERR_BASE = 0.1;
 export const ETA_ERR_GAIN = 0.25;
 /** A rusher he cannot see is felt only inside 1.2 + this x pocket sense yd (blind side). */
-export const BLIND_FEEL_BASE = 1.5;
-export const BLIND_FEEL_GAIN = 4.5;
+export const BLIND_FEEL_BASE = 1.0;
+export const BLIND_FEEL_GAIN = 2.5;
 
 // What he sees and feels of the rush. Everything here is his own reaction-delayed observation (position, velocity
 // and the "locked up with a blocker / on the ground" body language through perception.observeFlags): he has no
@@ -730,7 +733,7 @@ function feelPressure(world) {
     let off = Math.atan2(dy, dx) - look;
     while (off > Math.PI) off -= 2 * Math.PI;
     while (off < -Math.PI) off += 2 * Math.PI;
-    const visible = Math.abs(off) <= RUSH_SEE_ANGLE;
+    const visible = off <= BLIND_SIDE_SEE_ANGLE && off >= -RUSH_SEE_ANGLE; // (+off = to his left)
     if (!visible && dist > feelRange) continue; // blind side: he does not know yet
     const dull = visible ? 1 : 0.6 + 0.4 * sense;
     if (flags & FLAG_ENGAGED) {
@@ -1582,7 +1585,113 @@ function tryHot(world) {
 // Scramble / bail-out
 // ---------------------------------------------------------------------------------------------------------------------
 
-// Best direction to run: clearance from perceived defenders 4 yd out, plus forward progress. Writes SPOT.
+/** Escape model: seconds of running he looks ahead, in steps, when he judges whether a lane gets him out. */
+export const ESCAPE_LOOK_SEC = 1.25;
+/** Time constant (s) of his own acceleration and of the pursuit he assumes when he judges an escape lane. */
+export const ESCAPE_ACCEL_TAU = 0.45;
+/** Top speed (yd/s) he assumes a pursuer reaches (he cannot know a rusher's rating); a defender seen faster keeps his speed. */
+export const ESCAPE_PURSUIT_SPEED = 8;
+/** A pursuer needs to be this close (yd) to get a hand on him. */
+export const ESCAPE_REACH_YD = 1.1;
+
+// Yards covered after t seconds when going from speed v0 to top speed vmax with time constant tau.
+function runDist(t, v0, vmax, tau) {
+  return vmax * t - (vmax - v0) * tau * (1 - Math.exp(-t / tau));
+}
+
+// How safely can he run along the unit direction (ux, uy)? For each defender he perceives (delayed observation):
+// the yards by which that defender FAILS to reach him at the worst moment of the next ESCAPE_LOOK_SEC, the defender
+// turning from the velocity he was seen with and chasing at the generic pursuit speed. Locked-up defenders are
+// bodies to run around. Negative = somebody gets there. This is a race he estimates from positions and velocities,
+// never from ratings or from the rush plan.
+function escapeMargin(world, ux, uy) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  if (ESC_TICK !== world.tick || ESC_WORLD !== world) loadEscapePicture(world);
+  const vmax = p.d.maxSpeed;
+  let v0 = p.vx * ux + p.vy * uy;
+  if (v0 < 0) v0 = 0;
+  let worst = 9;
+  for (let step = 1; step <= 5; step++) {
+    const t = (ESCAPE_LOOK_SEC * step) / 5;
+    const s = runDist(t, v0, vmax, ESCAPE_ACCEL_TAU);
+    const px = p.x + ux * s;
+    const py = p.y + uy * s;
+    for (let k = 0; k < ESC_N; k++) {
+      const dx = px - ESC_X[k];
+      const dy = py - ESC_Y[k];
+      const d = Math.sqrt(dx * dx + dy * dy);
+      let m;
+      if (ESC_ENG[k] === 1) {
+        m = d - 1.3; // a body (and his blocker) in the way; he may come off, which the next look will show
+      } else {
+        const sp = ESC_SP[k];
+        let toward = d > 1e-6 ? (ESC_VX[k] * dx + ESC_VY[k] * dy) / d : 0;
+        // a defender running the wrong way has to turn first
+        const turn = sp > 1 && toward < 0.5 * sp ? 0.25 * (1 - toward / sp) : 0;
+        const run = t - turn;
+        const top = sp > ESCAPE_PURSUIT_SPEED ? sp : ESCAPE_PURSUIT_SPEED;
+        // what he sees is a reaction time old: a rusher already coming is assumed to be at least at the generic
+        // closing speed by now (the same floor his feel for the rush uses)
+        if (toward > 1 && toward < FEEL_GENERIC_CLOSE) toward = FEEL_GENERIC_CLOSE;
+        m = d - ESCAPE_REACH_YD - (run > 0 ? runDist(run, toward > 0 ? toward : 0, top, ESCAPE_ACCEL_TAU) : 0);
+      }
+      if (m < worst) worst = m;
+    }
+  }
+  return worst;
+}
+
+// The defenders he knows about for the race above, gathered once per tick: those in front of his eyes
+// (RUSH_SEE_ANGLE) and those close enough behind him to be felt (the blind-side range of feelPressure). A rusher he
+// neither sees nor feels is not in the picture - he can run straight into him.
+const ESC_X = new Float64Array(16);
+const ESC_Y = new Float64Array(16);
+const ESC_VX = new Float64Array(16);
+const ESC_VY = new Float64Array(16);
+const ESC_SP = new Float64Array(16);
+const ESC_ENG = new Int8Array(16);
+let ESC_N = 0;
+let ESC_TICK = -1;
+let ESC_WORLD = null;
+
+function loadEscapePicture(world) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const look = Math.atan2(q.lookY - p.y, q.lookX - p.x);
+  const feelRange = BLIND_FEEL_BASE + BLIND_FEEL_GAIN * clamp01(num(p.d.pocketSense, 0.5));
+  ESC_N = 0;
+  ESC_TICK = world.tick;
+  ESC_WORLD = world;
+  for (let i = OFFENSE_COUNT; i < world.players.length && ESC_N < 16; i++) {
+    const flags = observeFlags(world, q.idx, i);
+    if (flags & FLAG_DOWN) continue;
+    seeDefender(world, i, KEY);
+    const dx = KEY.x - p.x;
+    const dy = KEY.y - p.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > 196) continue;
+    let off = Math.atan2(dy, dx) - look;
+    while (off > Math.PI) off -= 2 * Math.PI;
+    while (off < -Math.PI) off += 2 * Math.PI;
+    if ((off > BLIND_SIDE_SEE_ANGLE || off < -RUSH_SEE_ANGLE) && d2 > feelRange * feelRange) continue;
+    const k = ESC_N++;
+    ESC_X[k] = KEY.x;
+    ESC_Y[k] = KEY.y;
+    ESC_VX[k] = KEY.vx;
+    ESC_VY[k] = KEY.vy;
+    ESC_SP[k] = Math.sqrt(KEY.vx * KEY.vx + KEY.vy * KEY.vy);
+    ESC_ENG[k] = flags & FLAG_ENGAGED ? 1 : 0;
+  }
+}
+
+/** A scrambling quarterback does not retreat deeper than this behind the line (yd). */
+export const SCRAMBLE_MAX_DEPTH = 12;
+/** After this long (s) behind the line on a scramble he gets rid of the ball or turns upfield with what he has. */
+export const SCRAMBLE_MAX_SEC = 4;
+
+// Best direction to run: the lane with the most room in the race above, plus forward progress. Writes SPOT
+// (clear = the escape margin of the chosen lane, yd).
 function pickRunLane(world, forwardOnly) {
   const q = world.qb;
   const p = world.players[q.idx];
@@ -1591,11 +1700,12 @@ function pickRunLane(world, forwardOnly) {
     const ang = a * (forwardOnly ? 0.33 : 0.52);
     const ux = Math.cos(ang);
     const uy = Math.sin(ang);
-    const x = p.x + ux * 4;
     const y = p.y + uy * 4;
     if (y < 1.5 || y > FIELD.WIDTH - 1.5) continue;
-    const c = clearanceAt(world, x, y, 0.45, -1);
-    const s = Math.min(c, 6) + 1.6 * ux - 0.15 * Math.abs(a);
+    // he gives ground to get out of the pocket, not to run away from the play: no deeper than SCRAMBLE_MAX_DEPTH
+    if (ux < 0 && p.x + ux * 4 < world.losX - SCRAMBLE_MAX_DEPTH) continue;
+    const c = escapeMargin(world, ux, uy);
+    const s = (c > 3 ? 3 : c) + 0.9 * ux - 0.08 * Math.abs(a);
     if (s > best) {
       best = s;
       SPOT.x = p.x + ux * 8;
@@ -1606,11 +1716,12 @@ function pickRunLane(world, forwardOnly) {
   return best;
 }
 
-// Is running a real option? Speed against the generic pursuit he assumes, and grass to run into.
+// Is running a real option? Only when he judges that a lane gets him clear of everybody he can see (a slow
+// quarterback needs more room in the race).
 function canScramble(world) {
   const p = world.players[world.qb.idx];
   pickRunLane(world, false);
-  const need = 2.2 + 1.2 * clamp01((9 - p.d.maxSpeed) / 2); // a slow quarterback needs a much bigger crease
+  const need = 0.25 + 1.0 * clamp01((9 - p.d.maxSpeed) / 2);
   if (SPOT.clear < need) return false;
   // A rusher about to arrive: only quick feet get him out (agility shortens what he needs).
   const f = world.qb.felt;
@@ -1784,8 +1895,34 @@ function scrambleUpdate(world) {
       }
     }
   }
-  // He has run as far as this gets him: a defender is about to catch him behind the line.
-  if (f.idx >= 0 && world.tick - q.scrambleTick > 24 && f.eta < p.d.releaseTime + 0.3 && f.eta > p.d.releaseTime * 0.8) {
+  // He has run as far as this gets him: the race for the lane he is running in is lost by his own estimate (the
+  // pursuer's speed against his own, both as he perceives them - a rusher trailing a faster quarterback is not a
+  // reason to give the play up).
+  let caught = false;
+  if ((world.tick - q.scrambleTick) * DT > SCRAMBLE_MAX_SEC) {
+    // out of time: nothing has come open and he is still behind the line
+    if (commitThrowaway(world, `nobody has come open ${r1((world.tick - q.scrambleTick) * DT)}s into the scramble`)) return;
+    pickRunLane(world, true);
+    q.runX = SPOT.x;
+    q.runY = SPOT.y;
+    q.runTick = world.tick + RUN_COMMIT_TICKS;
+  } else if (f.idx >= 0 && world.tick - q.scrambleTick > 6 && world.tick % 3 === 0) {
+    const rx = q.runX - p.x;
+    const ry = q.runY - p.y;
+    const rl = Math.sqrt(rx * rx + ry * ry) || 1;
+    caught = escapeMargin(world, rx / rl, ry / rl) < -0.4;
+    if (caught) {
+      // one more look for a way out before he gives it up
+      pickRunLane(world, false);
+      if (SPOT.clear >= 0) {
+        caught = false;
+        q.runX = SPOT.x;
+        q.runY = SPOT.y;
+        q.runTick = world.tick + RUN_COMMIT_TICKS;
+      }
+    }
+  }
+  if (caught && f.eta > p.d.releaseTime * 0.8) {
     commitThrowaway(world, `${defLabel(world.players[f.idx])} is about to run him down${Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF ? ' outside the pocket' : ''}`);
   }
 }
@@ -1957,7 +2094,11 @@ export function update(world) {
     // still has the time once the man is nearly on him.
     const rusher = world.players[f.idx];
     const why = `${defLabel(rusher)} is ${r1(f.eta)}s from him`;
-    if (canScramble(world)) {
+    // (he has to recognise the rusher as free before he can answer him with his feet - the same processing time a
+    // hot throw needs; a rusher he only feels takes longer)
+    let recog = HOT_RECOG_SHARE * p.d.readTime * clockMulOf(q) * (q.hotAlert ? 0.5 : 1);
+    if (!f.seen) recog += 0.15;
+    if ((world.tick - q.freeTick) * DT >= recog && canScramble(world)) {
       startScramble(world, why);
       look.x = q.lookX;
       look.y = q.lookY;

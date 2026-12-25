@@ -1046,3 +1046,43 @@ air is put on the ground in one tick; blitzes now sack less often than base call
   the engine (about 1.06 MB each of a 4.56 MB file). Merging them means one protocol for both clients; that is a
   refactor with no user-visible gain tonight. `src/sim/recording.js` was not extended for the overlays that
   approximate (block winner, time to QB, catch points); it would change the recording contract.
+
+## Phase 4 - Defensive conflict analyzer
+
+- **Two layers, labelled as such.** `src/analysis/conflict.js` *finds* binds from geometry (an estimate) and
+  `measureCounterfactual` *measures* them with the real engine. The UI says "estimate" next to every "open by" figure
+  and "Measured" in front of every batch figure. Nothing in the analyzer feeds back into the simulation.
+- **What counts as "cannot cover both".** For each pair of routes that threaten one zone defender, at each 0.1 s
+  sample: the ball is released `flightTime` earlier (engine's lead-throw model, from the engine's drop depth); the
+  defender gets his reaction time (from his attributes, as the coverage brain computes it), then breaks under the
+  engine's own accel / decel / lateral-grip limits from the velocity he had. If he cannot be within the cover radius
+  (1.5 yd) of both arrival points, the pair is a bind; `margin` is the shortfall. The "open by" for each choice is the
+  smaller of his own shortfall from the route he took and the best other defender's shortfall, so help counts.
+- **Design mode models the defenders; recording mode does not.** Before a snap there are no defender tracks, so zone
+  drops, the deep turn-and-run rule and man pursuit are modelled (mirroring `coverageBrain`, without importing its
+  private functions). With a recording the real tracks are used up to the throw / sack / scramble, and `actual`
+  reports which threat the defender was closer to at the release and whether the ball went to the other one.
+- **Four kinds, one list; leverage in a second list.** high_low, horizontal, seam (a route splitting two adjacent
+  zones, each of whose defenders is held by another route) and rub (man defender whose path crosses another route's
+  body inside 2.5 yd near the mesh). Man leverage mismatches (defender on the wrong side of the break) involve one
+  receiver, so they are returned as `mismatches`, not `conflicts`: a single-route play has zero conflicts by
+  construction, and the test pins that across six coverages.
+- **Four verticals vs Cover 3 is reported as seam stress, not a horizontal bind.** From trips the engine's corner
+  overlaps the #2 seam, so the free safety is not strictly alone between two verticals; the honest finding is "the H
+  seam splits CB2 and FS while each is held by another vertical", which names FS as a conflicted defender. From 2x2
+  the analyzer flags nothing, and the engine agrees (the ball goes to the checkdown).
+- **Severity** = 100 x (0.75 x min(open yards of the defender's better choice, 8)/8 + 0.25 x bind duration up to
+  1 s). It ranks binds; it is not a completion probability. At most two binds per defender are kept.
+- **Counterfactual = assignment override only.** Each variant clones the play and replaces only the conflicted
+  defender's assignment with an 8 x 6 yd custom zone centred on the route he is told to take (man rub: the two man
+  targets are swapped). Alignments, everybody else and the seeds (`playSeed(seedBase, i)`) are identical across
+  variants, so differences are caused by that one choice. No outcome is scripted: the defender still has to get there.
+- **UI.** Panel `conflict` (bottom / Analyze). "Auto" reads the recording only while replaying a run of the play on
+  screen (a stale run is never analysed as the edited play). Tap a card = focus + select the defender + overlay on +
+  (recorded runs) pause the replay at the latest release time; a second tap releases. Measurements run through
+  `ui/batchClient.js` (worker, main-thread fallback) and are kept per play object, so an edit starts clean.
+- **Duplicate overlay, kept.** The overlays feature already has a live per-frame `conflict` highlight
+  (`overlays/geometry.js findConflicts`). It answers a different question (who is between two receivers right now)
+  with a different data shape, so swapping it to this module is not a one-line change. This feature registers its
+  own overlay `conflict-binds` ("Conflict binds", Defense group, default off). Two overlays with similar names is a
+  wart for the integrator: either rename the old one "Live stretch" or retire it.
