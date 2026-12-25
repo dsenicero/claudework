@@ -1,0 +1,39 @@
+/* GRIDIRON LAB - per-feature stylesheets (docs/UI_GUIDE.md section 9).
+
+   scripts/build.mjs inlines src/ui/styles.css first and then EVERY src/ui/styles/*.css, sorted by file name
+   (this file first, because "_" sorts before letters). One file per feature, owned by that feature's engineer:
+
+     film.css  overlays.css  players.css  lab.css  defense.css  offense.css  montecarlo.css  whatif.css  playbook.css
+
+   Rules
+   - Never edit ../styles.css. Scope every rule under your own block class: .gl-<feature> or .gl-<feature>__part.
+   - Use the --gl-* tokens (colours, radii, --gl-hit, --gl-ctl, fonts); do not hard-code a palette.
+   - Layout differences hang off .gl-app.is-mobile / .gl-app.is-desktop, not off your own media queries: a panel in
+     the mobile bottom sheet must be styled as mobile whatever the window width is.
+   - No @import, no url() to anything outside the file, no web fonts (the build rejects network references).
+   - Nothing may make the page scroll sideways at 360 px. Wide tables go inside .gl-table-wrap (scrolls on its own).
+
+   This file holds only what the SHARED Phase 3 helpers need (src/ui/charts.js). Feature rules do not belong here. */
+
+/* charts.js: wrapper, canvas, legend and tooltip */
+.gl-chart { position: relative; width: 100%; min-width: 0; }
+.gl-chart + .gl-chart { margin-top: 14px; }
+.gl-chart__canvas { display: block; width: 100%; touch-action: pan-y; border-radius: var(--gl-radius-sm); outline: none; }
+.gl-chart__canvas:focus-visible { box-shadow: var(--gl-focus); }
+.gl-chart__title { margin: 0 0 6px; font-size: var(--gl-fs-sm); font-weight: 600; color: var(--gl-fg-2); }
+.gl-chart__legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 6px; padding: 0; list-style: none; font-size: var(--gl-fs-xs); color: var(--gl-fg-2); }
+.gl-chart__legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.gl-chart__swatch { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.gl-chart__tip {
+  position: absolute; z-index: 5; left: 0; top: 0; max-width: min(240px, 80%); padding: 6px 8px;
+  font-size: var(--gl-fs-xs); line-height: 1.35; color: var(--gl-fg); background: var(--gl-raise);
+  border: 1px solid var(--gl-border-strong); border-radius: var(--gl-radius-sm); box-shadow: var(--gl-shadow);
+  pointer-events: none; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.gl-chart__tip[hidden] { display: none; }
+.gl-chart__tip-title { display: block; margin-bottom: 2px; font-weight: 700; color: var(--gl-fg); }
+.gl-chart__tip-row { display: flex; align-items: center; gap: 6px; color: var(--gl-fg-2); }
+.gl-chart__tip-row b { margin-left: auto; padding-left: 10px; color: var(--gl-fg); font-weight: 600; }
+.gl-chart__empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 12px; text-align: center; font-size: var(--gl-fs-sm); color: var(--gl-muted); pointer-events: none; }
+.gl-chart__empty[hidden] { display: none; }
+.gl-chart__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }

@@ -18,7 +18,17 @@ src/ui/
   widgets.js            element builder `h` and the reusable controls                             (section 5)
   styles.css            the only stylesheet: tokens + components                                  (section 6)
   toolbar.js, overlayMenu.js, shortcuts.js, icons.js, format.js
+  features/index.js     registerFeatures(ctx): the Phase 3 features plug in here                  (section 9)
+  features/<feature>/   one directory per Phase 3 feature
+  styles/*.css          one stylesheet per feature, inlined after styles.css                      (section 9.3)
+  charts.js             canvas line chart / bar chart / heat grid                                 (section 9.5)
+  storage.js            localStorage JSON with fallback, file download / open                     (section 9.6)
+  batchClient.js        Monte Carlo batches in a Web Worker with a main-thread fallback           (section 9.7)
+  batch.worker.js       the worker entry (embedded in index.html by the build)
 ```
+
+**Phase 3 engineers: section 9 is your contract.** It replaces the "call it from `main.js` / add to `styles.css`"
+advice in sections 1 and 6 for feature work.
 
 ## 1. Boot
 
@@ -219,7 +229,8 @@ One stylesheet, dark theme, all classes prefixed `gl-`. Use the tokens; do not h
 | `--gl-font`, `--gl-mono`, `--gl-fs`, `--gl-fs-sm`, `--gl-fs-lg` | type; use `--gl-mono` + tabular numbers for times |
 | `--gl-safe-t/r/b/l` | safe-area insets (notch, home indicator) |
 
-- Add feature styles to `styles.css` in a clearly marked block, scoped under your own class (`.gl-myfeature ...`).
+- Core styles live in `styles.css`. Phase 3 feature styles go in `src/ui/styles/<feature>.css` (section 9.3), scoped
+  under your own class (`.gl-myfeature ...`); do not edit `styles.css` for a feature.
 - Layout-specific rules hang off `.gl-app.is-desktop` / `.gl-app.is-mobile` (set by `layout.js` from
   `(max-width: 899.98px)`), not off your own media queries, so a panel inside the mobile sheet is styled as mobile.
 - The page never scrolls (`overscroll-behavior: none`; pull-to-refresh is off). Only panel hosts and the sheet body
@@ -258,3 +269,252 @@ tab bar. A tab opens the **bottom sheet** with that tab's panels:
   (`__GL.playerClient('Z')` gives client coordinates for pointer gestures). Screenshots go to `test-results/`
   (`ui-<device>-design.png`, `-replay.png`, `-sheet.png`): look at them before you call a UI change done.
 - A check must not depend on the outcome of a particular seed: the simulation is tuned continuously.
+
+## 9. Phase 3 feature guide
+
+Nine features are built in parallel in one tree. Everything below exists so that they do not collide.
+
+### 9.1 The nine features and what each one owns
+
+| feature | scope | source directory | CSS file | tests | suggested home (desktop region / mobile tab) |
+| --- | --- | --- | --- | --- | --- |
+| `film` | telemetry, receiver table, diagnostics, event log | `src/ui/features/film/` | `styles/film.css` | `tests/film/` | bottom / `replay` |
+| `overlays` | analysis overlays on the field | `src/ui/features/overlays/` | `styles/overlays.css` | `tests/overlays/` | overlays only (chips appear automatically); a legend panel, if any: right / `more` |
+| `players` | attributes + archetypes | `src/ui/features/players/` | `styles/players.css` | `tests/players/` | left / `players` |
+| `lab` | coaching params, situation, dev diagnostics | `src/ui/features/lab/` | `styles/lab.css` | `tests/lab/` | right / `more` |
+| `defense` | defensive rules editor | `src/ui/features/defense/` | `styles/defense.css` | `tests/defense-ui/` (`tests/defense/` is the engine's) | right / `defense` |
+| `offense` | protection, QB progression, route editing, motion | `src/ui/features/offense/` | `styles/offense.css` | `tests/offense-ui/` (`tests/offense/` is the engine's) | left / `design` |
+| `montecarlo` | batch runs, distributions, coverage matrix | `src/ui/features/montecarlo/` | `styles/montecarlo.css` | `tests/montecarlo/` | bottom / `analyze` |
+| `whatif` | A/B comparison + side-by-side | `src/ui/features/whatif/` | `styles/whatif.css` | `tests/whatif/` | bottom / `analyze` |
+| `playbook` | storage, import / export, PNG | `src/ui/features/playbook/` | `styles/playbook.css` | `tests/playbook/` | left / `more` |
+
+Pure, DOM-free logic goes in `src/analysis/<feature>*.js` (unit-tested with `node --test`); DOM code stays under
+`src/ui/features/<feature>/`. Namespaces, all prefixed with your feature id:
+
+| thing | convention | example |
+| --- | --- | --- |
+| panel ids | `<feature>` or `<feature>-<part>` | `film-telemetry`, `montecarlo` |
+| overlay ids | `<feature>-<name>` for other features; the `overlays` feature owns bare analysis names | `whatif-ghost`, `separation` |
+| reducer action types / state keys | `<feature>/<verb>` and `state.<feature>` | `whatif/setB`, `state.whatif` |
+| CSS classes | `.gl-<feature>`, `.gl-<feature>__part` | `.gl-film__row` |
+| `data-gl` values | `<feature>-<control>` | `montecarlo-run` |
+| storage keys | `<feature>/<name>` | `playbook/plays` |
+| panel `order` | core panels use 10-90; features use 100 + their row above x 100 (film 100-199, overlays 200-299, players 300-399, lab 400-499, defense 500-599, offense 600-699, montecarlo 700-799, whatif 800-899, playbook 900-999) | |
+
+### 9.2 `registerFeatures(ctx)` - how a feature is switched on
+
+`src/ui/features/index.js` exports `registerFeatures(ctx)`. `main.js` calls it once during boot: after
+`registerBasicOverlays()` / `registerCorePanels()` and after the store exists, **before** the layout and the renderer
+are created. Your feature exports one function from `src/ui/features/<feature>/index.js`:
+
+```js
+// src/ui/features/film/index.js
+import { mountTelemetry } from './telemetryPanel.js';
+
+export function registerFilmFeature(ctx) {
+  ctx.registerPanel({ id: 'film-telemetry', title: 'Telemetry', icon: 'chart', region: 'bottom', mobileTab: 'replay', order: 100, mount: mountTelemetry });
+  ctx.registerReducer('film/setFocus', (state, action) => ({ ...state, film: { ...(state.film || {}), focus: action.playerId } }));
+  ctx.onReady(({ renderer, layout }) => { /* anything that needs the canvas */ });
+}
+```
+
+and you switch it on by replacing **your** reserved comment line in each of the two marked regions of
+`features/index.js` (one import line, one call line; names are already written there):
+
+```js
+// ---- imports ...
+import { registerFilmFeature } from './film/index.js';
+// ---- calls ...
+  add('film', registerFilmFeature);
+```
+
+Re-read the file right before editing, change only your two lines, and check afterwards that the other features'
+lines are still there. The function names are fixed: `registerFilmFeature`, `registerOverlaysFeature`,
+`registerPlayersFeature`, `registerLabFeature`, `registerDefenseFeature`, `registerOffenseFeature`,
+`registerMonteCarloFeature`, `registerWhatIfFeature`, `registerPlaybookFeature`.
+
+`ctx` (FeatureContext):
+
+| member | what it is |
+| --- | --- |
+| `store`, `dispatch`, `getState`, `subscribe` | the app store and shortcuts to it (`subscribe` lives as long as the app; inside a panel use the panel's own `ctx.subscribe`) |
+| `actions` | action creators of `store.js` (section 2) |
+| `registerReducer(type, reducer)` | add your own state slice; a reducer must cope with `state.<feature>` being `undefined` the first time |
+| `registerPanel(def)`, `registerOverlay(def)` | sections 3 and 4 |
+| `h`, `w`, `fmt`, `icon`, `toast` | element builder, widgets, formatters, `icon(name, size)`, `toast(msg, opts)` |
+| `renderer()`, `layout()` | the renderer / layout, or `null` until the app is ready |
+| `onReady(fn)` | `fn({ store, renderer, layout })` once layout + renderer exist and the first frame is drawn (immediately if already ready) |
+
+Rules: only register at registration time (no DOM work - panels build their DOM lazily in `mount`, the rest goes in
+`onReady`). A feature that throws while registering is skipped and logged with `console.error` (so the smoke test
+fails), and listed in `window.__GL.featureErrors`; `window.__GL.features` lists the ones that registered.
+
+Panels get their place from the definition: `region` (`left` / `right` / `bottom`) picks the desktop host, where the
+panels of a region share a tab strip sorted by `order`; `mobileTab` (`design`, `players`, `defense`, `replay`,
+`analyze`, `more`) picks the bottom-sheet tab on a phone, where several panels in one tab get a tab strip inside the
+sheet. The same element is moved between the two, so design for 260-600 px wide and test at 412 px in the sheet.
+Prefer ONE panel per feature with `w.section` / `w.tabs` inside over several panels: nine features share three
+regions and six tabs. Available icon names: see `icons.js` (`chart`, `list`, `film`, `users`, `player`, `shield`,
+`route`, `target`, `grid`, `eye`, `layers`, `info`, `football`, `swap`, `edit`, ...).
+
+### 9.3 Per-feature CSS
+
+`scripts/build.mjs` inlines `src/ui/styles.css` and then every `src/ui/styles/*.css`, sorted by file name
+(`_base.css` first - it documents the rules and styles the shared chart helper). Create
+`src/ui/styles/<feature>.css`; it is picked up automatically, no registration. Scope every rule under `.gl-<feature>`,
+use the `--gl-*` tokens, hang layout differences off `.gl-app.is-mobile` / `.gl-app.is-desktop`, no `@import`, no
+`url()` to anything outside the file. Never edit `styles.css` or `_base.css`.
+
+### 9.4 Building and testing without clobbering anybody
+
+```
+node scripts/build.mjs --out /tmp/gl-<feature>/index.html       # writes ONLY that file (no ./index.html, no dist/)
+node scripts/smoke.mjs --file /tmp/gl-<feature>/index.html       # core checks; screenshots in /tmp/gl-<feature>/test-results/
+node scripts/smoke.mjs --file /tmp/gl-<feature>/index.html --skip-core --checks tests/<area>/smoke.checks.mjs
+node --test "tests/<area>/*.test.js"                             # glob form; the directory form does not work
+```
+
+- `--out` may be repeated; with no `--out` the build writes `index.html` + `dist/index.html` (integrator only).
+- `smoke.mjs --file <path>` tests that file (default: `./index.html`). Screenshots go to `<dir of the file>/test-results`
+  unless `--out <dir>` is given. `--checks <file>` (repeatable) adds your own checks file
+  (`export const checks = [{ name, run: async ({ page, context, device, url, outDir }) => null | 'problem' }]`);
+  `--skip-core` leaves out `tests/ui/smoke.checks.mjs` (about 25 s) while you iterate. Run the full set before you report.
+- Your own Playwright script works too: `chromium.launch()`, `page.goto('file:///tmp/gl-<feature>/index.html')`,
+  wait for `window.__GL_BOOT_OK === true`, desktop 1440x900 and mobile `{ viewport: { width: 412, height: 915 },
+  hasTouch: true, isMobile: true }`. Take screenshots and look at them.
+
+**`data-gl` convention:** every interactive control you add (button, toggle, select, slider, tab, table row that can
+be clicked, chart canvas) gets a stable `data-gl="<feature>-<control>"` attribute -
+`h('button', { dataset: { gl: 'montecarlo-run' } })`; every widget takes the same `dataset: { gl: '...' }` option,
+charts take `gl: '...'`. Repeated items add their id: `players-attr-spd`, `defense-rule-<id>`. Tests select by `data-gl`, never by
+text or class, so labels can be reworded freely. Values are unique in the page and never reused for another control.
+
+### 9.5 `charts.js` - line chart, bar chart, heat grid
+
+Canvas charts in the app's dark theme: device-pixel-ratio aware, redrawn on resize (`ResizeObserver`), tooltip on
+mouse hover, on touch tap / drag, and from the keyboard (focus the chart, arrow keys, Esc). All three return a
+controller; append `chart.el`, feed it with `chart.set(data)`, call `chart.destroy()` in your panel's `destroy()`.
+A chart only displays numbers you computed from recordings, results or batch rows.
+
+```js
+import { lineChart, barChart, heatGrid, chartColor } from '../../charts.js';
+
+const sep = lineChart({ title: 'Separation', xLabel: 'Time (s)', yLabel: 'Yards', yZero: true, gl: 'film-separation' });
+el.appendChild(sep.el);
+sep.set({ series: [{ name: 'Z', points: [{ x: 0, y: 1.2 }, { x: 0.1, y: 1.3 }] }], markers: [{ x: 2.6, label: 'Throw' }] });
+```
+
+| function | options | `set(data)` |
+| --- | --- | --- |
+| `lineChart(opts)` | `title, height (180), xLabel, yLabel, xFormat(v, step), yFormat(v, step), xMin, xMax, yMin, yMax, yZero, emptyText, ariaLabel, gl, onHover({ index, x } or null)` | `{ series: [{ name, color?, points: [{ x, y }] }], markers?: [{ x, label?, color? }], xLabel?, yLabel?, xMin?, xMax?, yMin?, yMax? }` - points in ascending x; `y: null` leaves a gap |
+| `barChart(opts)` | `title, height (180), horizontal, stacked, valueLabel, categoryLabel, format(v, step), valueLabels, min, max, barHeight (26), emptyText, ariaLabel, gl, onSelect({ index, category })` | `{ categories: [text], series: [{ name, color?, values: [n or null], colors?: [per bar] }] }` - bars start at zero, negative values go below / left |
+| `heatGrid(opts)` | `title, cellHeight (34), scale: 'sequential' or 'diverging', min, max, center (0), format(v), showValues (true), valueLabel, emptyText, ariaLabel, gl, onSelect({ row, col, rowLabel, colLabel, value })` | `{ rows: [text], cols: [text], values: [[n or null]] }`; `chart.select(row, col)` rings a cell |
+
+All return `{ el, canvas, set, redraw, destroy }` (`heatGrid` adds `select`). `set(null)` or data without a finite
+number shows `emptyText`. `horizontal: true` bar charts and heat grids grow in height with their rows - best for long
+names in the 412 px sheet. `onSelect` fires on click / tap / Enter: use it only for a real action (select a player,
+open a coverage's batch), otherwise leave it out.
+
+Pure helpers (no DOM, unit-tested in `tests/ui/charts.test.js`): `niceNum`, `niceTicks(min, max, count, { integer })` ->
+`{ min, max, step, ticks }`, `ticksWithin`, `linearScale(d0, d1, r0, r1, { clamp })` (+ `.invert`),
+`bandScale(count, r0, r1, padding)` -> `{ step, bandwidth, start(i), center(i), index(px) }`, `extent(values, accessor)`,
+`formatTick(v, step)`, `nearestIndex(sortedXs, x)`, `truncateToWidth(text, maxWidth, measure)`, `mixHex`,
+`sequentialColor(t)`, `divergingColor(t)`, `inkOn(hex)`, `plotMargins(width, height, opts)`, `CHART_COLORS`,
+`chartColor(i)`.
+
+Colour rules, so every panel reads the same:
+
+- Series colours come from `chartColor(i)`: eight hues in a fixed order (blue, orange, aqua, yellow, magenta, green,
+  violet, red), checked for colour-blind separation on `--gl-surface`. A ninth series is the neutral "other" grey -
+  fold small series together instead of inventing hues. Give a series an explicit `color` when filtering could change
+  its index: colour follows the entity (receiver, coverage), not its rank.
+- Magnitude = `sequentialColor` (one blue hue, lighter = more). Signed difference = `divergingColor` (blue below,
+  grey at the centre, red above). Never a rainbow. One value axis per chart: two measures = two charts.
+- `--gl-good` / `--gl-warn` / `--gl-bad` stay reserved for outcome tones (with a text label, never colour alone).
+- Charts with two or more series show a legend automatically; pair a chart with a `w.table` when the exact numbers
+  matter (the canvas itself is a single `role="img"` for screen readers).
+
+### 9.6 `storage.js` - browser storage and files
+
+```js
+import { storageGet, storageSet, downloadJson, openJsonFile } from '../../storage.js';
+
+const saved = storageGet('playbook/plays', []);
+const r = storageSet('playbook/plays', plays);        // { ok, persisted, error }
+if (!r.persisted) ctx.toast(r.error || 'Saved for this session only - export a file to keep it.', { kind: 'warn' });
+```
+
+| function | result |
+| --- | --- |
+| `storageGet(key, fallback)` | parsed JSON, or `fallback` when missing / corrupt / unreadable |
+| `storageSet(key, value)` | `{ ok, persisted, error }` - `persisted: false` means "kept in memory for this tab only" (storage blocked or full): say so to the user |
+| `storageRemove(key)`, `storageKeys(prefix?)`, `storageInfo()` | `{ ok, persisted }`, sorted keys, `{ available, persistent, reason }` |
+| `createStorage(backend?, namespace?)` | the same API (`get / set / remove / keys / info`) over any Storage-like backend; `createStorage(null)` is memory-only (tests) |
+| `downloadFile(name, data, type?)`, `downloadJson(name, value)` | `true` when the browser was asked to save (Blob URL + temporary `<a download>`; works from `file://`) |
+| `canvasToPngBlob(canvas)` | `Promise<Blob>`; then `downloadFile('play.png', blob)` |
+| `openFile({ accept, multiple })` | `Promise<File[]>` (`[]` on cancel) through a hidden `<input type="file" data-gl="file-input">`; **call it from a click / tap handler** |
+| `openTextFile({ accept })`, `openJsonFile({ accept })` | `{ name, text }` / `{ name, value }` or `{ name, error }` (plain-English reason for bad JSON), `null` on cancel |
+| `safeFileName(name, fallback)`, `readFileText(file)` | |
+
+Keys are stored as `gridiron-lab:<key>`; use `<feature>/<name>`. Always validate what you load (an imported file is
+untrusted): run a play through the engine's `validatePlay` before `actions.setPlay`. Storage holds PlayConfigs and
+view settings - never results presented as if they were fresh simulations.
+
+### 9.7 Heavy batches: the Web Worker and its fallback
+
+**Never run a large batch synchronously on the main thread.** Use `startBatch` from `src/ui/batchClient.js`; it picks
+the worker when it can and falls back by itself:
+
+```js
+import { startBatch } from '../../batchClient.js';
+
+const job = startBatch(ctx.getState().play, {
+  n: 500, seedBase: play.seed, coverageIds,            // same options as src/analysis/montecarlo.js
+  onProgress(done, total, mode) { bar.set(done / total); },
+});
+cancelBtn.onclick = () => job.cancel();
+const result = await job.promise;   // BatchResult { n, requested, cancelled, seedBase, plays, stats, byCoverage?, mode }
+```
+
+- `startBatch(play, { n, seedBase?, coverageIds?, chunk?, onProgress?(done, total, mode), useWorker? })`
+  -> `{ promise, cancel(), mode() }`. `mode` is `'worker'` or `'main'`. After `cancel()` the promise still resolves,
+  with `cancelled: true` and the rows / statistics of exactly the plays that finished (integrity rule 12). It rejects
+  only when the batch cannot run at all (invalid play).
+- Several batches may run at once (each gets its own worker), e.g. play A and play B of a comparison.
+- Every statistic you show must come from `result.stats` / `result.byCoverage` / `result.plays` (or `aggregate(rows)`
+  over a subset of the rows) - never from an estimate.
+
+How it works, exactly:
+
+1. **Build.** `scripts/build.mjs` (default entry only) finds every `src/ui/<name>.worker.js`, bundles each as its own
+   classic script and embeds it, inert, as `<script type="text/plain" id="gl-worker-<name>">...</script>` just before
+   the main script. `src/ui/batch.worker.js` therefore becomes `#gl-worker-batch`. (Custom `--entry` builds add
+   workers explicitly with `--extra gl-worker-batch=src/ui/batch.worker.js`.)
+2. **Start.** `createBatchWorker()` does
+   `new Worker(URL.createObjectURL(new Blob([document.getElementById('gl-worker-batch').textContent], { type: 'text/javascript' })))`.
+   No file is fetched, so this works from `file://` (verified in Chromium at desktop and phone size by
+   `tests/ui/harness/run.mjs`).
+3. **Protocol.** worker -> page `{ type: 'ready' }` on load; page -> worker
+   `{ type: 'run', id, play, opts: { n, seedBase, coverageIds, chunk } }` and `{ type: 'cancel', id }`; worker -> page
+   `{ type: 'progress', id, done, total }`, `{ type: 'done', id, result }`, `{ type: 'error', id, message }`. The worker
+   calls `runBatch` from `src/analysis/montecarlo.js` (chunked, so a cancel message is delivered between chunks).
+4. **Fallback.** If `Worker`, `Blob` or the embedded script is missing, if the `Worker` constructor throws (some
+   browsers refuse workers under `file://`), if the worker reports a load error, or if it has not said `ready` within
+   4 s, the same batch runs on the main thread through `runBatch(play, { chunk: 4, onProgress, shouldCancel })`, which
+   yields to the browser between chunks so the progress bar paints and the cancel button works. Both paths produce
+   identical rows (a batch is a pure function of play, n, seedBase and coverageIds); `workerSupport()` -> `{ ok, reason }`
+   tells you which one you will get if you want to show it.
+
+Need a different heavy job (an optimizer sweep, a what-if matrix)? Prefer composing `startBatch` calls. If you truly
+need another worker, add `src/ui/<name>.worker.js` (it is embedded automatically as `#gl-worker-<name>`), model it on
+`batch.worker.js` (export the handler for unit tests, install it only when `self.importScripts` exists) and keep the
+same fallback. Each embedded worker carries its own copy of the engine (about 1 MB of HTML), so think twice.
+
+### 9.8 Checklist before you report
+
+- `node --test "tests/<area>/*.test.js"` green; a private `--out` build boots (`smoke.mjs --file`) with no console errors.
+- Every control changes a real PlayConfig field the engine consumes, or a real view setting. No cosmetic controls.
+- Every control has a `data-gl`; touch targets are at least 40 px; the panel works at 412 px inside the sheet and in
+  a desktop sidebar; nothing scrolls sideways.
+- You edited only your own files plus your two lines in `features/index.js`; `DECISIONS.md` (append) and
+  `notes/ui-<feature>.md` are written.

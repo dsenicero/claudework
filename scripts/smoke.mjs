@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 // GRIDIRON LAB — browser smoke test for the built, self-contained index.html.
 //
-//   node scripts/smoke.mjs [--url <url-or-file>] [--out test-results] [--only desktop|mobile]
+//   node scripts/smoke.mjs [--url <url-or-file>] [--file <built.html>] [--out test-results] [--only desktop|mobile]
+//                          [--checks <file.mjs>]... [--skip-core]
+//
+//   --file <path>     test that built file instead of ./index.html (same as --url with a path). Unless --out is also
+//                     given, screenshots then go to `<dir of the file>/test-results`, so parallel private builds
+//                     (`node scripts/build.mjs --out /tmp/gl-x/index.html`) never overwrite each other's pictures.
+//   --checks <file>   also load `export const checks = [...]` from that file (repeatable), after the core checks.
+//   --skip-core       do not load tests/ui/smoke.checks.mjs (the built-in boot checks still run) - for fast feature loops.
 //
 // Loads file://<repo>/index.html in headless Chromium (Playwright) at a desktop and a mobile viewport and
 // fails on any console error, uncaught page error, failed request, HTTP error response, or any request
@@ -176,7 +183,7 @@ export async function smokeDevice(browser, { url = DEFAULT_URL, device, checks =
   let screenshot = null;
   try {
     await page.goto(url, { waitUntil: 'load', timeout: 30000 });
-    failures.push(...await runChecks(checks, { page, context, device, url }));
+    failures.push(...await runChecks(checks, { page, context, device, url, outDir }));
     await page.waitForTimeout(settleMs); // let late console errors / rejected promises surface
     if (outDir) {
       await mkdir(outDir, { recursive: true });
@@ -242,7 +249,9 @@ export async function runSmoke({ url = DEFAULT_URL, viewports = VIEWPORTS, check
 }
 
 export function parseArgs(argv) {
-  const opts = { url: DEFAULT_URL, outDir: DEFAULT_OUT_DIR, only: null };
+  const opts = { url: DEFAULT_URL, outDir: DEFAULT_OUT_DIR, only: null, checkFiles: [], skipCore: false };
+  let file = null;
+  let outGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -250,10 +259,14 @@ export function parseArgs(argv) {
       return argv[++i];
     };
     if (a === '--url') opts.url = toUrl(value());
-    else if (a === '--out') opts.outDir = path.resolve(value());
+    else if (a === '--file') { file = path.resolve(value()); opts.url = toUrl(file); }
+    else if (a === '--out') { opts.outDir = path.resolve(value()); outGiven = true; }
+    else if (a === '--checks') opts.checkFiles.push(path.resolve(value()));
+    else if (a === '--skip-core') opts.skipCore = true;
     else if (a === '--only') opts.only = value();
     else throw new TypeError(`unknown argument '${a}'`);
   }
+  if (file && !outGiven) opts.outDir = path.join(path.dirname(file), 'test-results');
   return opts;
 }
 
@@ -261,7 +274,11 @@ export async function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const viewports = opts.only ? VIEWPORTS.filter((v) => v.name === opts.only) : VIEWPORTS;
   if (!viewports.length) throw new TypeError(`--only: unknown viewport '${opts.only}' (have: ${VIEWPORTS.map((v) => v.name).join(', ')})`);
-  const checks = [...DEFAULT_CHECKS, ...await loadExtraChecks()];
+  const checks = [...DEFAULT_CHECKS, ...(opts.skipCore ? [] : await loadExtraChecks())];
+  for (const f of opts.checkFiles) {
+    if (!existsSync(f)) throw new TypeError(`--checks: ${f} does not exist`);
+    checks.push(...await loadExtraChecks(f));
+  }
   console.log(`smoke: ${opts.url}`);
   const out = await runSmoke({ url: opts.url, viewports, checks, outDir: opts.outDir });
   if (out.skipped) {

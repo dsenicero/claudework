@@ -11,6 +11,13 @@
 //      registered in a tiny module registry and evaluated once, in the same order native ESM would use.
 //   3. Inlines the script and the stylesheet into the HTML template and writes dist/index.html + ./index.html.
 //
+// Stylesheets: src/ui/styles.css first, then every src/ui/styles/*.css sorted by file name (per-feature CSS,
+//   docs/UI_GUIDE.md section 9). Passing --css replaces that whole list with exactly the files given.
+// Output: with no --out the build writes dist/index.html AND ./index.html. With one or more --out flags it writes
+//   ONLY those files (e.g. `--out /tmp/gl-film/index.html` for a private build that clobbers nobody).
+// Workers: every src/ui/<name>.worker.js is bundled separately and embedded as an inert
+//   <script type="text/plain" id="gl-worker-<name>"> (started from a Blob URL, see src/ui/batchClient.js).
+//
 // Supported module syntax (the contract in docs/ARCHITECTURE.md §0.5):
 //   import { a, b as c } from './x.js';      import './side-effect.js';      (multi-line lists are fine)
 //   export function / async function / function* / class / const / let / var
@@ -1114,6 +1121,7 @@ export const DEFAULTS = Object.freeze({
   css: 'src/ui/styles.css',
   outFiles: Object.freeze(['dist/index.html', 'index.html']),
   workerDir: 'src/ui',
+  cssDir: 'src/ui/styles',
 });
 
 export function parseArgs(argv) {
@@ -1151,8 +1159,17 @@ export async function discoverWorkerEntries(root = REPO_ROOT, dir = DEFAULTS.wor
     .map((f) => ({ id: `gl-worker-${f.slice(0, -'.worker.js'.length)}`, entry: `${dir}/${f}` }));
 }
 
+/** Per-feature stylesheets: every `<dir>/*.css`, sorted by file name (so `_base.css` comes first). Paths are relative to root. */
+export async function discoverFeatureStyles(root = REPO_ROOT, dir = DEFAULTS.cssDir) {
+  let names;
+  try { names = await readdir(path.resolve(root, dir)); } catch { return []; }
+  return names.filter((f) => f.endsWith('.css')).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((f) => `${dir}/${f}`);
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
+  // The default stylesheet is followed by the per-feature files; an explicit --css list is used exactly as given.
+  if (!argv.includes('--css')) opts.css.push(...await discoverFeatureStyles());
   if (opts.help) {
     console.log('usage: node scripts/build.mjs [--entry file] [--template file] [--css file]... [--out file]... [--extra id=entry]... [--minify] [--quiet]');
     return null;
@@ -1167,7 +1184,7 @@ export async function main(argv = process.argv.slice(2)) {
     for (const w of result.warnings) console.warn(`warning: ${w}`);
     console.log(`bundle  ${opts.entry}: ${result.modules.length} module${result.modules.length === 1 ? '' : 's'}, ${fmtBytes(result.jsBytes)} JS${opts.minify ? ' (minified)' : ''}`);
     for (const e of result.extra) console.log(`extra   #${e.id}: ${e.modules.length} module${e.modules.length === 1 ? '' : 's'}, ${fmtBytes(e.bytes)} JS`);
-    console.log(`css     ${fmtBytes(result.cssBytes)}`);
+    console.log(`css     ${fmtBytes(result.cssBytes)} (${opts.css.length} file${opts.css.length === 1 ? '' : 's'})`);
     for (const f of result.outFiles) console.log(`wrote   ${displayPath(f)} (${fmtBytes(result.bytes)}, self-contained)`);
   }
   return result;

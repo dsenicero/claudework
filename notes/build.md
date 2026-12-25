@@ -23,3 +23,13 @@
 - Add app-specific checks in `tests/ui/smoke.checks.mjs`:
   `export const checks = [{ name, run: async ({ page, context, device, url }) => null | 'failure text' | ['...'] }];`
 - The page must set `window.__GL_BOOT_OK = true` when boot finishes.
+
+## Phase 3 additions (prep pass)
+- CSS: the default build inlines `src/ui/styles.css` and then every `src/ui/styles/*.css` sorted by name
+  (`discoverFeatureStyles()`); an explicit `--css` list replaces all of it.
+- `--out <file>` writes ONLY the files given (private builds: `--out /tmp/gl-<feature>/index.html`).
+- `src/ui/batch.worker.js` is embedded as `#gl-worker-batch`; start batches with `startBatch` (`src/ui/batchClient.js`).
+- Smoke: `--file <built.html>` (screenshots next to it, in `<dir>/test-results`), `--checks <file.mjs>` (repeatable),
+  `--skip-core`. Checks receive `outDir` in their context.
+- `node tests/ui/harness/run.mjs [--out dir]` checks charts.js / storage.js / batchClient.js in real Chromium.
+- Full details: docs/UI_GUIDE.md section 9.

@@ -565,3 +565,33 @@ safety too flat against four verticals; no one-on-one shot against Cover 0; deep
 the first read early; jet motion; an A-gap blitzer occasionally stuck at the line (2 of 432 plays); check-release
 back running past a free rusher in unbalanced formations; red-zone safety depth; a ball leaving the field in the
 air is put on the ground in one tick; blitzes now sack less often than base calls.
+
+## Phase 3 prep: feature plumbing, shared helpers (src/ui/features, charts.js, storage.js, batchClient.js)
+
+- **Feature registration.** `registerFeatures(ctx)` runs after the store exists and before the layout / renderer,
+  so features can register reducers at boot; the renderer and layout are therefore handed over lazily
+  (`ctx.renderer()`, `ctx.layout()`, `ctx.onReady(fn)`). A feature that throws while registering is skipped and
+  logged with `console.error` (the smoke test fails on it) instead of stopping the app.
+- **One reserved line per feature** in `features/index.js` (commented out until the feature exists), with fixed
+  function names, so nine engineers edit disjoint lines; `tests/ui/features.test.js` checks the regions stay intact.
+- **Per-feature CSS** is discovered from `src/ui/styles/*.css` (sorted, after `styles.css`) only when no `--css`
+  flag is given; an explicit `--css` list is used exactly as given (the build tests rely on that).
+- **`--out` already wrote only the listed files**; nothing changed there beyond documentation and a test.
+  `smoke.mjs --file` additionally moves screenshots next to the built file so parallel runs do not overwrite each
+  other; `tests/ui/smoke.checks.mjs` now takes its screenshot directory from the check context (2-line change).
+- **Batch worker.** One shared worker entry (`batch.worker.js`) and one client (`startBatch`) instead of a worker per
+  feature: each embedded worker carries its own copy of the engine (about 1 MB of HTML; the page is now 2.4 MB).
+  A new worker is started per batch and terminated when it ends - simpler than a pool, lets A/B batches run in
+  parallel, costs a few tens of ms of start-up. Cancel is cooperative (checked between plays; a cancel message is
+  delivered between chunks of 20), so up to one chunk finishes after the click; the result reports exactly the
+  rows that completed. Any worker failure restarts the same batch on the main thread (4 plays per slice).
+- **Charts** are hand-drawn canvas (no library). Colours: an 8-slot categorical palette in fixed order that passed a
+  colour-blind separation check against `--gl-surface` (worst adjacent pair delta-E 10.1 deutan, all >= 3:1
+  contrast); series past the eighth are grey rather than a generated hue. Sequential = one blue ramp (lighter =
+  more), diverging = blue / neutral grey / red. Simplifications: no zoom or pan, no log axes, no dual axes (by
+  design), line tooltips snap to the nearest data x, and screen readers get one `role="img"` label per chart (panels
+  should pair charts with a table where exact numbers matter).
+- **Storage** namespaces keys (`gridiron-lab:`) because all `file://` pages share one localStorage origin; when
+  storage is blocked or full the value is kept in memory and the call says `persisted: false` so the UI can be honest.
+  `openFile` detects "cancel" with the `cancel` event plus a window-focus fallback (1 s grace); on a browser with
+  neither signal the promise would stay pending, which is harmless (nothing waits on it but the caller).

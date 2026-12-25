@@ -9,7 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir } from 'node:fs/promises';
 
-const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'test-results');
+const DEFAULT_OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'test-results');
+// scripts/smoke.mjs passes its screenshot directory to every check as ctx.outDir (it differs for --file builds).
+let OUT = DEFAULT_OUT;
 
 const isMobile = (device) => device.name === 'mobile';
 const gl = (page, fn, arg) => page.evaluate(fn, arg);
@@ -100,7 +102,8 @@ async function emptySpot(page) {
 export const checks = [
   {
     name: 'boots into the default Dagger play with 22 markers',
-    run: async ({ page, device }) => {
+    run: async ({ page, device, outDir }) => {
+      if (outDir) OUT = outDir;
       await page.waitForFunction(() => window.__GL && window.__GL.renderer.stats.frames > 0, null, { timeout: 5000 });
       const info = await gl(page, () => {
         const g = window.__GL;

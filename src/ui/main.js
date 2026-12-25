@@ -3,6 +3,8 @@
 // Boot order:
 //   1. registries      registerBasicOverlays() + registerCorePanels()      (feature modules add theirs the same way)
 //   2. store           single app state, starts on the demo play (Trips Right Dagger vs Nickel Cover 3)
+//      features        registerFeatures(ctx) - the Phase 3 features (src/ui/features/index.js) register their panels,
+//                      overlays and reducers here; their onReady callbacks run in step 7
 //   3. layout shell    toolbar slot, field stage, sidebars / bottom panel (desktop), tab bar + sheet (phones)
 //   4. renderer        canvas + camera, draws on demand
 //   5. interaction     pointer state machine (select / drag / pan / pinch / draw route)
@@ -25,7 +27,10 @@ import { installShortcuts } from './shortcuts.js';
 import { registerCorePanels } from './panels/index.js';
 import { registerPanel, listPanels } from './panels/registry.js';
 import { framePlayer } from './renderer/frame.js';
-import { toast } from './widgets.js';
+import { toast, h, widgets } from './widgets.js';
+import { fmt } from './format.js';
+import { icon } from './icons.js';
+import { registerFeatures } from './features/index.js';
 
 function showFatal(root, err) {
   if (!root) return;
@@ -47,8 +52,45 @@ export function boot(root) {
   registerCorePanels();
 
   const store = createStore();
-  const layout = createLayout({ root, store });
-  const renderer = createRenderer({ canvas: layout.canvas, store });
+
+  // Phase 3 features (docs/UI_GUIDE.md section 9). `renderer()` / `layout()` answer null until step 7.
+  let layout = null;
+  let renderer = null;
+  let ready = false;
+  const readyQueue = [];
+  const readyArg = () => ({ store, renderer, layout });
+  const runReady = (fn) => {
+    try {
+      fn(readyArg());
+    } catch (err) {
+      if (typeof console !== 'undefined') console.error('feature onReady callback failed:', err);
+    }
+  };
+  const features = registerFeatures({
+    store,
+    actions,
+    dispatch: store.dispatch,
+    getState: store.getState,
+    subscribe: store.subscribe,
+    registerReducer: store.registerReducer,
+    registerPanel,
+    registerOverlay,
+    h,
+    w: widgets,
+    fmt,
+    icon,
+    toast,
+    renderer: () => renderer,
+    layout: () => layout,
+    onReady: (fn) => {
+      if (typeof fn !== 'function') throw new TypeError('onReady: a function is required');
+      if (ready) runReady(fn);
+      else readyQueue.push(fn);
+    },
+  });
+
+  layout = createLayout({ root, store });
+  renderer = createRenderer({ canvas: layout.canvas, store });
   const interaction = createInteraction({ canvas: layout.canvas, store, renderer, toast });
   const toolbar = createToolbar({ store, renderer });
   const ctxbar = createContextBar({ store });
@@ -79,6 +121,9 @@ export function boot(root) {
   layout.start({ renderer });
   paintChrome();
   renderer.renderNow();
+  ready = true;
+  for (let i = 0; i < readyQueue.length; i++) runReady(readyQueue[i]);
+  readyQueue.length = 0;
 
   /** Automation / debugging hook (tests/ui/smoke.checks.mjs drives the app through it). Read-only by convention. */
   const hook = {
@@ -105,6 +150,9 @@ export function boot(root) {
     registerOverlay,
     listPanels,
     listOverlays,
+    /** Phase 3 features that registered, and the ones that threw while registering ([] when all is well). */
+    features: features.registered,
+    featureErrors: features.errors,
     destroy() {
       removeShortcuts();
       replay.destroy();
