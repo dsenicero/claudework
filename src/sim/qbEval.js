@@ -37,9 +37,9 @@
 // separation the receiver has. A touch pass may clear him, at the cost of flight time (and therefore of the window).
 
 import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
-import { observe } from './perception.js';
+import { observe, observeFlags, FLAG_ENGAGED, FLAG_DOWN } from './perception.js';
 import { estimateFlightTime, flightTime, throwSpeed, releaseHeight, THROW_TYPES } from './ball.js';
-import { projectRoutePosition, nextBreakInfo, routeWaypoints, routeProgress, isReleased } from './routeRunner.js';
+import { projectRoutePosition, nextBreakInfo, routeWaypoints, routeProgress, isReleased, qbRouteAlt } from './routeRunner.js';
 
 /** qbBrain refreshes the per-receiver metrics this often (ticks). */
 export const EVAL_EVERY_TICKS = 6;
@@ -59,6 +59,13 @@ export const UNDERCUT_PATH_YD = 5;
 /** A lane defender reacts to the release after this long (s) and then slides toward the ball at this speed (yd/s). */
 export const LANE_REACT_SEC = 0.22;
 export const LANE_MOVE_SPEED = 5.5;
+/** Acceleration (yd/s^2) a defender is credited with when he breaks toward the ball's path. */
+export const LANE_ACCEL = 14;
+const LANE_SETTLED_SPEED2 = 2.5 * 2.5; // perceived speed (yd/s, squared) below which a lane defender is 'settled'
+/** A defender moving away from the lane slower than this (yd/s) is treated as standing. */
+export const LANE_DRIFT_FREE = 3;
+/** Most ground (yd) one defender is credited with sliding into a throwing lane on one throw. */
+export const LANE_MAX_SLIDE = 2.5;
 /** Margin (yd) outside a defender's reach a lane needs before the quarterback first calls it clean. */
 export const LANE_CLEAR_MARGIN_YD = 0;
 /** Vertical leap (yd) assumed for every defender on top of his standing reach (the QB cannot know his rating). */
@@ -94,6 +101,14 @@ export const MEMORY_UNCERTAINTY_MAX = 3;
 export const CONE_NEAR_MARGIN = 0.14;
 /** Anticipation shorter than this (s) is no anticipation: he waits to see the break. */
 export const MIN_ANTICIPATION_SEC = 0.1;
+/** Deep shots: between these air yards the completion chance he insists on falls to DEEP_SHOT_COMP_MUL x the usual. */
+export const DEEP_SHOT_FROM_YD = 12;
+export const DEEP_SHOT_FULL_YD = 30;
+export const DEEP_SHOT_COMP_MUL = 0.6;
+/** A trailing defender on a vertical route: nobody else within this far (yd) of the catch point = no help over the top. */
+export const OVER_TOP_HELP_YD = 3.5;
+/** ... and the step the receiver has on him counts as this much extra separation (yd) for a ball led down the field. */
+export const OVER_TOP_STEP_YD = 1.0;
 
 const ND = 32; // scratch capacity (players)
 const REC = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
@@ -219,11 +234,13 @@ function loadDefenders(world, q, lookAng, extraDelayTicks) {
   const half = num(qs.visionHalfAngle, 0.56) + CONE_NEAR_MARGIN;
   for (let i = OFFENSE_COUNT; i < n && i < ND; i++) {
     const pl = players[i];
-    if (pl.state === 'down') {
+    // body language as he saw it one reaction time ago (OMNI debug mode reads the truth)
+    const flags = OMNI ? (pl.state === 'down' ? FLAG_DOWN : 0) | (pl.engagedWith >= 0 ? FLAG_ENGAGED : 0) : observeFlags(world, q.idx, i);
+    if (flags & FLAG_DOWN) {
       DSTAT[i] = 0;
       continue;
     }
-    DSTAT[i] = pl.engagedWith >= 0 ? 2 : 1;
+    DSTAT[i] = flags & FLAG_ENGAGED ? 2 : 1;
     if (OMNI) {
       DX[i] = pl.x;
       DY[i] = pl.y;
@@ -284,6 +301,8 @@ function segDist(px, py, ax, ay, bx, by) {
  *         preBreak (a break of >= BREAK_MIN_TURN is still ahead), breakIn (s until that break, -1 when none),
  *         breakIdx, turn (rad), leg, done }.
  */
+let ROUTE_ALT = -1; // set by routeOutlook for the receiver being evaluated
+
 export function routeOutlook(world, receiverIdx, out) {
   const o = out || {};
   const p = world.players[receiverIdx];
@@ -296,7 +315,10 @@ export function routeOutlook(world, receiverIdx, out) {
   o.turn = 0;
   o.leg = 0;
   o.done = false;
-  const wps = routeWaypoints(world, receiverIdx);
+  // an option route: the alternative HE expects (his own read until he has seen the break), never the receiver's
+  // private decision
+  ROUTE_ALT = qbRouteAlt(world, receiverIdx);
+  const wps = routeWaypoints(world, receiverIdx, ROUTE_ALT);
   if (!wps || wps.length === 0 || !routeProgress(world, receiverIdx, PROG)) return o;
   o.known = true;
   o.released = !!PROG.released && (p.role !== 'check_release' || isReleased(p));
@@ -316,7 +338,7 @@ export function routeOutlook(world, receiverIdx, out) {
   o.onRoute = segDist(nx, ny, ax, ay, wps[leg].x, wps[leg].y) <= 3;
   if (!o.onRoute) return o;
   // Next real break ahead of him and the time to reach it (routeRunner simulates his own braking and plant).
-  if (nextBreakInfo(world, receiverIdx, NEXTB) && NEXTB.angle >= BREAK_MIN_TURN) {
+  if (nextBreakInfo(world, receiverIdx, NEXTB, ROUTE_ALT) && NEXTB.angle >= BREAK_MIN_TURN) {
     o.preBreak = true;
     o.breakIdx = NEXTB.leg;
     o.turn = NEXTB.angle;
@@ -328,6 +350,11 @@ export function routeOutlook(world, receiverIdx, out) {
 // Where the receiver will be `ahead` seconds from now, as the quarterback projects it. Uses the route when the
 // receiver is on it (so the projection turns the corner with him: anticipation); otherwise his perceived velocity.
 // Requires ROUTE (routeOutlook) and REC (observation) to be current. Writes SOL.x / SOL.y / SOL.anticipated.
+/** Believed-vs-true receiver position gap (yd) above which the quarterback's projection follows his own (stale) picture. */
+export const OFF_ROUTE_SEEN_YD = 1.5;
+/** A defender this far (yd) behind the rush line is a rusher for the lane model whatever his momentary velocity. */
+export const RUSH_DEEP_YD = 1.0;
+
 function projectReceiver(world, receiverIdx, ahead) {
   let x;
   let y;
@@ -336,9 +363,24 @@ function projectReceiver(world, receiverIdx, ahead) {
   if (useRoute) {
     // The route simulation turns the corner with him (braking, plant, re-acceleration): this is what lets the
     // quarterback throw to a spot the receiver has not turned toward yet.
-    if (projectRoutePosition(world, receiverIdx, ahead, EXPECT)) {
+    if (projectRoutePosition(world, receiverIdx, ahead, EXPECT, ROUTE_ALT)) {
       x = EXPECT.x;
       y = EXPECT.y;
+      // The projection starts from where the receiver really is; the quarterback only knows where he SAW him one
+      // reaction time ago. Through a normal cut the two agree to within a yard (he knows the route). When they are
+      // far apart the receiver has just been knocked off his path (a jam, a collision): the quarterback does not
+      // know that yet, so the projection is carried back to the receiver he believes in.
+      if (!OMNI) {
+        const rp = world.players[receiverIdx];
+        const ex = REC.x + REC.vx * REC.age - rp.x;
+        const ey = REC.y + REC.vy * REC.age - rp.y;
+        const el = Math.sqrt(ex * ex + ey * ey);
+        if (el > OFF_ROUTE_SEEN_YD) {
+          const k = el >= OFF_ROUTE_SEEN_YD + 1 ? 1 : el - OFF_ROUTE_SEEN_YD;
+          x += ex * k;
+          y += ey * k;
+        }
+      }
       anticipated = ROUTE.preBreak && ROUTE.breakIn < ahead;
     } else {
       useRoute = false;
@@ -582,6 +624,7 @@ function laneScan(world, fx, fy, tx, ty, T, z0, z1, pre) {
   const tipScale = num(world.P && world.P.tipReachScale, 1);
   const arc = 0.5 * g * T * T;
   const rushLine = num(world.losX, 35) + RUSHER_DEPTH_YD;
+  const head = pre > 0 ? WINDUP_READ_FRAC * pre : 0;
   let nearIdx = -1;
   let nearD = Infinity;
   let nearF = 0;
@@ -624,7 +667,9 @@ function laneScan(world, fx, fy, tx, ty, T, z0, z1, pre) {
       if (d0 > 7) continue;
       // A rusher (in the backfield, coming at him) gets his hands up in the lane he is running through but
       // does not slide along it or time a full jump: arm span and a half leap.
-      const rusher = !locked && DX[i] < rushLine && (vx * (fx - DX[i]) + vy * (fy - DY[i])) > 0;
+      // (a man well into the backfield is in the rush whichever way a blocker has him moving this instant; right
+      // at the line it takes coming at the passer to be one - a defender hovering there is reading the throw)
+      const rusher = !locked && DX[i] < rushLine && (DX[i] < rushLine - RUSH_DEEP_YD || (vx * (fx - DX[i]) + vy * (fy - DY[i])) > 0);
       const stand = standingReachOf(players[i]) * tipScale;
       const jump = (standingReachOf(players[i]) + (rusher ? 0.4 : 1) * GENERIC_VERTICAL_YD) * tipScale;
       const lateral = locked ? 0.35 : rusher ? RUSHER_LANE_HALF_WIDTH : LANE_HALF_WIDTH;
@@ -636,8 +681,14 @@ function laneScan(world, fx, fy, tx, ty, T, z0, z1, pre) {
         let move = 0;
         let reachZ = stand;
         if (!locked) {
-          if (tf > LANE_REACT_SEC && !rusher) move = (tf - LANE_REACT_SEC) * LANE_MOVE_SPEED;
-          if (tf > LANE_REACT_SEC + 0.12) reachZ = jump;
+          // (an underneath defender reads the throwing motion: the share of the windup still to come that
+          // scanDefenders also grants him counts as a head start on the ball)
+          // (a rusher is fighting a blocker, not reading the windup; a defender SETTLED in the lane is sitting on
+          // the quarterback's eyes and breaks on the whole motion, one on the move only catches the end of it)
+          const settled = vx * vx + vy * vy < LANE_SETTLED_SPEED2;
+          const te = rusher ? tf : tf + (settled && pre > 0 ? pre : head);
+          if (te > LANE_REACT_SEC && !rusher) move = te - LANE_REACT_SEC; // seconds he has to move (turned into yards below)
+          if (te > LANE_REACT_SEC + 0.12) reachZ = jump;
         } else {
           reachZ = stand * 0.92;
         }
@@ -650,7 +701,23 @@ function laneScan(world, fx, fy, tx, ty, T, z0, z1, pre) {
         const cy = py + vy * drift;
         const ex = fx + ax * f - cx;
         const ey = fy + ay * f - cy;
-        const m = Math.sqrt(ex * ex + ey * ey) - lateral - move - 0.4 * DUNC[i];
+        const el = Math.sqrt(ex * ex + ey * ey);
+        if (move > 0) {
+          // How far he can get toward the ball's path in that time, from what he is doing NOW: his perceived
+          // velocity toward the lane, then acceleration-limited closing up to a shuffle / break speed. A man
+          // carrying a receiver away from the lane first has to stop (he gets nothing, or loses ground); nobody
+          // slides more than LANE_MAX_SLIDE on one throw.
+          const vt = el > 1e-6 ? (vx * ex + vy * ey) / el : 0;
+          // (a defender drifting off the lane at a shuffle can plant and come back: only one really running away,
+          // faster than LANE_DRIFT_FREE, is treated as leaving)
+          const v0 = vt > LANE_MOVE_SPEED ? LANE_MOVE_SPEED : vt >= 0 ? vt : vt > -LANE_DRIFT_FREE ? 0 : vt + LANE_DRIFT_FREE;
+          const t1 = (LANE_MOVE_SPEED - v0) / LANE_ACCEL;
+          let sl = move <= t1 ? v0 * move + 0.5 * LANE_ACCEL * move * move : v0 * t1 + 0.5 * LANE_ACCEL * t1 * t1 + LANE_MOVE_SPEED * (move - t1);
+          if (sl > LANE_MAX_SLIDE) sl = LANE_MAX_SLIDE;
+          else if (sl < -LANE_MAX_SLIDE) sl = -LANE_MAX_SLIDE;
+          move = sl;
+        }
+        const m = el - lateral - move - 0.4 * DUNC[i];
         if (m < worst) {
           worst = m;
           worstIdx = i;
@@ -746,10 +813,10 @@ export function windowThresholds(world, out) {
   riskTol = clamp01(riskTol);
   o.aggr = aggr;
   o.riskTol = riskTol;
-  o.needSep = minSep * (0.9 - 0.5 * aggr);
+  o.needSep = minSep * (0.7 - 0.5 * aggr);
   o.needNow = minSep * (0.7 - 0.4 * aggr);
   o.needComp = 0.42 - 0.28 * (aggr - 0.5);
-  o.maxInt = (0.03 + 0.09 * riskTol) * num(world.P && world.P.qbRiskScale, 1);
+  o.maxInt = (0.05 + 0.12 * riskTol) * num(world.P && world.P.qbRiskScale, 1);
   return o;
 }
 
@@ -895,6 +962,7 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   let catchEase = 1;
   let intScale = 1;
   let placed = false;
+  let overTop = false;
   if (!touchOver && SCAN.idx >= 0 && projSep < 2.5) {
     if (vertical && dist > 14 && SCAN.relU < -0.2 && SCAN.px > catchX) {
       // Defender over the top of a vertical route: stop the ball short and outside, where only the receiver turns.
@@ -904,6 +972,15 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
       type = 'back_shoulder';
       placed = true;
       catchEase = 0.9;
+    } else if (vertical && dist > 16 && REC.vx > 6.5 && SCAN.relU > 0.2 && SCAN.second > OVER_TOP_HELP_YD && SCAN.sepIdx === SCAN.idx) {
+      // A vertical route with the only defender in the picture TRAILING (on the passer's side of the catch point,
+      // his back to the ball) and nobody over the top: lead the receiver down the field. The yard he has on his man
+      // is worth more than a yard beside him - the defender has to play the ball through the receiver.
+      overTop = true;
+      if (type === 'bullet') type = 'lead';
+      catchEase = 0.92;
+      intScale = 0.45;
+      placed = true;
     } else if (SCAN.relU > 0.4 && projSep < 1.5 && rsp < 6 && type === 'bullet' && dist <= PLACEMENT_MAX_DIST) {
       // Defender sitting underneath the catch point: over his hands.
       type = 'high';
@@ -1000,7 +1077,8 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
     if (SCAN.second < 2) intCatch += 0.06 * (1 - SCAN.second / 2); // a second defender in the picture
   }
   // Accuracy: the sigma ball.js will use (distance x pressure) times platform and trajectory difficulty.
-  const pressure = num(qs.pressure, 0);
+  // what he feels of the rush (qbBrain.feelPressure, perception only) - not linePlay's ground-truth number
+  const pressure = qs.felt ? num(qs.felt.level, 0) : 0;
   const ownSpeed = Math.sqrt(q.vx * q.vx + q.vy * q.vy);
   // the same platform factor ball.throwBall applies: feet not set / on the run
   let platform = 1 + 0.07 * ownSpeed;
@@ -1021,7 +1099,7 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   const contest = clamp01(1 - projSep / 2);
   const hands = rd ? num(rd.hands, 0.7) + (num(rd.contestedCatch, 0.6) - num(rd.hands, 0.7)) * contest : 0.7;
   const pCatch = (0.55 + 0.45 * hands) * catchEase;
-  const sepS = clamp01(projSep / OPEN_WINDOW_YD);
+  const sepS = clamp01((overTop ? projSep + OVER_TOP_STEP_YD : projSep) / OPEN_WINDOW_YD);
   const pOpen = 0.22 + 0.78 * sepS * sepS * (3 - 2 * sepS);
   let comp = pAcc * pOpen * pCatch * (1 - deflectRisk) * (1 - 0.5 * intRisk);
   comp = comp < 0.02 ? 0.02 : comp > 0.97 ? 0.97 : comp;
@@ -1063,7 +1141,10 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   const prevOpen = !OMNI && qs.open && qs.open[receiverIdx] === 1;
   const hy = prevOpen ? 0.8 : 1;
   const reach = 0.82 * q.d.throwVelMax * q.d.throwVelMax / num(P && P.gravity, 10.725); // ~ ball.maxRange, closed form
-  const available = ROUTE.released;
+  // a receiver who has stepped out of bounds may not touch the ball first, and a catch point off the field is no
+  // catch: both are things he can see
+  const available = ROUTE.released && !recv.oob
+    && SOL.x > 0.5 && SOL.x < FIELD.LENGTH - 0.5 && SOL.y > 0.5 && SOL.y < FIELD.WIDTH - 0.5;
   const inRange = dist <= reach;
   const sepNow = SCAN.sep;
   let geomOpen = available && inRange && !laneBlocked;
@@ -1072,11 +1153,11 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   if (laneBlocked) pushReason(o, 'lane_blocked');
   if (touchOver) pushReason(o, 'touch_over_lane');
   if (type === 'back_shoulder') pushReason(o, 'back_shoulder');
-  if (projSep < TH.needSep * hy) {
+  if (projSep < TH.needSep * hy * (overTop ? 0.5 : 1)) {
     geomOpen = false;
     pushReason(o, SCAN.closing > 3 ? 'closing_defender' : 'tight_coverage');
   }
-  if (!anticipated && type !== 'back_shoulder' && sepNow < TH.needNow * hy && projSep < 2 * TH.needSep) {
+  if (!anticipated && type !== 'back_shoulder' && !overTop && sepNow < TH.needNow * hy && projSep < 2 * TH.needSep) {
     geomOpen = false;
     pushReason(o, 'covered_now');
   }
@@ -1084,7 +1165,10 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
     geomOpen = false;
     pushReason(o, 'int_risk');
   }
-  if (comp < TH.needComp - (prevOpen ? 0.05 : 0)) {
+  // (a ball down the field is worth more when it is caught: he takes a deep shot at a lower completion chance
+  // than he would accept on a short throw - down to DEEP_SHOT_COMP_MUL x at DEEP_SHOT_FULL_YD in the air)
+  const deepShot = clamp01((air - DEEP_SHOT_FROM_YD) / (DEEP_SHOT_FULL_YD - DEEP_SHOT_FROM_YD));
+  if (comp < TH.needComp * (1 - (1 - DEEP_SHOT_COMP_MUL) * deepShot) - (prevOpen ? 0.05 : 0)) {
     geomOpen = false;
     pushReason(o, 'low_completion');
   }

@@ -2,7 +2,7 @@
 // Calibration matrix: ~12 varied pass plays x the 14 coverages x N seeds, default (average) rosters.
 //
 //   node scripts/calibrate.mjs [--n 150] [--seed 1000] [--plays dagger,mesh] [--coverages cover3,cover1]
-//                              [--profile default|elite_qb|poor_qb|elite_wr|elite_db|elite_ol|elite_dl|...]
+//                              [--profile default|average|elite_qb|poor_qb|elite_wr|elite_db|elite_ol|elite_dl|...]
 //                              [--jobs 4] [--matrix] [--targets] [--json file] [--quiet]
 //
 //   --matrix    also print the play x coverage tables (completion %, yards/attempt, explosive %)
@@ -68,6 +68,9 @@ export const PROFILES = {
   default: [],
   elite_qb: [{ side: 'offense', who: (p) => p.pos === 'QB', keys: QB_KEYS, value: 93 }],
   poor_qb: [{ side: 'offense', who: (p) => p.pos === 'QB', keys: QB_KEYS, value: 55 }],
+  // the two halves of poor_qb, to see which one a difference comes from
+  poor_qb_mind: [{ side: 'offense', who: (p) => p.pos === 'QB', keys: ['ant', 'pro', 'awr', 'prc', 'pka'], value: 55 }],
+  poor_qb_arm: [{ side: 'offense', who: (p) => p.pos === 'QB', keys: ['thp', 'sac', 'mac', 'dac', 'tup'], value: 55 }],
   elite_wr: [{ side: 'offense', who: isRecv, keys: WR_KEYS, value: 93 }],
   poor_wr: [{ side: 'offense', who: isRecv, keys: WR_KEYS, value: 58 }],
   elite_db: [{ side: 'defense', who: isCover, keys: DB_KEYS, value: 93 }],
@@ -76,6 +79,15 @@ export const PROFILES = {
   poor_ol: [{ side: 'offense', who: (p) => p.pos === 'OL', keys: OL_KEYS, value: 58 }],
   elite_dl: [{ side: 'defense', who: isDl, keys: DL_KEYS, value: 93 }],
   poor_dl: [{ side: 'defense', who: isDl, keys: DL_KEYS, value: 58 }],
+  // every group that the other profiles touch, both sides, at one middling level: the stock rosters are stars
+  // (85-95 at the skill positions), which is not what the target bands describe
+  average: [
+    { side: 'offense', who: (p) => p.pos === 'QB', keys: QB_KEYS, value: 74 },
+    { side: 'offense', who: isRecv, keys: WR_KEYS, value: 74 },
+    { side: 'defense', who: isCover, keys: DB_KEYS, value: 74 },
+    { side: 'offense', who: (p) => p.pos === 'OL', keys: OL_KEYS, value: 74 },
+    { side: 'defense', who: isDl, keys: DL_KEYS, value: 74 },
+  ],
 };
 
 export function applyProfile(play, profileIds) {
@@ -105,6 +117,7 @@ export function rowOf(run, playId, coverageId, seed) {
     target: r.targetId, ttt: r.timeToThrow, ttp: r.timeToPressure, pressured: r.pressured, td: r.touchdown,
     route: null, depth: null, throwType: null, drop: false, pbu: false, tip: false, sep: null, catchable: false,
     lineTip: false, missYd: null, underPressure: false, ec: r.estCompletionProb, ei: r.estInterceptionProb, how: null,
+    cc: null, ci: null, // the quarterback's estimate when he COMMITTED (ec / ei: at the release)
   };
   const ev = run.events;
   let offAttempt = false;
@@ -118,6 +131,7 @@ export function rowOf(run, playId, coverageId, seed) {
       row.underPressure = d.pressure > 0.5;
     } else if (e.type === 'throw_commit') {
       row.how = d && d.how ? d.how : null;
+      if (d && typeof d.compProb === 'number') { row.cc = d.compProb; row.ci = d.intRisk; }
     } else if (e.type === 'catch' || e.type === 'drop') {
       if (!offAttempt && d && typeof d.separation === 'number') {
         offAttempt = true;
@@ -388,6 +402,19 @@ export function report(res, o) {
     if (b.length) cal2.push(`${f0(lo * 100)}-${f0(Math.min(hi, 1) * 100)}%: ${f1(pct(b.filter((r) => r.outcome === 'interception').length, b.length))}% of ${b.length}`);
   }
   out.push('QB estimate check - interceptions by his estimated interception risk: ' + cal2.join('; '));
+  const cal3 = [];
+  const cal4 = [];
+  const committed = aimedRows.filter((r) => typeof r.cc === 'number');
+  for (const [lo, hi] of [[0, 0.3], [0.3, 0.5], [0.5, 0.65], [0.65, 0.8], [0.8, 1.01]]) {
+    const b3 = committed.filter((r) => r.cc >= lo && r.cc < hi);
+    if (b3.length) cal3.push(`${f0(lo * 100)}-${f0(Math.min(hi, 1) * 100)}%: ${f0(pct(b3.filter((r) => r.outcome === 'complete').length, b3.length))}% of ${b3.length}`);
+  }
+  for (const [lo, hi] of [[0, 0.02], [0.02, 0.05], [0.05, 0.08], [0.08, 0.12], [0.12, 1.01]]) {
+    const b3 = committed.filter((r) => r.ci >= lo && r.ci < hi);
+    if (b3.length) cal4.push(`${f0(lo * 100)}-${f0(Math.min(hi, 1) * 100)}%: ${f1(pct(b3.filter((r) => r.outcome === 'interception').length, b3.length))}% of ${b3.length}`);
+  }
+  out.push('  ... by his estimates when he COMMITTED to the throw - completion: ' + cal3.join('; '));
+  out.push('  ... by his estimates when he COMMITTED to the throw - interceptions: ' + cal4.join('; '));
   const hows = by(aimedRows, 'how');
   out.push('Throws by decision: ' + [...hows.entries()].sort((a, b2) => b2[1].length - a[1].length).map(([k, v]) => `${k} ${f0(pct(v.length, aimedRows.length))}% (${f0(pct(v.filter((r) => r.outcome === 'complete').length, v.length))}c ${f1(pct(v.filter((r) => r.outcome === 'interception').length, v.length))}int)`).join('  '));
 

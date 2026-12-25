@@ -266,8 +266,11 @@ test('interception returns on real plays: the returner heads for the offense\'s 
       let chasers = 0;
       while (world.phase !== 'dead' && world.tick < limit) {
         step(world);
-        ticks++;
         assert.ok(finitePlayers(world));
+        // only ticks in which he is a free runner count: wrapped up and on his way to the ground he decides nothing
+        // (calibration pass: how long the fall takes now depends on the tackler's hit power)
+        if (c.brain.tk) continue;
+        ticks++;
         if (world.phase === 'return') {
           if (c.intent.tx < c.x - 0.5) wantsBack++;
           if (ticks === 30) for (let i = 0; i < OFFENSE_COUNT; i++) if (world.players[i].state === 'pursue') chasers++;

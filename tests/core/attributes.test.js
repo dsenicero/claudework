@@ -362,6 +362,8 @@ test('cut speed retention: poor route runners lose far more through sharp breaks
   assert.equal(routeDepthClass(5), 'short');
   assert.equal(routeDepthClass(12), 'medium');
   assert.equal(routeDepthClass(25), 'deep');
+  assert.equal(routeDepthClass(13.9), 'medium');
+  assert.equal(routeDepthClass(15), 'deep', 'the shipped dig (15) and comeback (16) break as deep routes: drr is live on stock templates');
   near(plantTimeForCut(0.2, H), 0.2, 1e-12);
   near(plantTimeForCut(0.2, H / 2), 0.1, 1e-12);
   near(plantTimeForCut(0.2, Math.PI), 0.4, 1e-12);
@@ -427,10 +429,11 @@ test('QB accuracy sigma by depth and pressure', () => {
   // anchors in yards of aim error
   const avg = derive(flat(all(50)));
   const elite = derive(flat(all(99)));
-  near(avg.accSigmaShort, 0.75, 1e-9);
-  near(elite.accSigmaShort, 0.28, 1e-9);
-  near(avg.accSigmaDeep, 3.0, 1e-9);
-  near(elite.accSigmaDeep, 1.1, 1e-9);
+  // (anchors widened in the calibration pass: the old ones made every pass land on the numbers - see DECISIONS.md)
+  near(avg.accSigmaShort, 0.95, 1e-9);
+  near(elite.accSigmaShort, 0.48, 1e-9);
+  near(avg.accSigmaDeep, 3.6, 1e-9);
+  near(elite.accSigmaDeep, 1.8, 1e-9);
   assert.ok(avg.pressurePenalty > elite.pressurePenalty);
   near(avg.pressurePenalty, 1.0, 1e-9);
   near(avg.anticipationLead, 0.15, 1e-9);

@@ -248,7 +248,9 @@ test('full engine: the check-release back stays in against the blitz and release
   };
   const blitz = stays(withScheme('man', buildPlay({ defense: { coverageId: 'zone_blitz' } })), 24);
   const base = stays(defaultPlay(), 24);
-  assert.ok(blitz.blocked >= 0.5, `blocks the blitz on ${blitz.blocked} of plays`);
+  // (the quarterback now gets a hot throw out at ~1.8 s against this blitz, often before the back's block is
+  // engaged at ~1.7-2.1 s: staying in is measured by not releasing, contact by a lower share than before)
+  assert.ok(blitz.blocked >= 0.15 && blitz.blocked > base.blocked + 0.1, `blocks the blitz on ${blitz.blocked} of plays (base ${base.blocked})`);
   assert.ok(blitz.released <= 0.3, `rarely gets out against the blitz (${blitz.released})`);
   assert.ok(base.released >= 0.8, `releases against four (${base.released})`);
   assert.ok(base.blocked <= 0.2);

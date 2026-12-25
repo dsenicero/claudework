@@ -97,6 +97,25 @@ function cloneValue(v) {
   return out;
 }
 
+/** Largest wind component accepted (yd/s; 15 yd/s is about 31 mph). */
+export const WIND_MAX = 15;
+/** Longest pre-snap motion path accepted (yd from the alignment spot through every point). */
+export const MOTION_MAX_YD = 45;
+/** Most points a motion path may have. */
+export const MOTION_MAX_POINTS = 8;
+
+function motionLength(align, pts) {
+  let x = isObj(align) ? numOr(align.dx, 0) : 0;
+  let y = isObj(align) ? numOr(align.dy, 0) : 0;
+  let len = 0;
+  for (const q of pts) {
+    len += Math.hypot(q.dx - x, q.dy - y);
+    x = q.dx;
+    y = q.dy;
+  }
+  return len;
+}
+
 function normSituation(s) {
   const src = isObj(s) ? s : {};
   const out = {};
@@ -114,7 +133,7 @@ function normSituation(s) {
   out.defAggression = clamp(numOr(src.defAggression, 0.5), 0, 1);
   out.fatigue = clamp(numOr(src.fatigue, 0), 0, 1);
   const w = isObj(src.weather) ? src.weather : {};
-  out.weather = { windX: numOr(w.windX, 0), windY: numOr(w.windY, 0), rain: clamp(numOr(w.rain, 0), 0, 1) };
+  out.weather = { windX: clamp(numOr(w.windX, 0), -WIND_MAX, WIND_MAX), windY: clamp(numOr(w.windY, 0), -WIND_MAX, WIND_MAX), rain: clamp(numOr(w.rain, 0), 0, 1) };
   return out;
 }
 
@@ -187,7 +206,11 @@ function normOffPlayer(p) {
   if (out.block && isObj(p.block) && typeof p.block.targetId === 'string') out.block.targetId = p.block.targetId;
   out.motion = null;
   if (isObj(p.motion) && Array.isArray(p.motion.points)) {
-    const pts = p.motion.points.filter((q) => isObj(q) && fin(q.dx) && fin(q.dy)).map((q) => ({ dx: q.dx, dy: q.dy }));
+    let pts = p.motion.points.filter((q) => isObj(q) && fin(q.dx) && fin(q.dy)).map((q) => ({ dx: q.dx, dy: q.dy }));
+    // a motion is a few points and a few seconds: cut an absurd path where it exceeds the limits
+    if (pts.length > MOTION_MAX_POINTS) pts = pts.slice(0, MOTION_MAX_POINTS);
+    while (pts.length > 1 && motionLength(p.align, pts) > MOTION_MAX_YD) pts.pop();
+    if (pts.length === 1 && motionLength(p.align, pts) > MOTION_MAX_YD) pts = [];
     if (pts.length > 0) out.motion = { type: typeof p.motion.type === 'string' ? p.motion.type : 'shift', points: pts, snapOnMotion: !!p.motion.snapOnMotion };
   }
   return out;
@@ -246,7 +269,18 @@ function normOffense(o, situation) {
     }
     return built;
   };
-  const hasPlayers = validPlayerList(src.players);
+  let hasPlayers = validPlayerList(src.players);
+  if (hasPlayers) {
+    // a roster with a repeated id or without exactly one quarterback cannot be simulated: rebuild it
+    const ids = {};
+    let qbs = 0;
+    for (const p of src.players) {
+      if (ids[p.id]) hasPlayers = false;
+      ids[p.id] = true;
+      if (p.pos === 'QB') qbs++;
+    }
+    if (qbs !== 1) hasPlayers = false;
+  }
   const base = hasPlayers ? null : build();
   const players = hasPlayers ? src.players.map(normOffPlayer) : base.players;
   const out = {
@@ -267,6 +301,18 @@ function normOffense(o, situation) {
   return out;
 }
 
+// Only a plain object of valid assignments survives (anything else would make the play unbuildable).
+function cleanOverrides(o) {
+  if (!isObj(o) || Array.isArray(o)) return {};
+  const out = {};
+  for (const k of Object.keys(o)) {
+    const a = o[k];
+    if (!isObj(a) || validateAssignment(a)) continue;
+    out[k] = a;
+  }
+  return out;
+}
+
 const DEF_PASS_KEYS = ['zoneParams', 'matchParams', 'rushers', 'blitzers', 'alignOverrides'];
 
 function normDefense(d, offPlayers, situation) {
@@ -280,7 +326,7 @@ function normDefense(d, offPlayers, situation) {
     cornerLeverage: src.cornerLeverage,
     safetyDepth: src.safetyDepth,
     pressLevel: src.pressLevel,
-    overrides: src.overrides,
+    overrides: cleanOverrides(src.overrides),
   };
   for (const k of DEF_PASS_KEYS) if (src[k] !== undefined && src[k] !== null) cfg[k] = src[k];
   if (Array.isArray(src.players)) {
@@ -477,6 +523,8 @@ export function validatePlay(play) {
       }
       if (isObj(p.motion) && (!Array.isArray(p.motion.points) || p.motion.points.some((q) => !isObj(q) || !fin(q.dx) || !fin(q.dy)))) {
         problems.push(`${where}: motion has a non-numeric point`);
+      } else if (isObj(p.motion) && (p.motion.points.length > MOTION_MAX_POINTS || motionLength(p.align, p.motion.points) > MOTION_MAX_YD)) {
+        problems.push(`${where}: motion path is longer than ${MOTION_MAX_YD} yd or ${MOTION_MAX_POINTS} points`);
       }
     }
     if (qbs !== 1) problems.push(`offense needs exactly one quarterback (found ${qbs})`);
@@ -524,6 +572,12 @@ export function validatePlay(play) {
     if (def.overrides !== undefined && !isObj(def.overrides)) problems.push('defense.overrides must be an object');
   }
 
+  if (isObj(play.situation) && isObj(play.situation.weather)) {
+    const w = play.situation.weather;
+    if ((w.windX !== undefined && (!fin(w.windX) || Math.abs(w.windX) > WIND_MAX)) || (w.windY !== undefined && (!fin(w.windY) || Math.abs(w.windY) > WIND_MAX))) {
+      problems.push(`situation.weather wind must be within +-${WIND_MAX} yd/s`);
+    }
+  }
   if (!isObj(play.variance)) problems.push('variance is missing');
   else {
     for (const k of Object.keys(DEFAULT_VARIANCE)) {

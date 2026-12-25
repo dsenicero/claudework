@@ -40,19 +40,17 @@ function twoPlayerWorld(reaObserver = 50, params = QUIET) {
   return w;
 }
 
-test('init builds a typed-array history of at least 90 ticks sized from params', () => {
+test('init builds a typed-array history of fixed capacity (HISTORY_SEC; no slider: it was a dead control)', () => {
   const w = makeFullWorld();
   const h = init(w);
   assert.equal(w.hist, h);
   assert.ok(h.n >= MIN_HISTORY_TICKS);
-  assert.equal(h.n, 92); // 1.5 s default -> 90 ticks + 2
+  assert.equal(h.n, 152); // 2.5 s -> 150 ticks + 2
   assert.ok(h.px instanceof Float64Array);
   assert.equal(h.px.length, h.n * 22);
   assert.equal(h.qbIdx, 0);
-  const big = makeFullWorld({ params: { perceptionHistorySec: 3 } });
-  assert.equal(init(big).n, 182);
-  const small = makeFullWorld({ params: { perceptionHistorySec: 0.5 } });
-  assert.equal(init(small).n, 92);
+  const other = makeFullWorld({ params: { perceptionHistorySec: 0.5 } });
+  assert.equal(init(other).n, 152); // an unknown / legacy param changes nothing
 });
 
 test('history is excluded from JSON so world snapshots / recordings stay deterministic', () => {

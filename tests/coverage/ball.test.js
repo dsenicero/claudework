@@ -91,10 +91,14 @@ test('he takes an interception angle when he can beat the ball there, plays thro
   assert.ok(dist(P(w, 'FAR'), { x: LOS + 15, y: BALL_Y }) < 13 - 4, 'he still drives on it');
   assert.equal(P(w, 'FAR').state, 'break_on_ball');
   assert.ok(P(w, 'FAR').intent.accelMul > 1, 'with his closing burst');
-  // outside BREAK_RANGE and not under the flight path: he keeps playing his assignment
-  assert.equal(breakOf(w, 'GONE'), undefined);
-  assert.equal(P(w, 'GONE').state, 'zone');
+  // outside BREAK_RANGE and not under the flight path: no play on the ball - but the ball is thrown in front of
+  // this deep defender, so he stops gaining depth and rallies to the catch (he does not guard grass)
   assert.ok(dist({ x: LOS + 30, y: BALL_Y + 22 }, { x: LOS + 15, y: BALL_Y }) > BREAK_RANGE);
+  const gone = breakOf(w, 'GONE');
+  assert.equal(gone.data.angle, 'rally');
+  assert.match(gone.text, /rallies to the throw/);
+  assert.ok(dist(P(w, 'GONE'), { x: LOS + 15, y: BALL_Y }) < dist({ x: LOS + 30, y: BALL_Y + 22 }, { x: LOS + 15, y: BALL_Y }) - 3, 'he closes on the catch');
+  assert.ok(P(w, 'GONE').x > LOS + 15, 'from over the top');
 });
 
 test('an underneath defender under the flight path steps into the throwing lane (tip chance); a ball over his head is left alone', () => {
@@ -153,7 +157,10 @@ test('a trail-man defender with his back to the ball reacts late, off the receiv
     const x = P(w, 'X');
     const flight = 1.6;
     launchBall(w, x.x + x.vx * flight, 44, flight);
-    run(w, 2.4 + flight + 0.1, null, flyBall);
+    // the receiver turns his head and gets his hands ready over the last part of the flight: that body language
+    // (perception's FLAG_TRACKING, seen one reaction time late) is the only cue the trailing corner has
+    const turnAt = 2.4 + flight - HANDS_CUE_SEC - 0.4;
+    run(w, 2.4 + flight + 0.1, (wd) => { if (wd.time >= turnAt) P(wd, 'X').state = 'track_ball'; }, flyBall);
     const ecb = breakOf(w, 'CB');
     const efs = breakOf(w, 'FS');
     return { w, cb: ecb ? (ecb.tick - throwTick) * DT : Infinity, fs: efs ? (efs.tick - throwTick) * DT : Infinity, flight, rt: cb.d.reactionTime };
@@ -229,8 +236,8 @@ test('real plays: break_on_ball events are perception-timed for every coverage a
         const p = out.world.players[out.world.byId[e.actor]];
         assert.equal(p.team, 'D');
         assert.ok(e.tick - rel.tick >= Math.round(p.d.reactionTime / DT) - 1, `${coverageId} ${e.actor}: broke ${e.tick - rel.tick} ticks after the release, reaction ${p.d.reactionTime.toFixed(2)} s`);
-        assert.ok(['intercept', 'catch_point', 'lane'].includes(e.data.angle));
-        assert.ok(e.data.dist <= BREAK_RANGE || e.data.angle === 'lane');
+        assert.ok(['intercept', 'catch_point', 'lane', 'rally'].includes(e.data.angle));
+        assert.ok(e.data.dist <= BREAK_RANGE || e.data.angle === 'lane' || e.data.angle === 'rally');
         total++;
       }
       assert.equal(new Set(breaks.map((e) => e.actor)).size, breaks.length, `${coverageId}: one break event per defender`);

@@ -24,6 +24,8 @@ function contact(o) {
     carrier: { x: 50, y: 26, vx: cv[0], vy: cv[1], attrs: c.ca || AVG, body: c.cb, fatigue: c.cf },
     defenders: [{ x: 50 + at[0], y: 26 + at[1], vx: dv[0], vy: dv[1], attrs: c.da || AVG, body: c.db, fatigue: c.df }, ...(c.extra || [])],
   });
+  // an established runner unless the case asks for a receiver hit in the act of catching (c.catchAge, seconds)
+  w.stats.catchTick = w.tick - Math.round((c.catchAge === undefined ? 2 : c.catchAge) * 60);
   const out = {};
   const prob = tackleProbability(w, w.scene.defenders[0], w.scene.carrier, out);
   return { w, prob, out };
@@ -389,11 +391,11 @@ test('an elite elusive carrier against a poor tackler evades clearly more than t
 });
 
 test('a carrier wrapped up at the sideline is ruled out of bounds when the tackle carries him over it', () => {
-  // running up the sideline 0.5 yd in bounds; the defender hits him from the field side at speed
+  // running up the sideline 0.3 yd in bounds; the defender hits him from the field side at speed
   let out = 0;
   let tackled = 0;
   for (let s = 1; s <= 30; s++) {
-    const w = scene({ seed: s, carrier: { x: 50, y: 0.5, vx: 8, vy: 0, attrs: AVG }, defenders: [{ x: 55.5, y: 4.2, vx: -4, vy: -6, attrs: rated(70, { hit: 95, str: 95 }), body: { weightLb: 240 } }] });
+    const w = scene({ seed: s, carrier: { x: 50, y: 0.3, vx: 8, vy: 0, attrs: AVG }, defenders: [{ x: 55.5, y: 4.0, vx: -4, vy: -6, attrs: rated(70, { hit: 95, str: 95 }), body: { weightLb: 240 } }] });
     const r = runScene(w, 240, DUMB);
     if (r.reason === 'out_of_bounds') {
       out++;
@@ -433,4 +435,17 @@ test('no NaN through any contact outcome, including two bodies on the same spot'
     }
     for (const e of w.events) if (e.data && e.data.prob !== undefined) assert.ok(Number.isFinite(e.data.prob) && Number.isFinite(e.data.dist));
   }
+});
+
+test('hit as he catches it: a receiver is easier to get down in the first moment after the catch, fading out', () => {
+  const runner = contact();
+  const atCatch = contact({ catchAge: 0 });
+  const half = contact({ catchAge: 0.3 });
+  const late = contact({ catchAge: 0.7 });
+  assert.ok(atCatch.prob > half.prob && half.prob > runner.prob, `${atCatch.prob} > ${half.prob} > ${runner.prob}`);
+  assert.equal(late.prob, runner.prob, 'the bonus is gone once the ball is tucked away');
+  // it belongs to the man who caught it only
+  const other = contact({ catchAge: 0 });
+  other.w.stats.catcherIdx = -1;
+  assert.equal(tackleProbability(other.w, other.w.scene.defenders[0], other.w.scene.carrier), runner.prob);
 });

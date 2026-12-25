@@ -40,6 +40,9 @@ export const PLAYER_STATES = Object.freeze([
   'rush', 'drop', 'zone', 'man', 'trail', 'spy', 'break_on_ball', 'pursue', 'down',
 ]);
 
+/** Longest pre-snap motion the engine simulates (s). */
+export const MAX_MOTION_SEC = 8;
+
 function fin(v, d) {
   return typeof v === 'number' && Number.isFinite(v) ? v : d;
 }
@@ -83,6 +86,19 @@ function sampleExtraVariance(rng, attrs, P, amounts) {
     rush: clamp(1 + 1.5 * sigma * aRush * g2, 0.8, 1.2),
     qbAccuracy: clamp(1 + 2 * sigma * aQb * g3, 0.7, 1.5),
   };
+}
+
+// Deep copy of plain JSON data (assignments: small objects with a few nested arrays).
+function clonePlain(v) {
+  if (v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i++) out[i] = clonePlain(v[i]);
+    return out;
+  }
+  const out = {};
+  for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k)) out[k] = clonePlain(v[k]);
+  return out;
 }
 
 function makePlayer(idx, team, src, world, varRoot) {
@@ -144,13 +160,16 @@ function makePlayer(idx, team, src, world, varRoot) {
     speed: 0,
     state: 'stance',
     role: team === TEAM_OFFENSE ? src.role || (src.pos === 'QB' ? 'qb' : 'block') : null,
-    assignment: team === TEAM_DEFENSE ? src.assignment || null : null,
+    // a private deep copy: geometry / match-spec memos are keyed on the assignment object, so a world must never
+    // share one with the (editable) PlayConfig or with another world
+    assignment: team === TEAM_DEFENSE ? clonePlain(src.assignment || null) : null,
     intent: { tx: x, ty: y, speed: 0, mode: 'stand', faceX: undefined, faceY: undefined, arrive: false },
     brain: {},
     engagedWith: -1,
     balance: 1,
     fatigue,
     stun: 0,
+    oob: false, // has been out of bounds without the ball (may not be first to touch a pass)
     // --- additions to the contract shape (all plain JSON) ---
     homeX: world.losX + homeDx, // where he is at the snap (alignment spot; the END of his motion if he has one)
     homeY: clamp(world.ballY + homeDy, 0.5, FIELD.WIDTH - 0.5),
@@ -302,6 +321,9 @@ export function createWorld(play, opts) {
     const sec = pathLength(a.dx, a.dy, p.motion.points) / MOTION_SPEED + MOTION_SLACK_SEC + (p.motion.snapOnMotion ? 0 : 0.5);
     if (sec > motionSec) motionSec = sec;
   }
+  // nobody stays in motion for minutes: a path longer than MAX_MOTION_SEC is cut off by the snap (validatePlay
+  // rejects such a path; this is the engine's own guard for unvalidated input)
+  if (motionSec > MAX_MOTION_SEC) motionSec = MAX_MOTION_SEC;
   if (motionSec > 0) world.snapTick = PRESNAP_SET_TICKS + secondsToTicks(motionSec);
   world.maxTick = world.snapTick + MAX_TICKS;
 

@@ -40,7 +40,7 @@ const DEFS = [
     drop: 'medium', progressionMode: 'pure', protection: 'man',
     jobs: [
       job('over', 'shallow_cross', ['S2', 'S3', 'S1'], { depth: 6 }),
-      job('under', 'drag', ['W2', 'W1', 'W3'], { depth: 5 }),
+      job('under', 'drag', ['W2', 'W1', 'W3'], { depth: 4.5 }), // passes 1.5 yd under the over at the mesh point
       job('corner', 'corner', ['S1', 'S3', 'W1'], { depth: 12 }),
       job('sit', 'sit', ['S3'], { depth: 8, width: 3 }),
       job('backside', 'post', ['W1'], { depth: 12 }),
@@ -88,7 +88,9 @@ const DEFS = [
       job('bender', 'skinny_post', ['S3', 'W3'], { depth: 10, width: 7 }),
       CHECK,
     ],
-    progression: [read('seam', 'read', { keyDefender: 'auto' }), read('seam_w'), read('bender'), read('go'), read('go_w'), read('check', 'checkdown')],
+    // the outside go routes are pre-snap alerts (a shot only against a tight corner with no help); the real reads
+    // are the seams off the safeties, thrown on time at the top of the drop, then the back
+    progression: [read('go', 'alert'), read('go_w', 'alert'), read('seam', 'read', { keyDefender: 'auto', minTime: 1.5 }), read('seam_w'), read('bender'), read('check', 'checkdown')],
   },
   {
     id: 'stick', name: 'Stick',

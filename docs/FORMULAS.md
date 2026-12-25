@@ -42,8 +42,8 @@ throw power 99 → 26.5 yd/s, 50 → 22 yd/s.**
 | `dis` | Discipline | Mental | `consistencySigma`, `falseStepProb`, `commErrorProb` | Resistance to false steps and blown assignments; play-to-play consistency. |
 | `rel` | Release | Receiving | `releaseVsPress` | Beating press coverage at the line of scrimmage. |
 | `srr` | Short Route Running | Receiving | `cutSkillShort` | Speed retained through breaks on short routes (under ~8 yd). |
-| `mrr` | Medium Route Running | Receiving | `cutSkillMedium` | Speed retained through breaks on intermediate routes (~8-18 yd). |
-| `drr` | Deep Route Running | Receiving | `cutSkillDeep` | Speed retained through breaks and stems on deep routes (18+ yd). |
+| `mrr` | Medium Route Running | Receiving | `cutSkillMedium` | Speed retained through breaks on intermediate routes (~8-14 yd). |
+| `drr` | Deep Route Running | Receiving | `cutSkillDeep` | Speed retained through breaks and stems on deep routes (14+ yd: comebacks, deep outs, deep crossers, double moves). |
 | `cth` | Catching | Receiving | `hands`, `trafficCatch`, `contestedCatch`, `ballSkill` | Hands: securing a catchable ball; also sets effective catch radius. |
 | `cit` | Catch in Traffic | Receiving | `trafficCatch` | Holding on with defenders closing or contact at the catch point. |
 | `ctc` | Contested Catch | Receiving | `contestedCatch` | Winning the ball when a defender is also playing it. |
@@ -62,7 +62,7 @@ throw power 99 → 26.5 yd/s, 50 → 22 yd/s.**
 | `bsk` | Ball Skills | Coverage | `ballSkill` | Playing the ball in the air: deflections and interceptions. |
 | `rrc` | Route Recognition | Coverage | `routeRecogTime` | Delay before a defender identifies a route break and reacts to it. |
 | `pbk` | Pass Blocking | Blocking | `passBlockPower`, `mirrorSkill` | Sustaining a pass block against power and finesse. |
-| `rbk` | Run Blocking | Blocking | `runBlockPower`, `push` | Drive-block power and forward push. |
+| `rbk` | Run Blocking | Blocking | `runBlockPower`, `push` | Sustaining a block once the ball is thrown; a share of forward push. |
 | `anc` | Anchor | Blocking | `anchor` | Holding ground against the bull rush. |
 | `ftw` | Footwork | Blocking | `backpedalSpeedFrac`, `shuffleSpeedFrac`, `mirrorSkill` | Mirroring a rusher laterally; kick-slide and shuffle speed. |
 | `bwr` | Blocking Awareness | Blocking | `pickupAwareness` | Identifying blitzers, stunts and the most dangerous rusher to pick up. |
@@ -128,9 +128,9 @@ Body measurements (`heightIn`, `weightLb`, `armIn`) feed `reach`, `standingReach
 | `throwVelMax` | yd/s | thp | 18 | 22 | 26.5 | x ballVelocityScale | ball, qbEval (time of flight) | Maximum release velocity. |
 | `releaseTime` | s | 0.4·pro + 0.3·agi + 0.3·thp | 0.6 | 0.46 | 0.34 | none | qbBrain (windup) | Time from throw commit to ball release. |
 | `readTime` | s | 0.75·pro + 0.25·awr | 0.8 | 0.48 | 0.24 | x qbProcessingScale x fatigueReactMul x variance.reaction | qbBrain | Minimum time spent evaluating one read before progressing. |
-| `accSigmaShort` | yd | sac | 1.6 | 0.75 | 0.28 | / throwAccuracyScale / variance.skill | ball (aim error) | Aim-error sigma at 10 yd. |
-| `accSigmaMedium` | yd | mac | 2.8 | 1.35 | 0.5 | / throwAccuracyScale / variance.skill | ball (aim error) | Aim-error sigma at 20 yd. |
-| `accSigmaDeep` | yd | dac | 6 | 3 | 1.1 | / throwAccuracyScale / variance.skill | ball (aim error) | Aim-error sigma at 40 yd. |
+| `accSigmaShort` | yd | sac | 1.6 | 0.95 | 0.48 | / throwAccuracyScale / variance.skill | ball (aim error) | Aim-error sigma at 10 yd. |
+| `accSigmaMedium` | yd | mac | 2.8 | 1.7 | 0.9 | / throwAccuracyScale / variance.skill | ball (aim error) | Aim-error sigma at 20 yd. |
+| `accSigmaDeep` | yd | dac | 7 | 3.6 | 1.8 | / throwAccuracyScale / variance.skill | ball (aim error) | Aim-error sigma at 40 yd. |
 | `pressurePenalty` | x | tup | 2 | 1 | 0.25 | x pressureSensitivity | ball / qbBrain: sigma x (1 + pressurePenalty x pressure) | Fractional aim-error increase at full pressure (pressure 0..1). |
 | `anticipationLead` | s | 0.8·ant + 0.2·awr | 0 | 0.15 | 0.5 | x anticipationScale | qbBrain / qbEval | How long before the break the QB may commit to a throw. |
 | `pocketSense` | 0..1 | 0.7·pka + 0.3·awr | 0 | 0.505 | 1 | x variance.skill | qbBrain (pressure detection outside vision cone, step-up / escape) | Feel for pressure. (linear 0..1) |
@@ -151,7 +151,7 @@ Body measurements (`heightIn`, `weightLb`, `armIn`) feed `reach`, `standingReach
 | `player.d.` | Unit | Blend | @0 | @50 | @99 | Modifiers | Used by | Notes |
 |---|---|---|---|---|---|---|---|---|
 | `passBlockPower` | 0..1 | 0.6·pbk + 0.4·str | 0 | 0.505 | 1 | x blockStrengthScale x variance.skill | linePlay | Pass-block contest strength. (linear 0..1) |
-| `runBlockPower` | 0..1 | 0.7·rbk + 0.3·str | 0 | 0.505 | 1 | x blockStrengthScale x variance.skill | linePlay (drive on a set / screen), carrier downfield blocks | Drive-block contest strength. (linear 0..1) |
+| `runBlockPower` | 0..1 | 0.7·rbk + 0.3·str | 0 | 0.505 | 1 | x blockStrengthScale x variance.skill | linePlay (how long a block is sustained after the throw) | Drive-block strength: staying on a defender once the ball is out. (linear 0..1) |
 | `anchor` | 0..1 | 0.7·anc + 0.3·str | 0 | 0.505 | 1 | x lineMassFactor x blockStrengthScale x variance.skill | linePlay vs powerRush | Resistance to being driven back. (linear 0..1) |
 | `mirrorSkill` | 0..1 | 0.65·ftw + 0.25·agi + 0.1·pbk | 0 | 0.505 | 1 | x variance.skill | linePlay vs finesseRush | Staying square to a rusher laterally. (linear 0..1) |
 | `pickupAwareness` | 0..1 | 0.7·bwr + 0.2·awr + 0.1·prc | 0 | 0.505 | 1 | x variance.skill | linePlay (blitz / stunt pickup, check-release) | Identifying the right rusher. (linear 0..1) |
@@ -221,7 +221,7 @@ retention = clamp(1 − loss, 0.03, 1)
 
 `q` is the cutting skill for the route depth class: `cutSkillShort` (uses `srr`), `cutSkillMedium` (`mrr`), `cutSkillDeep` (`drr`),
 each `0.45·cod + 0.40·route-running + 0.15·agi`, or `cutSkillBase` (`0.7·cod + 0.3·agi`) when no class is given
-(defenders, ball carriers). `routeDepthClass(depthYd)`: < 8 yd short, < 18 yd medium, else deep.
+(defenders, ball carriers). `routeDepthClass(depthYd)`: < 8 yd short, < 14 yd medium, else deep.
 Nobody turns 90° at full speed: even q = 1 keeps only 70 %. Poor route runners lose far more on sharp cuts (Integrity rule 3):
 
 | q | 30° | 45° | 90° | 135° | 180° |
@@ -336,7 +336,6 @@ These numbers are nominally 0..1 but may exceed 1 for heavy elite players — co
 | `sackRange` | Sack contact range | Line Play | 0.4 | 2 | 0.05 | 1 | Multiplies the rusher tackle range used for QB contact (linePlay). |
 | `fatigueEffect` | Fatigue effect | Fatigue & Variance | 0 | 3 | 0.05 | 1 | [derive] Scales how strongly fatigue (0..1) reduces speed, acceleration and reaction; Stamina resists it. |
 | `varianceScale` | Performance variance scale | Fatigue & Variance | 0 | 4 | 0.05 | 1 | [derive] Multiplies each player's per-play execution sigma (discipline/awareness-derived). |
-| `perceptionHistorySec` | Perception history length | Perception | 0.5 | 3 | 0.05 | 1.5 | Seconds of public position/velocity history kept for reaction-delayed perception (perception.js). |
 | `perceptionNoise` | Perception noise | Perception | 0 | 2 | 0.05 | 1 | Scales distance-dependent error on perceived opponent velocity (perception.js). |
 
 `catchDifficulty` / `tackleDifficulty` act as exponents (`skill^difficulty`) so the result stays in 0..1 at any setting.
@@ -393,4 +392,4 @@ Fresh (fatigue 0), default params, no variance.
 - One reaction-time number per player; stimulus-specific delays are built by the brains as `reactionTime + recognitionTime` or `+ routeRecogTime`.
 - Fatigue is a single 0..1 scalar; there is no separate aerobic/anaerobic model.
 - Mass affects strength contests through a square-root factor rather than a full momentum simulation here; momentum (`mass × velocity`) is available to the contact resolvers.
-- `rbk` (run blocking) matters in a pass-only simulator through `runBlockPower` (drive blocks on screens / downfield blocks after the catch) and `push`.
+- `rbk` (run blocking) matters in a pass-only simulator through `runBlockPower` - how long a blocker stays on his man once the ball is thrown (linePlay: let-go time = his reaction + clamp(SUSTAIN_BASE + SUSTAIN_POWER x runBlockPower x fatigue - SUSTAIN_SHED x the rusher's shedRate, 0, SUSTAIN_MAX) s), which keeps rushers out of the pursuit - and a 15% share of `push`. There are no drive blocks, screens or downfield blocks in this simulator; the measured effect on yards after the catch is close to zero (see `notes/phase2-audit.md`, finding 30).

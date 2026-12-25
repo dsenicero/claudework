@@ -180,6 +180,8 @@ test('anticipation: a high-ant quarterback releases the dig before the break, a 
     const rl = lo.events.find((e) => e.type === 'throw_release' && e.target === 'Z');
     const rh = hi.events.find((e) => e.type === 'throw_release' && e.target === 'Z');
     if (!br || !rl || !rh) continue; // a rusher in the lane / a sack on that seed
+    // (a rusher who jumps the lane during the windup makes him pull the ball down: not a timing sample either)
+    if (hi.events.some((e) => e.type === 'window_closed' && e.t < rh.t && /pulls the ball down/.test(e.text))) continue;
     breaks.push(br.t);
     low.push(rl.t);
     high.push(rh.t);

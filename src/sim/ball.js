@@ -60,6 +60,8 @@ export const SNAP_MIN_SEC = 0.25;
 export const SNAP_MAX_SEC = 0.4;
 /** Height the ball is carried at (yd). */
 export const CARRY_HEIGHT = 1.1;
+/** Most the held ball's height changes in one tick (yd): 6 yd/s, the speed of a tuck. */
+export const TUCK_STEP = 0.1;
 /** Steepest launch angle the solver will use (rad, 47 degrees). */
 export const MAX_LAUNCH_ANGLE = 0.82;
 /** Launch angle of a lob (rad): the steepest the solver allows = maximum hang time. */
@@ -726,6 +728,33 @@ function passerContact(world, passer) {
   return false;
 }
 
+/** A free defender closing inside this distance (yd) at the release crowds the throw (no room to step into it). */
+export const CROWD_FAR = 2.8;
+export const CROWD_NEAR = 1.2;
+
+// 0..1: how much a free, closing defender is in the passer's face at the release (true positions: it is physical).
+function passerCrowd(world, passer) {
+  const players = world.players;
+  const off = passer.idx < OFFENSE_COUNT;
+  let crowd = 0;
+  for (let i = 0; i < players.length; i++) {
+    const q = players[i];
+    if (!q || q === passer || q.state === 'down') continue;
+    if ((i < OFFENSE_COUNT) === off) continue;
+    if (q.engagedWith >= 0 && q.engagedWith !== passer.idx) continue;
+    const dx = passer.x - q.x;
+    const dy = passer.y - q.y;
+    const dd = Math.sqrt(dx * dx + dy * dy);
+    if (dd >= CROWD_FAR) continue;
+    const closing = dd > 1e-6 ? ((q.vx - passer.vx) * dx + (q.vy - passer.vy) * dy) / dd : 0;
+    if (closing < 1.5) continue;
+    let c = (CROWD_FAR - dd) / (CROWD_FAR - CROWD_NEAR);
+    if (c > 1) c = 1;
+    if (c > crowd) crowd = c;
+  }
+  return crowd;
+}
+
 /**
  * Put the ball in the air.
  * spec = { targetIdx (intended receiver idx, -1 for a throwaway), aimX, aimY (field-frame point the passer wants the
@@ -754,15 +783,16 @@ export function throwBall(world, spec) {
   const fromZ = releaseHeight(passer);
   let wantX = num(s.aimX, fromX + 10);
   let wantY = num(s.aimY, fromY);
-  if (throwaway) {
+  if (throwaway && !s.ground) {
     // out of bounds and out of reach: past the nearer sideline, beyond the line of scrimmage
     if (inBounds(wantX, wantY) || (wantY > -2 && wantY < FIELD.WIDTH + 2)) {
-      wantY = (wantY < FIELD.WIDTH / 2 ? -3 : FIELD.WIDTH + 3);
+      wantY = (wantY < FIELD.WIDTH / 2 ? -2.5 : FIELD.WIDTH + 2.5);
     }
     const minX = num(world.losX, fromX) + 2;
     if (wantX < minX) wantX = minX;
-    if (type === 'bullet' || type === 'low' || type === 'high') type = 'touch';
   }
+  // A throwaway is a flat, driven ball (a 2-3 s rainbow is a jump ball): never a touch pass or a lob.
+  if (throwaway) type = 'bullet';
   windOf(world, WIND);
   const rain = WIND.rain;
   const pressure = world.qb ? num(world.qb.pressure, 0) : 0;
@@ -786,7 +816,12 @@ export function throwBall(world, spec) {
   const hit = s.hit === true || passer.stun > 0 || passerContact(world, passer);
   let vMax = num(d.throwVelMax, 20) * (1 - 0.04 * rain);
   if (away > 0) vMax -= 0.5 * away; // fading away costs pace
+  // a free rusher in his face: he cannot step into it (arm throw), worse for a passer who folds under pressure
+  const crowd = hit ? 0 : passerCrowd(world, passer);
+  let ppc = num(d.pressurePenalty, 1);
+  ppc = ppc < 0 ? 0 : ppc > 2 ? 2 : ppc;
   if (hit) vMax *= 0.72;
+  else if (crowd > 0) vMax *= 1 - crowd * (0.06 + 0.1 * ppc);
   if (vMax < 8) vMax = 8;
 
   // ---- the launch he means to make
@@ -829,6 +864,9 @@ export function throwBall(world, spec) {
     // hit as he throws: x 2.4 for an average passer, x 1.7 (tup 99) .. x 3.3 (tup 0)
     const pp = num(d.pressurePenalty, 1);
     sigma *= 1.5 + 0.9 * (pp < 0 ? 0 : pp > 2 ? 2 : pp);
+  } else if (crowd > 0) {
+    // crowded at the release (free defender closing inside CROWD_FAR): up to x 1.5 (tup 99) .. x 3.1 (tup 0)
+    sigma *= 1 + crowd * (0.3 + 0.9 * ppc);
   }
   const g1 = rngGauss(world.rng);
   const g2 = rngGauss(world.rng);
@@ -908,7 +946,9 @@ export function throwBall(world, spec) {
   if (throwaway) {
     emit(world, 'throwaway', {
       actor: passer,
-      text: `${passer.id} throws the ball away toward the ${wantY < FIELD.WIDTH / 2 ? 'right' : 'left'} sideline (${data.speed} yd/s, ${data.eta} s).`,
+      text: s.ground
+        ? `${passer.id} throws the ball into the ground${typeof s.nearIdx === 'number' && s.nearIdx >= 0 ? ` near ${world.players[s.nearIdx].id}` : ''} (${data.speed} yd/s, ${data.eta} s).`
+        : `${passer.id} throws the ball away toward the ${wantY < FIELD.WIDTH / 2 ? 'right' : 'left'} sideline (${data.speed} yd/s, ${data.eta} s).`,
       data,
     });
     return b.throw;
@@ -1020,7 +1060,10 @@ export function update(world) {
       b.x = c.x - Math.sin(h) * 0.22;
       b.y = c.y + Math.cos(h) * 0.22;
     }
-    b.z = z;
+    // a ball caught high or low (or pulled down from the throwing motion) is brought to the carry at a hand's speed,
+    // not in one tick
+    const dz = z - b.z;
+    b.z = dz > TUCK_STEP ? b.z + TUCK_STEP : dz < -TUCK_STEP ? b.z - TUCK_STEP : z;
     b.vx = c.vx;
     b.vy = c.vy;
     b.vz = 0;

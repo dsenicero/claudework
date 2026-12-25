@@ -161,6 +161,56 @@ test('rule 6c: the unblocked end wrecks the play - earlier pressure and far more
   if (sacks.length >= 5) assert.ok(fraction(sacks, (r) => r.sackedBy === 'LE') >= 0.7, 'the sacks must come from the unblocked end');
 });
 
+// ---- 6d (Phase-2 audit): OUTCOMES. The gates above can be satisfied by "pressure" bookkeeping; this one cannot.
+// The stock (average) quarterback, 120 seeds, either end left unblocked: the offence must be WORSE off - fewer yards
+// per play (sacks count as losses, incompletions and throwaways as zero) - and the free man must physically get to
+// the quarterback (sack, hit as / just after he throws, or a throwaway forced) on most plays. From the blind side,
+// where the quarterback sees him late, a real share of the plays must end in a sack or with the ball thrown away.
+function protectionFree(base, freeId) {
+  let p = protection(base, true);
+  if (freeId === 'LE') p = protection(base, false);
+  else if (freeId === 'RE') {
+    const lt = p.offense.players.find((x) => x.id === 'LT');
+    lt.block = { rule: 'man', targetId: 'DT1' };
+  }
+  return p;
+}
+
+function outcomes(play, seeds) {
+  let yards = 0;
+  let reached = 0;
+  let sacks = 0;
+  let lost = 0;
+  for (const seed of seeds) {
+    const r = trace(play, seed, ['QB']).result || {};
+    yards += r.outcome === 'complete' || r.outcome === 'sack' || r.outcome === 'scramble' ? r.yards || 0 : 0;
+    if (r.sacked || r.qbHit || r.outcome === 'throwaway' || r.outcome === 'sack') reached++;
+    if (r.outcome === 'sack') sacks++;
+    if (r.outcome === 'sack' || r.outcome === 'throwaway') lost++;
+  }
+  const n = seeds.length;
+  return { ypp: yards / n, reached: reached / n, sacks: sacks / n, lost: lost / n };
+}
+
+test('rule 6d: an unblocked end makes the offence worse - fewer yards per play, and he gets to the quarterback', (t) => {
+  const seeds = seedList(120, 6900);
+  const base = defaultPlay();
+  const blocked = outcomes(protectionFree(base, null), seeds);
+  const le = outcomes(protectionFree(base, 'LE'), seeds);
+  const re = outcomes(protectionFree(base, 'RE'), seeds);
+  t.diagnostic(`yards per play: blocked ${fmt(blocked.ypp)}, LE free ${fmt(le.ypp)}, RE (blind side) free ${fmt(re.ypp)}; reached the QB ${fmt(100 * blocked.reached, 0)} / ${fmt(100 * le.reached, 0)} / ${fmt(100 * re.reached, 0)} %; sack or throwaway ${fmt(100 * blocked.lost, 0)} / ${fmt(100 * le.lost, 0)} / ${fmt(100 * re.lost, 0)} %; sacks ${fmt(100 * blocked.sacks, 0)} / ${fmt(100 * le.sacks, 0)} / ${fmt(100 * re.sacks, 0)} %`);
+  assert.ok(blocked.reached <= 0.15, `premise: with everybody blocked the quarterback was still reached on ${fmt(100 * blocked.reached, 0)} % of plays`);
+  for (const [name, r] of [['LE', le], ['RE', re]]) {
+    assert.ok(r.ypp <= blocked.ypp - 0.25, `${name} unblocked: ${fmt(r.ypp)} yd per play vs ${fmt(blocked.ypp)} blocked - the offence is not worse off`);
+    assert.ok(r.reached >= 0.6, `${name} unblocked reached the quarterback (sack / hit / forced throwaway) on only ${fmt(100 * r.reached, 0)} % of plays`);
+    assert.ok(r.sacks >= blocked.sacks, `${name} unblocked: fewer sacks than blocked`);
+  }
+  assert.ok(re.lost >= 0.15, `blind side unblocked: only ${fmt(100 * re.lost, 0)} % of plays ended in a sack or a throwaway`);
+  // (strictly more sacks; the size of the sack share is a known calibration gap - see notes/phase2-audit.md, finding 29)
+  assert.ok(re.sacks > blocked.sacks, `blind side unblocked: sack rate ${fmt(100 * re.sacks, 1)} % (blocked ${fmt(100 * blocked.sacks, 1)} %)`);
+  assert.ok(re.ypp <= blocked.ypp - 1.0, `blind side unblocked costs only ${fmt(blocked.ypp - re.ypp)} yd per play`);
+});
+
 function tally(list) {
   const out = {};
   for (const k of list) out[k] = (out[k] || 0) + 1;

@@ -92,8 +92,6 @@ export const PARAM_DEFS = Object.freeze([
     '[derive] Multiplies each player\'s per-play execution sigma (discipline/awareness-derived).'),
 
   // ---- Perception
-  def('perceptionHistorySec', 'Perception history length', 'Perception', 0.5, 3.0, 0.05, 1.5,
-    'Seconds of public position/velocity history kept for reaction-delayed perception (perception.js).'),
   def('perceptionNoise', 'Perception noise', 'Perception', 0.0, 2.0, 0.05, 1.0,
     'Scales distance-dependent error on perceived opponent velocity (perception.js).'),
 ]);

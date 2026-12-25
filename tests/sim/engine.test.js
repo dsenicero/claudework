@@ -425,11 +425,13 @@ test('hard stop at MAX_PLAY_SECONDS', () => {
   assert.ok(full.result);
 });
 
-test('a play with no eligible receiver ends in a throwaway (or a sack), never a hang', () => {
+test('a play with no eligible receiver ends in a throwaway, a sack or the quarterback running, never a hang', () => {
   const play = buildPlay({ conceptId: null });
   for (const seed of [1, 2, 3]) {
     const { result, events } = runPlayLight(play, seed);
-    assert.ok(['throwaway', 'sack', 'incomplete'].includes(result.outcome), result.outcome);
+    // (from inside the tackle box with nobody out in a route a throwaway is intentional grounding: he has to move)
+    assert.ok(['throwaway', 'sack', 'incomplete', 'scramble'].includes(result.outcome), result.outcome);
+    assert.notEqual(result.outcome, 'timeout');
     if (result.outcome === 'throwaway') assert.ok(findEvent(events, 'throwaway'));
   }
 });

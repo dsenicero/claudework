@@ -54,12 +54,11 @@
 import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
 import { rngNext } from '../core/rng.js';
 import { setIntent, arriveIntent, stopIntent } from './kinematics.js';
-import { observe } from './perception.js';
+import { observe, observeAt, observeFlags, reactionTicks, FLAG_ENGAGED, FLAG_DOWN } from './perception.js';
 import { emit, endPlay } from './events.js';
 import { throwBall } from './ball.js';
-import { pressureOn } from './linePlay.js';
-import { routeWaypoints, isReleased } from './routeRunner.js';
-import { evaluateTarget, evaluateAll, updateVision, windowThresholds, EVAL_EVERY_TICKS } from './qbEval.js';
+import { routeWaypoints, isReleased, qbRouteAlt } from './routeRunner.js';
+import { evaluateTarget, evaluateAll, updateVision, windowThresholds, laneObstruction, EVAL_EVERY_TICKS } from './qbEval.js';
 
 /** Depth of the set point behind the line of scrimmage by drop type (yd). */
 export const DROP_DEPTH = Object.freeze({ gun_quick: 6, gun_3: 7, gun_5: 8.5, uc_3: 4.5, uc_5: 7, uc_7: 9, pistol: 7 });
@@ -90,6 +89,10 @@ export const FEEL_NEAR = 1.5;
 export const HOT_RISK_MUL = 2;
 /** With a rusher closer than this (s) he cannot run away from him any more: throw it away or cover up. */
 export const ESCAPE_MIN_ETA_SEC = 0.55;
+/** He gives up on the play (escape / outlet / throwaway) when the free rusher is, by his own feel, this much more than his release time away (s). */
+export const BAIL_MARGIN_SEC = 0.12;
+/** ... and he takes off, when there is somewhere to run, with this much margin (s). */
+export const ESCAPE_MARGIN_SEC = 0.22;
 /** He stays on his first read while its break is no further away than this (s); later reads get 0.5 s. */
 export const FIRST_READ_PATIENCE_SEC = 1.8;
 /** A blocked lane to a receiver whose break is further away than this (s) is not judged yet. */
@@ -101,7 +104,7 @@ export const RUN_COMMIT_TICKS = 15;
 /** Finding an outlet when the clock is up costs this long (s) before the throwing motion starts. */
 export const OUTLET_LOOK_SEC = 0.15;
 /** Half-width (yd) of the tackle box around the ball's lateral spot: outside it a throwaway is always legal. */
-export const TACKLE_BOX_HALF = 5;
+export const TACKLE_BOX_HALF = 4;
 
 const OBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 const OBS2 = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
@@ -284,7 +287,7 @@ function protectorCount(world) {
 
 // Final point of a receiver's designed route relative to the ball (his own play: allowed knowledge).
 function routeEnd(world, idx, o) {
-  const wps = routeWaypoints(world, idx);
+  const wps = routeWaypoints(world, idx, qbRouteAlt(world, idx));
   const p = world.players[idx];
   if (wps && wps.length > 0) {
     o.x = wps[wps.length - 1].x - world.losX;
@@ -316,7 +319,15 @@ function coverageFit(world, idx, pic) {
   const depth = SPOT.x;
   const wide = Math.abs(SPOT.y);
   if (pic.deep === 0) return (depth < 9 ? 2 : 0) + (wide < 8 ? 1 : 0); // man, no help: quick and crossing
-  if (pic.deep === 1) return (wide >= 11 ? 2 : 0) + (depth >= 9 && depth <= 18 ? 1 : 0); // attack outside the post safety
+  if (pic.deep === 1) {
+    if (depth > 18) {
+      // verticals against one deep safety: the seams put him in a bind (he cannot cover both); an outside go is only
+      // a throw against a tight corner with no cushion to give
+      const cush = SPOT.y > 0 ? (pic.cushionL >= 0 ? pic.cushionL : pic.cushion) : pic.cushionR >= 0 ? pic.cushionR : pic.cushion;
+      return wide < 11 ? 3 : cush <= 4.5 ? 2 : 0;
+    }
+    return (wide >= 11 ? 2 : 0) + (depth >= 9 && depth <= 18 ? 1 : 0); // attack outside the post safety
+  }
   return (wide < 9 ? 2 : 0) + (depth >= 9 ? 1 : 0); // two-high: the middle is open
 }
 
@@ -533,6 +544,7 @@ export function init(world) {
   q.cycle = 0;
   q.readStartTick = -1;
   q.readReadyTick = 0; // tick his eyes arrive on the read
+  q.lastReadIdx = -1; // the receiver of the read before this one (a second look at the same man is cheap)
   q.postBreakTick = -1;
   q.keyIdx = -1; // defender he is keying (high-low / defender-key reads)
   q.keyPhase = 0; // 1 = eyes on the key defender, 0 = on the receiver
@@ -552,6 +564,11 @@ export function init(world) {
   q.hotAlert = false;
   q.side = 1;
   q.delayUntilTick = 0;
+  q.freeTick = 0;
+  q.hotExtra = 0;
+  q.freeSince = new Int32Array(world.players.length);
+  q.freeSeen = new Int32Array(world.players.length).fill(-999);
+  q.etaErr = new Float64Array(world.players.length);
   q.felt = { level: 0, idx: -1, eta: 99, seen: false, dx: 0, dy: 0 };
   q.reads = [];
   q.fallbackK = -1;
@@ -587,6 +604,9 @@ function lookToward(world, tx, ty) {
 }
 
 // Start moving his eyes to (tx, ty): the transition takes EYE_FIXED_SEC + EYE_SEC_PER_RAD x the angle.
+/** Share of the read time already banked when the 'next' read is the receiver his eyes are on. */
+const SAME_READ_CREDIT = 0.6;
+
 function startEyeMove(world, tx, ty, clockMul) {
   const q = world.qb;
   const p = world.players[q.idx];
@@ -609,54 +629,142 @@ function startEyeMove(world, tx, ty, clockMul) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 // Is one of his protectors standing between this rusher and him? (His own protection: he knows who blocks.)
-function blockerInPath(world, p, rx, ry, dist) {
+function blockerInPath(world, p, ri, rx, ry, dist, width) {
   const ux = (p.x - rx) / dist;
   const uy = (p.y - ry) / dist;
+  // the picture one reaction time ago (rusher and protector on the same clock): was a protector squared up on him?
+  const k = reactionTicks(p);
+  observeAt(world, ri, k, BLK_R);
+  const d0 = Math.sqrt((p.x - BLK_R.x) * (p.x - BLK_R.x) + (p.y - BLK_R.y) * (p.y - BLK_R.y)) || 1;
+  const u0x = (p.x - BLK_R.x) / d0;
+  const u0y = (p.y - BLK_R.y) / d0;
   for (let i = 0; i < OFFENSE_COUNT; i++) {
     const b = world.players[i];
     if (i === p.idx || b.state === 'down') continue;
     if (b.pos !== 'OL' && b.role !== 'block' && !(b.role === 'check_release' && !isReleased(b))) continue;
-    if (b.engagedWith >= 0) continue; // busy with somebody else
+    // busy with somebody (as he saw it one reaction time ago)
+    if (observeFlags(world, p.idx, i) & FLAG_ENGAGED) continue;
+    // a protector within arm's reach on the quarterback's side of him (the tackle riding an edge rusher up the arc)
+    observeAt(world, i, k, BLK_B);
+    const bx = BLK_B.x - BLK_R.x;
+    const by = BLK_B.y - BLK_R.y;
+    const bd2 = bx * bx + by * by;
+    if (bx * u0x + by * u0y > 0.4 && bd2 < 3.24) return true;
+    // Further off, a protector standing in the rusher's path counts only while there is still room for him to get
+    // his hands on him (nobody has by COVER_MIN_DIST: nobody will), and one protector takes one rusher: the
+    // back in front of him does not cover both blitzers coming through the same gap.
+    if (dist < COVER_MIN_DIST) continue;
     const along = (b.x - rx) * ux + (b.y - ry) * uy;
     if (along < 0.2 || along > dist - 0.4) continue;
     const off = Math.abs(-(b.x - rx) * uy + (b.y - ry) * ux);
-    if (off < 1.4) return true;
+    if (off < width && !nearerLooseRusher(world, p, ri, BLK_B.x, BLK_B.y, bd2, k)) return true;
   }
   return false;
 }
+/** Inside this distance (yd) of the quarterback a loose rusher is covered only by a protector within arm's reach. */
+export const COVER_MIN_DIST = 3.2;
 
+// Is another loose rusher in the backfield nearer to the protector at (bx, by) than rusher `ri` is? (Same delayed
+// picture as blockerInPath: positions `k` ticks ago, locked-up / down body language as the quarterback saw it.)
+function nearerLooseRusher(world, p, ri, bx, by, d2, k) {
+  const players = world.players;
+  for (let j = OFFENSE_COUNT; j < players.length; j++) {
+    if (j === ri) continue;
+    if (observeFlags(world, p.idx, j) & (FLAG_ENGAGED | FLAG_DOWN)) continue;
+    observeAt(world, j, k, BLK_O);
+    if (BLK_O.x > world.losX + 1 || BLK_O.vx > -1) continue; // not in the backfield and coming
+    const dx = BLK_O.x - bx;
+    const dy = BLK_O.y - by;
+    if (dx * dx + dy * dy < d2 - 0.25) return true;
+  }
+  return false;
+}
+const BLK_O = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+const BLK_R = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+const BLK_B = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+
+// Generic numbers he uses for "how bad is that": he does not know a rusher's ratings, only what he looks like.
+const FEEL_ENG_NEAR = 1.5; // a locked-up rusher walked back this close is in his lap ...
+const FEEL_ENG_FAR = 3.6; // ... and one this far is not felt at all
+const FEEL_ENG_MAX = 0.55;
+const FEEL_TIME_NEAR = 0.25;
+const FEEL_TIME_FAR = 1.15;
+const FEEL_DIST_NEAR = 1.5;
+const FEEL_DIST_FAR = 6;
+const FEEL_COVERED_SHARE = 0.12; // a loose rusher with a protector still in front of him
+const FEEL_GENERIC_CLOSE = 5.6; // yd/s he assumes a loose rusher is at least coming at
+/** A rusher he lost track of for less than this keeps his recognition clock (ticks). */
+const FREE_MEMORY_TICKS = 15;
+/** Relative error (sigma) of his time-to-contact judgment on a free rusher: base + gain x (1 - pocket sense). */
+export const ETA_ERR_BASE = 0.1;
+export const ETA_ERR_GAIN = 0.25;
+/** A rusher he cannot see is felt only inside 1.2 + this x pocket sense yd (blind side). */
+export const BLIND_FEEL_BASE = 1.5;
+export const BLIND_FEEL_GAIN = 4.5;
+
+// What he sees and feels of the rush. Everything here is his own reaction-delayed observation (position, velocity
+// and the "locked up with a blocker / on the ground" body language through perception.observeFlags): he has no
+// access to linePlay's ground-truth pocket number, to a rusher's ratings or to who is about to shed.
 function feelPressure(world) {
   const q = world.qb;
   const p = world.players[q.idx];
   const players = world.players;
   const sense = clamp01(num(p.d.pocketSense, 0.5));
   const look = Math.atan2(q.lookY - p.y, q.lookX - p.x);
-  const feelRange = 2 + 5 * sense;
+  const feelRange = BLIND_FEEL_BASE + BLIND_FEEL_GAIN * sense;
   let level = 0;
   let idx = -1;
   let eta = 99;
   let seen = false;
   let tdx = 0;
   let tdy = 0;
+  let keep = 1;
   for (let i = OFFENSE_COUNT; i < players.length; i++) {
-    const r = players[i];
-    if (r.state === 'down' || r.engagedWith >= 0) continue; // locked up with a blocker: no immediate threat
+    const flags = observeFlags(world, q.idx, i);
+    if (flags & FLAG_DOWN) continue;
     seeDefender(world, i, KEY);
     const dx = KEY.x - p.x;
     const dy = KEY.y - p.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
     if (dist > 9 || (KEY.x > world.losX + 0.5 && dist > 5)) continue;
-    if (dist > 2.5 && blockerInPath(world, p, KEY.x, KEY.y, dist)) continue; // somebody is there to pick him up
-    const closing = dist > 1e-6 ? -(KEY.vx * dx + KEY.vy * dy) / dist : 0;
-    if (closing < 1 && dist > 2.5) continue;
     let off = Math.atan2(dy, dx) - look;
     while (off > Math.PI) off -= 2 * Math.PI;
     while (off < -Math.PI) off += 2 * Math.PI;
     const visible = Math.abs(off) <= RUSH_SEE_ANGLE;
     if (!visible && dist > feelRange) continue; // blind side: he does not know yet
+    const dull = visible ? 1 : 0.6 + 0.4 * sense;
+    if (flags & FLAG_ENGAGED) {
+      // locked up with a blocker: no immediate threat, but a pocket pushed into his lap is felt
+      // ... which means the rusher has been walked back off the line (under center everybody starts 2 yd away)
+      const back = clamp01((world.losX - KEY.x + 0.5) / 1.5);
+      const th = FEEL_ENG_MAX * clamp01((FEEL_ENG_FAR - dist) / (FEEL_ENG_FAR - FEEL_ENG_NEAR)) * dull * back;
+      keep *= 1 - th;
+      continue;
+    }
+    const closing = dist > 1e-6 ? -(KEY.vx * dx + KEY.vy * dy) / dist : 0;
+    if (closing < 1 && dist > 1.5) continue; // not coming (a defender standing at the line, a dropper, a spy)
+    const run = Math.max(0, dist - 1) / Math.max(closing, FEEL_GENERIC_CLOSE);
+    const tTh = (FEEL_TIME_FAR - run) / (FEEL_TIME_FAR - FEEL_TIME_NEAR);
+    const dTh = (FEEL_DIST_FAR - dist) / (FEEL_DIST_FAR - FEEL_DIST_NEAR);
+    let th = clamp01(tTh > dTh ? tTh : dTh) * dull;
+    // somebody is there to pick him up (his own protection: he knows who blocks); inside 2.5 yd only a body
+    // squarely between them counts
+    if (blockerInPath(world, p, i, KEY.x, KEY.y, dist, dist > 2.5 ? 1.4 : 0.9)) {
+      keep *= 1 - th * FEEL_COVERED_SHARE;
+      continue;
+    }
+    keep *= 1 - th;
+    if (world.tick - q.freeSeen[i] > FREE_MEMORY_TICKS) {
+      // First sight of this rusher coming free: his recognition clock starts, and so does his (imperfect) feel for
+      // how long he has. The misjudgment is one draw per rusher, sized by pocket awareness (ARCHITECTURE 0.2a).
+      q.freeSince[i] = world.tick;
+      q.etaErr[i] = (rngNext(world.rng) + rngNext(world.rng) - 1) * 2.45 * (ETA_ERR_BASE + ETA_ERR_GAIN * (1 - sense));
+    }
+    q.freeSeen[i] = world.tick;
     let lv = clamp01((FEEL_FAR - dist) / (FEEL_FAR - FEEL_NEAR));
-    if (!visible) lv *= 0.6 + 0.4 * sense;
-    const e = Math.max(0, dist - 1) / Math.max(closing, 3);
+    lv *= dull;
+    let e = (Math.max(0, dist - 1) / Math.max(closing, 4.5)) * (1 + q.etaErr[i]);
+    if (e < 0) e = 0;
     if (lv > level) level = lv;
     if (e < eta) {
       eta = e;
@@ -666,10 +774,11 @@ function feelPressure(world) {
       tdy = dy;
     }
   }
-  // The general state of the pocket (linePlay's number), dulled by a poor feel for it.
-  const pocket = pressureOn(world) * (0.35 + 0.5 * sense);
+  // The general state of the pocket as he perceives it, dulled by a poor feel for it.
+  const pocket = (1 - keep) * (0.35 + 0.5 * sense);
   if (pocket > level) level = pocket;
   const f = q.felt;
+  q.freeTick = idx >= 0 ? q.freeSince[idx] : world.tick;
   f.level = level;
   f.idx = idx;
   f.eta = eta;
@@ -682,13 +791,14 @@ function feelPressure(world) {
 function clearanceAt(world, x, y, ahead, skip) {
   let best = 99;
   for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
-    const r = world.players[i];
-    if (i === skip || r.state === 'down') continue;
+    if (i === skip) continue;
+    const flags = observeFlags(world, world.qb.idx, i);
+    if (flags & FLAG_DOWN) continue;
     seeDefender(world, i, KEY);
     const dx = KEY.x + KEY.vx * ahead - x;
     const dy = KEY.y + KEY.vy * ahead - y;
     let d = Math.sqrt(dx * dx + dy * dy);
-    if (r.engagedWith >= 0) d += 1.2; // a blocked rusher is half a threat
+    if (flags & FLAG_ENGAGED) d += 1.2; // a blocked rusher is half a threat
     if (d < best) best = d;
   }
   return best;
@@ -794,8 +904,7 @@ function findKey(world, entry, ax, ay) {
   let best = -1;
   let bd = 144;
   for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
-    const r = world.players[i];
-    if (r.state === 'down' || r.engagedWith >= 0) continue;
+    if (observeFlags(world, world.qb.idx, i) & (FLAG_DOWN | FLAG_ENGAGED)) continue;
     seeDefender(world, i, KEY);
     if (KEY.x < world.losX + 1.5) continue; // not a rusher
     const d2 = (KEY.x - ax) * (KEY.x - ax) + (KEY.y - ay) * (KEY.y - ay);
@@ -835,6 +944,8 @@ function startRead(world, pos, why) {
   q.orderPos = pos;
   const k = q.order[pos];
   const idx = entryTarget(world, k);
+  const sameMan = q.lastReadIdx === idx; // his eyes never left this receiver (nothing else on the progression)
+  q.lastReadIdx = idx;
   q.readTarget = idx;
   q.readIdx = k;
   q.readId = world.players[idx].id;
@@ -885,6 +996,10 @@ function startRead(world, pos, why) {
     }
   }
   const eye = startEyeMove(world, tx, ty, clockMulOf(q));
+  // Coming back to the man he was already looking at is a second look, not a new read: most of the picture is
+  // already processed (SAME_READ_CREDIT of the read time), so a quarterback with one route to throw is not a full
+  // read late on the window he was waiting for.
+  if (sameMan && q.keyPhase === 0) q.readReadyTick = world.tick - Math.round((SAME_READ_CREDIT * p.d.readTime * clockMulOf(q)) / DT);
   world.stats.readSequence.push(r.id);
   q.reads.push({ id: r.id, k, kind: entry.kind, route: routeLabel(world, idx, k), start: r2(sinceSnap(world)), end: null, dwell: 0, outcome: null, key: q.keyIdx >= 0 ? world.players[q.keyIdx].id : null });
   const n = q.reads.length;
@@ -906,10 +1021,17 @@ function rejectText(world, e, k) {
   if (has('not_released')) return `${who} is still in protection`;
   if (has('lane_blocked') && e.laneDefenderIdx >= 0 && laneDecisive(e)) {
     const b = players[e.laneDefenderIdx];
-    if (b.pos === 'DE' || b.pos === 'DT') return `Rusher ${b.id} is in the throwing lane to ${who} with his hands up`;
-    const under = b.x < e.catchX - 3 ? 'Underneath ' : '';
+    // worded from what the defender is DOING as the quarterback sees him (in the backfield and coming = a rusher),
+    // not from his position label: a zone-blitz end who dropped into the hook is a coverage player
+    const qp = players[world.qb.idx];
+    seeDefender(world, e.laneDefenderIdx, KEY);
+    const coming = KEY.x < world.losX + 1 && KEY.vx * (qp.x - KEY.x) + KEY.vy * (qp.y - KEY.y) > 0;
+    if (coming) return `Rusher ${b.id} is in the throwing lane to ${who} with his hands up`;
+    const under = KEY.x < e.catchX - 3 ? 'Underneath ' : '';
     const label = defLabel(b);
-    return `${under}${under ? label : label.charAt(0).toUpperCase() + label.slice(1)} occupies the throwing lane to ${who} (${r1(e.sep)} yd of separation is not enough)`;
+    const dropped = b.pos === 'DE' || b.pos === 'DT' ? ' has dropped off the line and' : '';
+    const off = typeof e.laneClearance === 'number' && e.laneClearance < 50 ? `, ${r1(e.laneClearance)} yd off the ball's path` : '';
+    return `${under}${under ? label : label.charAt(0).toUpperCase() + label.slice(1)}${dropped} occupies the throwing lane to ${who}${off} (${r1(e.sep)} yd of separation is not enough)`;
   }
   if (has('pre_break')) {
     const sitting = arr && e.projSep < e.needSep ? ` and ${defLabel(arr)} is sitting on the break point (${r1(e.projSep)} yd at arrival)` : '';
@@ -989,7 +1111,7 @@ function commit(world, e, how) {
   const k = q.readIdx;
   const data = evalData(world, e);
   let windup = p.d.releaseTime;
-  if (how === 'hot') windup *= 0.88; // no hitch, just get it out
+  if (how === 'hot') windup = windup * 0.88 + num(q.hotExtra, 0); // no hitch, just get it out (after his eyes get there)
   else if (q.scramble) windup *= 0.92;
   data.windup = r2(windup);
   data.windupTicks = Math.max(1, Math.ceil(windup / DT - 1e-6));
@@ -1030,9 +1152,122 @@ function commit(world, e, how) {
   emit(world, 'throw_commit', { actor: p, target: r, text, data });
 }
 
+/** A throwaway travels at most this far (yd): beyond it he has no flat, safe ball out of bounds. */
+/** He only throws it away when, by his own feel, the rusher is at least this share of his release time away (else he eats it). */
+export const THROWAWAY_TIME_FRAC = 1.05;
+/** Early in the motion he pulls the ball down when his own interception estimate has grown past this multiple of what he accepts. */
+export const PUMP_RISK_MUL = 2;
+/** ... while at least this share of the throwing motion is still to come (after that the arm is coming through). */
+export const PUMP_LATEST_FRAC = 0.35;
+export const THROWAWAY_MAX_DIST = 27;
+/** How far out of bounds he aims (yd). */
+export const THROWAWAY_OUT_YD = 2.5;
+const TA = { x: 0, y: 0, z: 0, ground: false, nearIdx: -1 };
+
+// Smallest distance from (x, y) to any defender as he perceives them now.
+function defenderClearance(world, x, y) {
+  let best = 99;
+  for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+    if (observeFlags(world, world.qb.idx, i) & FLAG_DOWN) continue;
+    seeDefender(world, i, KEY);
+    const dx = KEY.x + KEY.vx * 0.5 - x;
+    const dy = KEY.y + KEY.vy * 0.5 - y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+// Is there a legal place to get rid of the ball, and where? (Intentional grounding: from inside the tackle box the
+// ball has to land near an eligible receiver; outside it, it only has to reach the line of scrimmage.)
+// Pure geometry from his own position and what he perceives. Fills out {x, y, z, ground, nearIdx}; false = no legal
+// throwaway (he has to run or cover the ball).
+const TA_LANE = { blocked: false };
+const TA_FLIGHT = { time: 0, z1: 0, windup: 0 };
+// Would a driven ball to (x, y) pass through hands he can see (his own lane model, his own perception)?
+function throwLaneBlocked(world, p, x, y, z1) {
+  const d = Math.sqrt((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y));
+  TA_FLIGHT.time = d / (0.9 * (p.d.throwVelMax > 1 ? p.d.throwVelMax : 26));
+  TA_FLIGHT.z1 = z1;
+  TA_FLIGHT.windup = p.d.releaseTime;
+  laneObstruction(world, p.x, p.y, x, y, TA_FLIGHT, TA_LANE);
+  return TA_LANE.blocked === true;
+}
+
+function planThrowaway(world, out) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  const outside = Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF;
+  const sideY = p.y < FIELD.WIDTH / 2 ? -THROWAWAY_OUT_YD : FIELD.WIDTH + THROWAWAY_OUT_YD;
+  out.ground = false;
+  out.nearIdx = -1;
+  // nearest receiver out in a route (his own play: he knows who is out)
+  let near = -1;
+  let nd = THROWAWAY_MAX_DIST;
+  for (let k = 0; k < world.eligible.length; k++) {
+    const r = world.players[world.eligible[k]];
+    if (r.state === 'down' || r.engagedWith >= 0 || r.state === 'protect' || r.state === 'block' || !isReleased(r)) continue;
+    const d = Math.sqrt((r.x - p.x) * (r.x - p.x) + (r.y - p.y) * (r.y - p.y));
+    if (d < nd && d > 3) {
+      nd = d;
+      near = r.idx;
+    }
+  }
+  if (!outside && near < 0) return false; // grounding: nobody in the area
+  // Option 1: out of bounds on his own side, past the line, where no defender he sees can get under it.
+  let bestC = -1;
+  let bx = 0;
+  const x0 = Math.max(world.losX + 2, p.x + 4);
+  for (let j = 0; j < 4; j++) {
+    const x = x0 + j * 4;
+    if (x > FIELD.LENGTH - 2) break;
+    const d = Math.sqrt((x - p.x) * (x - p.x) + (sideY - p.y) * (sideY - p.y));
+    if (d > THROWAWAY_MAX_DIST) break;
+    // inside the box the ball has to go out near the receiver
+    if (!outside && Math.abs(world.players[near].x - x) > 8) continue;
+    if (!outside && Math.abs(world.players[near].y - sideY) > 10) continue;
+    let c = defenderClearance(world, x, sideY < 0 ? 0 : FIELD.WIDTH);
+    // not through a rusher's hands: a lane he sees blocked is the last choice
+    if (throwLaneBlocked(world, p, x, sideY, 1.6)) c = c > 1 ? 0.01 * c : 0;
+    if (c > bestC) {
+      bestC = c;
+      bx = x;
+    }
+  }
+  if (bestC >= 0) {
+    out.x = bx;
+    out.y = sideY;
+    out.z = 1.6;
+    return true;
+  }
+  if (near < 0) return false; // outside the box but the boundary is out of range and nobody is out
+  // Option 2: into the ground short of the receiver, or past him if a defender sits underneath.
+  const r = world.players[near];
+  const ux = (r.x - p.x) / nd;
+  const uy = (r.y - p.y) / nd;
+  const sx = r.x - ux * 3.5;
+  const sy = r.y - uy * 3.5;
+  const lx = r.x + ux * 4.5;
+  const ly = r.y + uy * 4.5;
+  const cs = defenderClearance(world, sx, sy);
+  const cl = lx > 1 && lx < FIELD.LENGTH - 1 && ly > 1 && ly < FIELD.WIDTH - 1 ? defenderClearance(world, lx, ly) : -1;
+  if ((cs >= 2.5 || cs >= cl) && !(cl >= 0 && throwLaneBlocked(world, p, sx, sy, 0.05) && !throwLaneBlocked(world, p, lx, ly, 0.05))) {
+    out.x = sx;
+    out.y = sy;
+  } else {
+    out.x = lx;
+    out.y = ly;
+  }
+  out.z = 0.05;
+  out.ground = true;
+  out.nearIdx = near;
+  return true;
+}
+
 function commitThrowaway(world, why) {
   const q = world.qb;
   const p = world.players[q.idx];
+  if (!planThrowaway(world, TA)) return false;
   closeRead(world, 'throwaway', null);
   q.targetIdx = -1;
   q.committed = true;
@@ -1048,41 +1283,24 @@ function commitThrowaway(world, why) {
     text: `${p.id} decides to throw it away: ${why}.`,
     data: { how: 'throwaway', windup: r2(q.windup), windupTicks: ticks, felt: r2(q.felt.level), eta: r2(q.felt.eta), outsidePocket: Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF, t: r2(sinceSnap(world)) },
   });
+  return true;
 }
 
 function release(world) {
   const q = world.qb;
   const p = world.players[q.idx];
   if (q.throwaway || q.targetIdx < 0) {
-    // Out of bounds past the line when he is outside the tackle box; otherwise at the feet of the nearest
-    // eligible receiver (the intentional-grounding rule he obeys).
-    let ax;
-    let ay;
-    if (Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF) {
-      ax = Math.max(world.losX + 6, p.x + 14);
-      ay = p.y < world.ballY ? -6 : FIELD.WIDTH + 6;
-    } else {
-      let best = -1;
-      let bd = Infinity;
-      for (let k = 0; k < world.eligible.length; k++) {
-        const r = world.players[world.eligible[k]];
-        const side = Math.min(r.y, FIELD.WIDTH - r.y);
-        if (side < bd) {
-          bd = side;
-          best = r.idx;
-        }
-      }
-      if (best >= 0) {
-        observe(world, q.idx, best, OBS);
-        ax = Math.max(OBS.x + 4, world.losX + 3);
-        ay = OBS.y < FIELD.WIDTH / 2 ? -6 : FIELD.WIDTH + 6;
-      } else {
-        ax = world.losX + 12;
-        ay = p.y < world.ballY ? -6 : FIELD.WIDTH + 6;
-      }
+    // Where the ball goes is decided from what he sees at the release (planThrowaway): out of bounds past the line
+    // on his own side when that is in range, else into the ground near a receiver. Flat and driven either way.
+    if (!planThrowaway(world, TA)) {
+      // the picture changed under him (his outlet went down): the nearest boundary, whatever the flag says
+      TA.x = Math.max(world.losX + 2, p.x + 8);
+      TA.y = p.y < FIELD.WIDTH / 2 ? -THROWAWAY_OUT_YD : FIELD.WIDTH + THROWAWAY_OUT_YD;
+      TA.z = 1.5;
+      TA.ground = false;
+      TA.nearIdx = -1;
     }
-    // Driven, and high enough at the boundary that nobody under it has a play on the ball.
-    throwBall(world, { targetIdx: -1, aimX: ax, aimY: ay, aimZ: 3.2, type: 'bullet', throwaway: true });
+    throwBall(world, { targetIdx: -1, aimX: TA.x, aimY: TA.y, aimZ: TA.z, type: 'bullet', throwaway: true, ground: TA.ground, nearIdx: TA.nearIdx });
   } else {
     OPTS.windup = 0;
     OPTS.hurry = 0;
@@ -1276,6 +1494,11 @@ function workRead(world) {
   leaveRead(world, e, laneDecisive(e) ? 'lane' : 'reject', why);
 }
 
+/** Share of his read time he needs to recognise a rusher as unblocked before he can throw hot. */
+export const HOT_RECOG_SHARE = 0.55;
+/** Share of a normal eye transition a hot throw to a receiver he was not looking at costs (he snaps his head and throws). */
+export const HOT_EYE_SHARE = 0.4;
+
 // Hot: a free rusher he cannot outlast. Returns true when he acted.
 function tryHot(world) {
   const q = world.qb;
@@ -1283,6 +1506,11 @@ function tryHot(world) {
   const f = q.felt;
   if (f.idx < 0) return false;
   const tSnap = sinceSnap(world);
+  // He has to SEE that the rusher is coming free before he can answer it: a share of his read time (processing),
+  // shorter when the pre-snap picture had already put him on alert. A rusher he only feels takes longer.
+  let recog = HOT_RECOG_SHARE * p.d.readTime * clockMulOf(q) * (q.hotAlert ? 0.5 : 1);
+  if (!f.seen) recog += 0.15;
+  if ((world.tick - q.freeTick) * DT < recog) return false;
   // Time he would need to finish the read he is on and get it out.
   let needTime = p.d.releaseTime + 0.15;
   if (q.readTarget >= 0) needTime += Math.max(0, p.d.readTime * clockMulOf(q) - (world.tick - q.readReadyTick) * DT);
@@ -1321,9 +1549,22 @@ function tryHot(world) {
     }
   }
   if (best < 0) return false;
+  // Getting his eyes and shoulders to a receiver he was not looking at costs time the rusher uses.
+  observe(world, q.idx, best, OBS);
+  let extra = 0;
+  if (!(best === q.readTarget && world.tick >= q.readReadyTick)) {
+    let d = Math.atan2(OBS.y - p.y, OBS.x - p.x) - Math.atan2(q.lookY - p.y, q.lookX - p.x);
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    extra = HOT_EYE_SHARE * (EYE_FIXED_SEC + EYE_SEC_PER_RAD * Math.abs(d));
+  }
+  // He will not start a throw he can see he has no time to finish: escape or eat it instead.
+  if (f.eta < (p.d.releaseTime * 0.88 + extra) * 0.9) return false;
+  q.hotExtra = extra;
   const e = evaluateTarget(world, best, EV, OPTS);
   closeRead(world, 'hot_off', null);
   const r = world.players[best];
+
   q.readTarget = best;
   q.readIdx = bestK >= 0 ? bestK : q.readIdx;
   q.readId = r.id;
@@ -1480,9 +1721,8 @@ function bail(world, why) {
     return true;
   }
   const outside = Math.abs(p.y - world.ballY) > TACKLE_BOX_HALF;
-  if (f.eta > p.d.releaseTime * 0.85 || f.idx < 0) {
-    commitThrowaway(world, `${why}${outside ? ', outside the pocket' : ''}`);
-    return true;
+  if (f.eta > p.d.releaseTime * THROWAWAY_TIME_FRAC || f.idx < 0) {
+    if (commitThrowaway(world, `${why}${outside ? ', outside the pocket' : ''}`)) return true;
   }
   return false; // he feels it too late: nothing to do but cover the ball
 }
@@ -1601,11 +1841,16 @@ export function update(world) {
       q.lookX = OBS.x;
       q.lookY = OBS.y;
       // Pump / pull-down: the lane he committed to got jumped early in the motion. Once per play.
-      if (!q.hot && !q.scramble && q.aborts < 1 && q.windup > 0.45 * q.windupTotal && !q.commitBlocked && world.tick % 3 === 0) {
+      if (!q.hot && !q.scramble && q.aborts < 1 && q.windup > PUMP_LATEST_FRAC * q.windupTotal && !q.commitBlocked && world.tick % 3 === 0) {
         OPTS.windup = q.windup;
         OPTS.hurry = 0;
         const e = evaluateTarget(world, q.targetIdx, EV, OPTS);
-        if (e.laneBlocked && e.laneDefenderIdx >= 0 && e.intRisk > 2 * e.maxInt) {
+        // (also when the only throw left is one floated OVER a defender who has stepped into the lane, and that
+        // slower ball is, by his own estimate, far too dangerous)
+        const jumped = e.laneBlocked && e.laneDefenderIdx >= 0;
+        const floated = !jumped && e.clearDist > 0;
+        // ... or a defender he can see is driving on the throw (they read the wind-up too): the same estimate
+        if (e.intRisk > PUMP_RISK_MUL * e.maxInt) {
           q.aborts++;
           q.committed = false;
           q.windup = 0;
@@ -1618,7 +1863,11 @@ export function update(world) {
           emit(world, 'window_closed', {
             actor: p,
             target: world.players[e.receiverIdx],
-            text: `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world, e.receiverIdx, k)}.`,
+            text: jumped
+              ? `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world, e.receiverIdx, k)}.`
+              : floated
+                ? `${p.id} pulls the ball down: a defender has stepped into the lane to ${recvLabel(world, e.receiverIdx, k)} and the ball over him would hang too long.`
+                : `${p.id} pulls the ball down: the throw to ${recvLabel(world, e.receiverIdx, k)} is being driven on (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%).`,
             data: evalData(world, e),
           });
           q.reads.push({ id: q.readId, k, kind: 'pump', route: routeLabel(world, e.receiverIdx, k), start: r2(t), end: null, dwell: 0, outcome: null, key: null });
@@ -1703,8 +1952,9 @@ export function update(world) {
     look.y = q.lookY;
     return;
   }
-  if (f.idx >= 0 && f.level >= 0.5 && f.eta < p.d.releaseTime + 0.22) {
-    // The pocket is gone and he knows it: get out if he can, get rid of it if he still has the time.
+  if (f.idx >= 0 && f.level >= 0.5 && f.eta < p.d.releaseTime + ESCAPE_MARGIN_SEC) {
+    // The pocket is gone and he knows it: get out if he can (that takes the earlier start), get rid of it if he
+    // still has the time once the man is nearly on him.
     const rusher = world.players[f.idx];
     const why = `${defLabel(rusher)} is ${r1(f.eta)}s from him`;
     if (canScramble(world)) {
@@ -1713,14 +1963,17 @@ export function update(world) {
       look.y = q.lookY;
       return;
     }
+  }
+  if (f.idx >= 0 && f.level >= 0.5 && f.eta < p.d.releaseTime + BAIL_MARGIN_SEC) {
+    const rusher = world.players[f.idx];
+    const why = `${defLabel(rusher)} is ${r1(f.eta)}s from him`;
     if (tryOutlet(world, 1.2)) {
       look.x = q.lookX;
       look.y = q.lookY;
       return;
     }
-    if (f.eta > p.d.releaseTime * 0.85) {
-      commitThrowaway(world, why);
-      return;
+    if (f.eta > p.d.releaseTime * THROWAWAY_TIME_FRAC) {
+      if (commitThrowaway(world, why)) return;
     }
     // too late: he takes the sack (linePlay resolves the contact)
   }
@@ -1734,7 +1987,10 @@ export function update(world) {
     if (t >= q.clock) {
       // The internal clock is up: take what is there, run, or get rid of it.
       const acted = bail(world, `nothing open after ${r1(t)}s`);
-      if (!acted && t >= q.clock + CLOCK_GRACE_SEC) commitThrowaway(world, `still holding it after ${r1(t)}s`);
+      if (!acted && t >= q.clock + CLOCK_GRACE_SEC) {
+        // no legal throwaway from the pocket (nobody out near him): he has to pull it down and run
+        if (!commitThrowaway(world, `still holding it after ${r1(t)}s`)) startScramble(world, `nobody to throw to after ${r1(t)}s`);
+      }
     } else if (q.orderPos >= q.order.length && q.order.length > 0) {
       // Out of reads with time left: his eyes go back to work from the top.
       q.cycle = 2;

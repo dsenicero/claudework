@@ -23,7 +23,7 @@ test('the SPEC section 15 tunables all exist', () => {
   const need = ['reactionTimeScale', 'accelScale', 'accelCurveExp', 'topSpeedScale', 'routeBreakPenalty', 'recognitionDelayScale',
     'defCommErrorRate', 'qbProcessingScale', 'ballVelocityScale', 'gravity', 'airDrag', 'pressureSensitivity',
     'catchDifficulty', 'tackleDifficulty', 'throwAccuracyScale', 'rushWinRateScale', 'blockStrengthScale',
-    'fatigueEffect', 'varianceScale', 'perceptionHistorySec'];
+    'fatigueEffect', 'varianceScale', 'perceptionNoise'];
   const d = defaultParams();
   for (const k of need) assert.ok(k in d, k);
   assert.equal(d.gravity, 10.725);

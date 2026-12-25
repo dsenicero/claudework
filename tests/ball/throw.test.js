@@ -149,7 +149,7 @@ test('with no execution error the ball flies exactly where the throw record says
 });
 
 test('throwBall records the throw, writes the stats and logs the numbers', () => {
-  const w = qbWorld({});
+  const w = qbWorld({ sac: 92, mac: 92 }); // accurate passer: this throw must reach the intended range (not skip in short)
   w.losX = 35; // a 5 yd drop
   place(w, WR, 48, 20, { id: 'Z' });
   w.players[WR].route = { name: 'dig', points: [] };

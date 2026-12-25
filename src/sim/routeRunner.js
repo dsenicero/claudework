@@ -182,15 +182,30 @@ function r2(v) {
 
 // Field-frame waypoints of a point list relative to (homeX, homeY). Each waypoint knows its incoming leg (dirX, dirY,
 // len), its outgoing direction (outX, outY) and the turn between them.
+/** Route waypoints stay this far inside the sidelines / short of the end line (yd). */
+export const ROUTE_SIDELINE_ROOM = 1.5;
+export const ROUTE_END_LINE_ROOM = 2;
+
 function buildWaypoints(pts, homeX, homeY, losX) {
   const wps = [];
   let px = homeX;
   let py = homeY;
   let ux = 1;
   let uy = 0;
+  // Red zone: a route drawn deeper than the field is compressed to fit (every depth past his alignment scales by the
+  // same factor, so the shape and the order of the breaks survive) - nobody runs a 15 yd dig from the 5.
+  let deep = 0;
   for (let i = 0; i < pts.length; i++) {
-    const x = homeX + fnum(pts[i].dx, 0);
-    const y = clamp(homeY + fnum(pts[i].dy, 0), 0.5, FIELD.WIDTH - 0.5);
+    const dx = fnum(pts[i].dx, 0);
+    if (dx > deep) deep = dx;
+  }
+  const roomX = FIELD.LENGTH - ROUTE_END_LINE_ROOM - homeX;
+  const squeeze = deep > roomX && deep > 1e-6 ? Math.max(0, roomX) / deep : 1;
+  for (let i = 0; i < pts.length; i++) {
+    const rdx = fnum(pts[i].dx, 0);
+    const x = Math.max(ROUTE_SIDELINE_ROOM, homeX + (rdx > 0 ? rdx * squeeze : rdx));
+    // the sideline is a wall: a break drawn through it is bent up the boundary
+    const y = clamp(homeY + fnum(pts[i].dy, 0), ROUTE_SIDELINE_ROOM, FIELD.WIDTH - ROUTE_SIDELINE_ROOM);
     const lx = x - px;
     const ly = y - py;
     const len = Math.sqrt(lx * lx + ly * ly);
@@ -404,9 +419,29 @@ export function isReleased(player) {
  * Field-frame waypoints [{x, y, cut, speed, pause, turn, depthClass, dirX, dirY, len, outX, outY, vCut, lead, plantSec}]
  * of a route runner (the alternative he is running, for an option route), or null. Read-only.
  */
-export function routeWaypoints(world, idx) {
+export function routeWaypoints(world, idx, altIdx) {
   const rr = rrOf(world, idx);
-  return rr ? rr.wps : null;
+  if (!rr) return null;
+  if (rr.alts && altIdx >= 0 && altIdx < rr.alts.length) return rr.alts[altIdx];
+  return rr.wps;
+}
+
+const QB_ALT = {};
+
+/**
+ * The alternative the QUARTERBACK believes an option runner is on (expectedOption: his own read of the picture until
+ * he has seen the break, the receiver's actual choice afterwards), or -1 for a receiver without an option route.
+ * Every quarterback-side projection of an option route (qbEval, qbBrain) must go through this: the receiver's
+ * decision (rr.wps / rr.opt) is private to the receiver until his body shows it.
+ */
+export function qbRouteAlt(world, idx) {
+  const rr = rrOf(world, idx);
+  if (!rr || !rr.alts) return -1;
+  if (rr.qbAltTick === world.tick) return rr.qbAlt;
+  const e = expectedOption(world, idx, QB_ALT);
+  rr.qbAltTick = world.tick;
+  rr.qbAlt = e && e.alt >= 0 && e.alt < rr.alts.length ? e.alt : 0;
+  return rr.qbAlt;
 }
 
 /**
@@ -658,7 +693,7 @@ function releaseWait(world, p, rr) {
 
 function simulateLive(world, p, rr, horizon, altIdx) {
   let wps = rr.wps;
-  if (rr.alts && !rr.opt && altIdx >= 0 && altIdx < rr.alts.length) wps = rr.alts[altIdx];
+  if (rr.alts && altIdx >= 0 && altIdx < rr.alts.length) wps = rr.alts[altIdx];
   const leg = rr.i < wps.length ? rr.i : wps.length;
   // speed along the leg he is on (what he carries toward the next point)
   let v = 0;
@@ -726,12 +761,12 @@ export function expectedPosition(world, idx, seconds, out) {
  * Seconds until this receiver reaches his next break (a waypoint that turns at least BREAK_MIN_ANGLE), from his
  * current position and speed. Infinity when no break is left (or for a non-runner). OFFENSE-PRIVATE.
  */
-export function timeToBreak(world, idx) {
+export function timeToBreak(world, idx, altIdx) {
   const p = world.players[idx];
   const rr = p && p.brain ? p.brain.rr : null;
   if (!rr || rr.done || rr.tracking || rr.scr === 2) return Infinity;
   SIM_UNTIL_BREAK = true;
-  const s = simulateLive(world, p, rr, 20, -1);
+  const s = simulateLive(world, p, rr, 20, altIdx === undefined ? -1 : altIdx);
   SIM_UNTIL_BREAK = false;
   return s.tBreak >= 0 ? s.tBreak : Infinity;
 }
@@ -741,11 +776,11 @@ export function timeToBreak(world, idx) {
  * path left to it), eta (s), speedAtBreak (planned yd/s through the cut), outX, outY (unit direction after it) },
  * or null when no break is left. OFFENSE-PRIVATE.
  */
-export function nextBreakInfo(world, idx, out) {
+export function nextBreakInfo(world, idx, out, altIdx) {
   const p = world.players[idx];
   const rr = p && p.brain ? p.brain.rr : null;
   if (!rr || rr.done) return null;
-  const wps = rr.wps;
+  const wps = rr.alts && altIdx >= 0 && altIdx < rr.alts.length ? rr.alts[altIdx] : rr.wps;
   let k = -1;
   let dist = 0;
   for (let i = rr.i; i < wps.length; i++) {
@@ -768,7 +803,7 @@ export function nextBreakInfo(world, idx, out) {
   o.depth = w.x - world.losX;
   o.depthClass = w.depthClass;
   o.dist = dist;
-  o.eta = timeToBreak(world, idx);
+  o.eta = timeToBreak(world, idx, altIdx);
   o.speedAtBreak = w.vCut;
   o.outX = w.outX;
   o.outY = w.outY;

@@ -312,7 +312,7 @@ test('a defender undercutting the route gets his hands on the ball first: interc
     setAttrs(w, DB, { bsk: 85 });
     place(w, DB, 43, QB_Y + 0.2, { heading: Math.PI, id: 'SS', pos: 'S' });
   }, toReceiver());
-  assert.ok(t.int > 0.4 * N, `intercepted ${t.int}/${N}`);
+  assert.ok(t.int > 0.25 * N, `intercepted ${t.int}/${N}`); // (calibration: defenders' hands were lowered, see DECISIONS.md)
   assert.ok(t.catch < 0.15 * N, `the receiver behind him only ever gets a deflection: ${t.catch}`);
   assert.equal(t.int + t.inc + t.catch, N);
   // ball skills decide how many he holds on to
@@ -400,7 +400,7 @@ test('an underneath defender in the lane tips or intercepts a bullet, but a lob 
   const bullet = lane('bullet', 10);
   assert.equal(bullet.catch, 0, 'the bullet never gets through him');
   assert.equal(bullet.tip + bullet.int, N);
-  assert.ok(bullet.int > 0.05 * N && bullet.tip > 0.5 * N, `tips ${bullet.tip}, interceptions ${bullet.int}`);
+  assert.ok(bullet.int > 0.02 * N && bullet.tip > 0.5 * N, `tips ${bullet.tip}, interceptions ${bullet.int}`); // a reaction pick of a bullet is rare
   const lob = lane('lob', 10);
   assert.equal(lob.tip + lob.int, 0, 'the lob clears him');
   assert.ok(lob.catch > 0.9 * N);

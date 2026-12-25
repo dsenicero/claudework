@@ -182,7 +182,10 @@ const DEFS = [
     desc: (p) => `flat inside release, dragging across the formation at ${p.depth} yards to ${p.width} yards past the ball`,
     build: (p, c) => {
       const x = crossTo(c, p.width);
-      return [[p.depth * 0.6, Math.min(2, x * 0.3), 'round'], [p.depth, x]];
+      // at his depth before he reaches the ball (a crosser still climbing at the mesh point runs into the other one)
+      const mid = Math.max(Math.min(2, x * 0.3) + 1.5, Math.min(c.ball - 2.5, x - 2));
+      return mid < x - 1 ? [[p.depth * 0.6, Math.min(2, x * 0.3), 'round'], [p.depth, mid, 'round'], [p.depth, x]]
+        : [[p.depth * 0.6, Math.min(2, x * 0.3), 'round'], [p.depth, x]];
     },
   },
   {
@@ -191,7 +194,9 @@ const DEFS = [
     desc: (p) => `inside release under the linebackers, gaining ground to ${p.depth} yards while crossing ${p.width} yards past the ball`,
     build: (p, c) => {
       const x = crossTo(c, p.width);
-      return [[Math.min(2, p.depth), Math.min(2.5, x * 0.3), 'round'], [p.depth, x]];
+      const mid = Math.max(Math.min(2.5, x * 0.3) + 1.5, Math.min(c.ball - 2.5, x - 2));
+      return mid < x - 1 ? [[Math.min(2, p.depth), Math.min(2.5, x * 0.3), 'round'], [p.depth, mid, 'round'], [p.depth, x]]
+        : [[Math.min(2, p.depth), Math.min(2.5, x * 0.3), 'round'], [p.depth, x]];
     },
   },
   {
@@ -288,11 +293,11 @@ const DEFS = [
   },
   {
     id: 'check_release', name: 'Check-and-Release', category: 'backfield', stem: 'outside', afterEnd: 'settle', lateral: 'outside',
-    defaults: { depth: 3, width: 4 }, adjustable: ['depth', 'width'], releaseDelay: 0.9,
+    defaults: { depth: 3, width: 6.5 }, adjustable: ['depth', 'width'], releaseDelay: 0.9,
     desc: (p) => `scan for a blitzer first, then leak out ${p.width} yards wide to ${p.depth} yards as the checkdown`,
     build: (p, c) => {
       const w = outW(c, p.width);
-      if (c.isBack) return [[Math.min(-2, c.start + 2), -w * 0.35, 'round', 0.8], [p.depth, -w, 'round', 0.85]];
+      if (c.isBack) return [[Math.min(-2, c.start + 1.5), -w * 0.6, 'round', 0.8], [p.depth, -w, 'round', 0.85]]; // out around the tackle's set, not through it
       return [[Math.min(1, p.depth), -w * 0.3, 'round', 0.8], [p.depth, -w, 'round', 0.85]];
     },
   },

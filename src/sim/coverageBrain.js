@@ -57,7 +57,7 @@ import { rngNext } from '../core/rng.js';
 import { isRusher } from '../defense/coverages.js';
 import { zoneBounds, zoneContains, zoneFamily, zoneGeometry, zoneLabel } from '../defense/zones.js';
 import { setIntent, arriveIntent, stopIntent, timeToReach, arriveSpeed } from './kinematics.js';
-import { observe, ballObservation, releasePerceived, inVisionCone, gazeAngle, reactionTicks, DEFAULT_FOV_HALF_ANGLE } from './perception.js';
+import { observe, ballObservation, releasePerceived, inVisionCone, gazeAngle, reactionTicks, observeFlags, FLAG_WINDUP, FLAG_TRACKING, DEFAULT_FOV_HALF_ANGLE } from './perception.js';
 import { emit } from './events.js';
 import { predictLanding } from './ball.js';
 import { resolve as resolveMatch, isBlindTo, setBlind, markPassed, hasPassed, describeMatch } from './matchRules.js';
@@ -68,6 +68,7 @@ export const BREAK_RANGE = 18;
 export const MAN_TRAIL_DEPTH = 1.0;
 /** Trail technique plays this far underneath (behind) the receiver (yd). */
 export const TRAIL_UNDER = 1.0;
+const TRAIL_WAIT_WIDTH = 3; // yd: a trail defender waits for his man only while he is within this far laterally
 /** Lateral leverage offset (yd). */
 export const LEVERAGE_YD = 1.0;
 /** Share of routeRecogTime a man defender needs on top of his reaction time before he acts on a break. */
@@ -80,6 +81,9 @@ export const ZONE_READ_FRAC = 0.4;
 export const SIM_SHOW_SEC = 0.4;
 /** A defender who cannot see the ball notices the throw this long before it arrives near his man (s, plus ball skill). */
 export const HANDS_CUE_SEC = 0.45;
+/** A defender who has not seen the throw picks the cue up from a receiver turning for the ball within this range (yd). */
+export const HANDS_CUE_RANGE = 6;
+const CUE = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
 /** Zone "feel" radius for receivers outside the field of view: FEEL_BASE + FEEL_PER_AWR x awr (yd). */
 export const FEEL_BASE = 2;
 export const FEEL_PER_AWR = 0.06;
@@ -212,7 +216,7 @@ function newCov() {
     // quarterback read / scramble
     wuTick: -1, scrTick: -1,
     // ball in the air
-    broke: false, sawThrow: false, seenTick: -1, burst: false,
+    broke: false, sawThrow: false, seenTick: -1, burst: false, cueTick: -1, cueIdx: -1,
   };
 }
 
@@ -616,7 +620,7 @@ function eyeShift(p, cov, z, tx, ty, zs, aggr, tick, scale) {
   const ramp = clamp((NOW.tSnap - EYE_READ_FROM) / EYE_READ_RAMP, 0, 1);
   if (ramp <= 0) return ty;
   let maxE = aggr * (1.5 + 5 * zs) * scale * ramp;
-  if (cov.wuTick >= 0 && tick - cov.wuTick >= reactionTicks(p)) maxE *= 1.8; // the throwing motion has started
+  if (cov.wuTick >= 0) maxE *= 1.8; // he has seen the throwing motion start (wuTick is set from his delayed view)
   const off = gy - ty;
   if (off > 14 || off < -14) maxE *= 0.4; // he is looking somewhere else entirely: only a lean
   return ty + clamp(off, -maxE, maxE);
@@ -933,8 +937,10 @@ function playMan(world, p, cov, i, tIdx, technique, leverage, cushion, overTop) 
     }
   }
   if (cov.mp === 'trail_wait') {
-    // trail technique: let him come, then fall in on his hip
-    if (gap > -0.5 && !biting) {
+    // trail technique: let him come, then fall in on his hip - unless he is not coming: a man running ACROSS the
+    // field underneath (a back to the flat, a shallow crosser) or already wide of him has to be chased now
+    const across = (bsp > 3 && Math.abs(ovy) > Math.abs(ovx) * 1.2) || Math.abs(by - p.y) > TRAIL_WAIT_WIDTH;
+    if (gap > -0.5 && !biting && !across) {
       p.state = 'trail';
       const closing = ovx - (p.vx > 0 ? p.vx : 0);
       if (ovx > 2 && gap < 1.5 + (closing > 0 ? closing : 0) * 0.5) {
@@ -1090,6 +1096,12 @@ function playSpy(world, p, cov, depth) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 // Returns true when the defender is playing the ball this tick (his assignment is then skipped).
+/** A rallying zone defender aims this far on the goal side of the landing point: min(max, frac x his distance) yd. */
+export const RALLY_CUSHION_MAX = 4;
+export const RALLY_CUSHION_FRAC = 0.2;
+/** He rallies only to a ball coming down at least this far (yd) in front of him. */
+export const RALLY_MIN_UNDER = 2;
+
 function breakOnBall(world, p, cov, i) {
   const tick = world.tick;
   if (!BALL.released || !releasePerceived(world, i)) return false;
@@ -1104,7 +1116,35 @@ function breakOnBall(world, p, cov, i) {
     // from the receiver's eyes and hands as the ball arrives
     const fov = p.brain.fovHalfAngle > 0 ? p.brain.fovHalfAngle : DEFAULT_FOV_HALF_ANGLE;
     let saw = p.brain.lookAt === 'ball' || inVisionCone(p, gazeAngle(world, i), fov, BALL.x, BALL.y);
-    if (!saw && rem <= HANDS_CUE_SEC + 0.4 * bs && dist < 8) saw = true;
+    if (!saw) {
+      // He has not seen the ball: the only cue is the receiver in front of him turning for it (head round, hands
+      // coming up - perception's reaction-delayed body language). He plays that receiver's hands for a moment
+      // (longer with poor ball skills), and only then has his head round and the ball in sight.
+      if (cov.cueTick < 0) {
+        let cue = -1;
+        let cd2 = HANDS_CUE_RANGE * HANDS_CUE_RANGE;
+        for (let r = 0; r < OFFENSE_COUNT; r++) {
+          if (!(observeFlags(world, i, r) & FLAG_TRACKING)) continue;
+          observe(world, i, r, CUE);
+          const qx = CUE.x - p.x;
+          const qy = CUE.y - p.y;
+          if (qx * qx + qy * qy < cd2) {
+            cd2 = qx * qx + qy * qy;
+            cue = r;
+          }
+        }
+        if (cue < 0) return false;
+        cov.cueTick = tick;
+        cov.cueIdx = cue;
+      }
+      if (tick - cov.cueTick < Math.round((HANDS_CUE_SEC * (1 - 0.6 * bs)) / DT)) {
+        observe(world, i, cov.cueIdx, CUE);
+        p.brain.lookAt = 'ball';
+        setIntent(p, CUE.x + CUE.vx * CUE.age, CUE.y + CUE.vy * CUE.age, p.d.maxSpeed, 'run', CUE.x, CUE.y);
+        return true;
+      }
+      saw = true;
+    }
     if (!saw) return false;
     cov.sawThrow = true;
     cov.seenTick = tick;
@@ -1134,12 +1174,39 @@ function breakOnBall(world, p, cov, i) {
       laneY = BALL.y + uy * along;
     }
   }
-  if (dist > BREAK_RANGE && !lane) return false;
+  if (dist > BREAK_RANGE && !lane && !cov.broke) {
+    // Too far to make a play on the ball itself. A man defender stays on his man. A zone defender whose zone the
+    // ball is not coming to stops gaining depth and rallies: he drives at a spot a few yards on the goal side of
+    // where the ball comes down (inside-out, over the top of the catch), so the catch is tackled, not escorted.
+    const a = p.assignment;
+    const manOn = p.state === 'man' || p.state === 'trail' || (a && (a.type === 'man' || a.type === 'double'));
+    if (manOn) return false;
+    // only a ball thrown IN FRONT of him (he is deeper than where it comes down): a ball over his head is not his
+    if (LAND.x > p.x - RALLY_MIN_UNDER) return false;
+    if (!cov.rally) {
+      cov.rally = true;
+      cov.said = true; // one event per defender per throw: a rally that turns into a play on the ball is not re-announced
+      const th0 = world.ball.throw;
+      const reaction0 = th0 && typeof th0.tick === 'number' ? (tick - th0.tick) * DT : BALL.age;
+      emit(world, 'break_on_ball', {
+        actor: p,
+        text: `${p.id} rallies to the throw from ${dist.toFixed(1)} yd, ${reaction0.toFixed(2)} s after the release.`,
+        data: { dist: r2(dist), reaction: r2(reaction0), eta: r2(timeToReach(p, p.speed, dist)), ballTime: r2(rem), angle: 'rally' },
+      });
+    }
+    p.state = 'break_on_ball';
+    p.brain.lookAt = 'ball';
+    setResp(cov, 'ball', -1, '', tick);
+    const over = Math.min(RALLY_CUSHION_MAX, RALLY_CUSHION_FRAC * dist);
+    setIntent(p, LAND.x + over, LAND.y, p.d.maxSpeed, 'run', BALL.x, BALL.y);
+    return true;
+  }
 
   const eta = timeToReach(p, p.speed, dist);
   const canArrive = eta <= rem + 0.05 + 0.15 * bs;
-  if (!cov.broke) {
-    cov.broke = true;
+  if (!cov.broke) cov.broke = true;
+  if (!cov.said) {
+    cov.said = true;
     const th = world.ball.throw;
     const reaction = th && typeof th.tick === 'number' ? (tick - th.tick) * DT : BALL.age;
     const how = lane && !canArrive ? 'steps into the throwing lane' : canArrive ? 'undercuts the throw' : 'drives through the catch point';
@@ -1240,32 +1307,38 @@ export function update(world) {
     return;
   }
   writeSeparation(world);
-  if (phase === 'after_catch' || phase === 'return') {
-    // pursuit owns everybody now: only make sure nobody keeps the break burst
-    for (let i = OFFENSE_COUNT; i < players.length; i++) {
-      const p = players[i];
-      const cov = p.brain.cov;
-      if (cov && cov.burst) {
-        cov.burst = false;
-        if (p.intent) p.intent.accelMul = 1;
-      }
-    }
-    return;
-  }
   const tick = world.tick;
+  // After a catch OR an interception nobody reacts on the tick it happens: each defender keeps playing what he was
+  // playing until HE has registered it (after a catch pursuit.js pu.start; after a pick his retTick, also set by
+  // pursuit.js), exactly as if the ball were still on its way.
+  const picked = phase === 'return';
+  const caught = phase === 'after_catch' || picked;
   const tSnap = (tick - world.snapTick) * DT;
   const bstate = world.ball.state;
   const inAir = bstate === 'air' || bstate === 'loose';
   const qbIdx = world.qb && world.qb.idx >= 0 ? world.qb.idx : num(world.byId.QB, -1);
   const qbp = qbIdx >= 0 ? players[qbIdx] : null;
-  const windup = !!qbp && qbp.state === 'qb_windup'; // the throwing motion is public
   NOW.tSnap = tSnap;
-  NOW.windup = windup;
+  NOW.windup = false;
   for (let i = OFFENSE_COUNT; i < players.length; i++) {
     const p = players[i];
     if (!p || p.state === 'down' || p.engagedWith >= 0) continue;
     const a = p.assignment;
     const cov = covOf(p);
+    if (caught) {
+      // After the catch pursuit takes each defender over once HE has registered it (pursuit.js pu.start). Until
+      // then he keeps playing what he was playing: nobody reacts to the catch on the tick it happens.
+      const pu = p.brain.pu;
+      if (p.state === 'pursue' || (picked ? (i === world.ball.carrier || (p.brain.retTick >= 0 && tick >= p.brain.retTick)) : (pu && tick >= pu.start))) {
+        if (cov.burst) {
+          cov.burst = false;
+          p.intent.accelMul = 1;
+        }
+        continue;
+      }
+      // (he has not registered the catch yet: in his delayed picture the ball is still in the air and he keeps
+      // playing it exactly as he would have)
+    }
     ballObservation(world, i, BALL);
     if (isRusher(a)) {
       // a delayed rusher is ours until his delay has run: he hovers at his spot showing coverage
@@ -1280,14 +1353,16 @@ export function update(world) {
       cov.burst = false;
       p.intent.accelMul = 1;
     }
-    if (windup) {
+    // the throwing motion is public, but each defender sees it start AND stop one reaction time late
+    if (qbIdx >= 0 && (observeFlags(world, i, qbIdx) & FLAG_WINDUP) !== 0) {
       if (cov.wuTick < 0) cov.wuTick = tick;
     } else cov.wuTick = -1;
     // a quarterback who has left the pocket with the ball (seen, like everything else, one reaction time late)
     NOW.scramble = !BALL.released && BALL.holder === qbIdx && tSnap > SCRAMBLE_AFTER_SEC
       && (BALL.x > world.losX - 1 || (Math.abs(BALL.y - world.ballY) > 7 && BALL.vx * BALL.vx + BALL.vy * BALL.vy > 16));
 
-    if (inAir && breakOnBall(world, p, cov, i)) continue;
+    if ((inAir || caught) && breakOnBall(world, p, cov, i)) continue;
+    if (caught && p.state === 'break_on_ball') continue; // he has seen it caught: he finishes his drive until pursuit takes him
 
     let eff = a;
     if (a && a.type === 'blitz' && a.sim) {

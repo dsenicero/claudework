@@ -87,10 +87,11 @@ test('lane obstruction is tested in space AND time: reach height, lateral slide,
   const lob = laneObstruction(w, qb.x, qb.y, z.x, z.y, { time: 2.0 }, {});
   assert.equal(lob.blocked, false, 'a 2 s rainbow passes over the linebacker');
   // a defender a step off the line can still slide into a slow ball but not into a fast one
-  restage(w, standardPicture({ MIKE: [spot[0], spot[1] + LANE_HALF_WIDTH + 1.2] }));
+  // (he has to start from a standstill: acceleration-limited, see qbEval LANE_ACCEL)
+  restage(w, standardPicture({ MIKE: [spot[0], spot[1] + LANE_HALF_WIDTH + 0.7] }));
   const fast = laneObstruction(w, qb.x, qb.y, z.x, z.y, { time: 0.6 }, {});
   const slow = laneObstruction(w, qb.x, qb.y, z.x, z.y, { time: 1.1 }, {});
-  assert.equal(fast.blocked, false, 'the bullet is past him before he can slide 1.2 yd');
+  assert.equal(fast.blocked, false, 'the bullet is past him before he can slide 0.7 yd');
   assert.equal(slow.blocked, true, 'the slower ball gives him the time');
   assert.ok(slow.margin < fast.margin);
   // a short defender cannot reach what a tall one can: some arc clears the short one but not the tall one
@@ -184,11 +185,14 @@ test('sticks: on 3rd & 8 a completion short of the marker is devalued; on 1st & 
 test('pressure, platform and the passer\'s attributes feed the accuracy and completion estimate', () => {
   const w = stage(BASE, standardPicture());
   const clean = evalOf(w, 'Z');
-  w.qb.pressure = 0.9;
+  w.qb.felt.level = 0.9; // what HE feels of the rush (the ground-truth pocket number is not his to read)
   const hot = evalOf(w, 'Z');
   assert.ok(hot.sigma > clean.sigma * 1.2, `pressure widens the expected aim error (${clean.sigma} -> ${hot.sigma})`);
   assert.ok(hot.compProb < clean.compProb);
   assert.equal(hot.pressure, 0.9);
+  w.qb.felt.level = 0;
+  w.qb.pressure = 0.9;
+  assert.equal(evalOf(w, 'Z').sigma, clean.sigma, 'ground-truth pocket pressure he has not felt changes nothing');
   w.qb.pressure = 0;
   const qb = w.players[w.qb.idx];
   qb.vx = -5; // drifting backwards: feet not set
@@ -198,8 +202,8 @@ test('pressure, platform and the passer\'s attributes feed the accuracy and comp
   // throw under pressure (tup): the better rating loses less
   const poised = stage(withAttrs(BASE, 'QB', { tup: 99 }), standardPicture());
   const rattled = stage(withAttrs(BASE, 'QB', { tup: 20 }), standardPicture());
-  poised.qb.pressure = 0.9;
-  rattled.qb.pressure = 0.9;
+  poised.qb.felt.level = 0.9;
+  rattled.qb.felt.level = 0.9;
   assert.ok(evalOf(rattled, 'Z').sigma > evalOf(poised, 'Z').sigma * 1.3);
   // arm strength: time of flight; accuracy: sigma
   const cannon = stage(withAttrs(BASE, 'QB', { thp: 99 }), standardPicture());

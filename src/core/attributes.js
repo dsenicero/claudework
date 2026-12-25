@@ -30,8 +30,8 @@ const ATTR_LIST = [
   attr('dis', 'Discipline', 'Mental', 'Resistance to false steps and blown assignments; play-to-play consistency.'),
   attr('rel', 'Release', 'Receiving', 'Beating press coverage at the line of scrimmage.'),
   attr('srr', 'Short Route Running', 'Receiving', 'Speed retained through breaks on short routes (under ~8 yd).'),
-  attr('mrr', 'Medium Route Running', 'Receiving', 'Speed retained through breaks on intermediate routes (~8-18 yd).'),
-  attr('drr', 'Deep Route Running', 'Receiving', 'Speed retained through breaks and stems on deep routes (18+ yd).'),
+  attr('mrr', 'Medium Route Running', 'Receiving', 'Speed retained through breaks on intermediate routes (~8-14 yd).'),
+  attr('drr', 'Deep Route Running', 'Receiving', 'Speed retained through breaks and stems on deep routes (14+ yd: comebacks, deep outs, deep crossers, double moves).'),
   attr('cth', 'Catching', 'Receiving', 'Hands: securing a catchable ball; also sets effective catch radius.'),
   attr('cit', 'Catch in Traffic', 'Receiving', 'Holding on with defenders closing or contact at the catch point.'),
   attr('ctc', 'Contested Catch', 'Receiving', 'Winning the ball when a defender is also playing it.'),
@@ -50,7 +50,7 @@ const ATTR_LIST = [
   attr('bsk', 'Ball Skills', 'Coverage', 'Playing the ball in the air: deflections and interceptions.'),
   attr('rrc', 'Route Recognition', 'Coverage', 'Delay before a defender identifies a route break and reacts to it.'),
   attr('pbk', 'Pass Blocking', 'Blocking', 'Sustaining a pass block against power and finesse.'),
-  attr('rbk', 'Run Blocking', 'Blocking', 'Drive-block power and forward push.'),
+  attr('rbk', 'Run Blocking', 'Blocking', 'Sustaining a block once the ball is thrown; a share of forward push.'),
   attr('anc', 'Anchor', 'Blocking', 'Holding ground against the bull rush.'),
   attr('ftw', 'Footwork', 'Blocking', 'Mirroring a rusher laterally; kick-slide and shuffle speed.'),
   attr('bwr', 'Blocking Awareness', 'Blocking', 'Identifying blitzers, stunts and the most dangerous rusher to pick up.'),
@@ -207,11 +207,11 @@ export const DERIVED_SPECS = Object.freeze([
   spec('readTime', 'Quarterback', 's', { pro: 0.75, awr: 0.25 }, [0.8, 0.48, 0.24],
     'x qbProcessingScale x fatigueReactMul x variance.reaction', 'qbBrain',
     'Minimum time spent evaluating one read before progressing.'),
-  spec('accSigmaShort', 'Quarterback', 'yd', { sac: 1 }, [1.6, 0.75, 0.28],
+  spec('accSigmaShort', 'Quarterback', 'yd', { sac: 1 }, [1.6, 0.95, 0.48],
     '/ throwAccuracyScale / variance.skill', 'ball (aim error)', 'Aim-error sigma at 10 yd.'),
-  spec('accSigmaMedium', 'Quarterback', 'yd', { mac: 1 }, [2.8, 1.35, 0.5],
+  spec('accSigmaMedium', 'Quarterback', 'yd', { mac: 1 }, [2.8, 1.7, 0.9],
     '/ throwAccuracyScale / variance.skill', 'ball (aim error)', 'Aim-error sigma at 20 yd.'),
-  spec('accSigmaDeep', 'Quarterback', 'yd', { dac: 1 }, [6.0, 3.0, 1.1],
+  spec('accSigmaDeep', 'Quarterback', 'yd', { dac: 1 }, [7.0, 3.6, 1.8],
     '/ throwAccuracyScale / variance.skill', 'ball (aim error)', 'Aim-error sigma at 40 yd.'),
   spec('pressurePenalty', 'Quarterback', 'x', { tup: 1 }, [2.0, 1.0, 0.25],
     'x pressureSensitivity', 'ball / qbBrain: sigma x (1 + pressurePenalty x pressure)',
@@ -242,8 +242,8 @@ export const DERIVED_SPECS = Object.freeze([
   spec('passBlockPower', 'Blocking', '0..1', { pbk: 0.6, str: 0.4 }, SK,
     'x blockStrengthScale x variance.skill', 'linePlay', 'Pass-block contest strength.'),
   spec('runBlockPower', 'Blocking', '0..1', { rbk: 0.7, str: 0.3 }, SK,
-    'x blockStrengthScale x variance.skill', 'linePlay (drive on a set / screen), carrier downfield blocks',
-    'Drive-block contest strength.'),
+    'x blockStrengthScale x variance.skill', 'linePlay (how long a block is sustained after the throw)',
+    'Drive-block strength: staying on a defender once the ball is out.'),
   spec('anchor', 'Blocking', '0..1', { anc: 0.7, str: 0.3 }, SK,
     'x lineMassFactor x blockStrengthScale x variance.skill', 'linePlay vs powerRush', 'Resistance to being driven back.'),
   spec('mirrorSkill', 'Blocking', '0..1', { ftw: 0.65, agi: 0.25, pbk: 0.1 }, SK,
@@ -904,10 +904,13 @@ export function accuracySigmaAt(d, dist) {
   return sigmaAtDistance(d.accSigmaShort, d.accSigmaMedium, d.accSigmaDeep, dist);
 }
 
-/** Route depth class for a break `depthYd` downfield: < 8 short, < 18 medium, else deep. */
+/** A break this far downfield (yd) or deeper is a deep-route break (drr); 14 so the shipped comeback (16), deep out (15) and deep crosser count. */
+export const DEEP_BREAK_YD = 14;
+
+/** Route depth class for a break `depthYd` downfield: < 8 short, < 14 medium, else deep. */
 export function routeDepthClass(depthYd) {
   const dpt = depthYd < 0 ? -depthYd : depthYd;
-  return dpt < 8 ? 'short' : dpt < 18 ? 'medium' : 'deep';
+  return dpt < 8 ? 'short' : dpt < DEEP_BREAK_YD ? 'medium' : 'deep';
 }
 
 /**

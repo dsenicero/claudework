@@ -424,3 +424,144 @@ Design choices, simplifications and known limitations. Each area appends a secti
   is now flat (perception.observe ~8%, separation ~7%, kinematics ~6%); further gains need structural changes
   (evaluating fewer QB targets per tick, spatial partitioning), which were not attempted.
 
+## Calibration pass (scripts/calibrate.mjs, docs/CALIBRATION.md)
+
+Resumed from a cut-off pass at 860 / 867 tests. Ends at 867 / 867, build and smoke green. No integrity threshold was
+changed. All numbers are simulated estimates, not validated NFL statistics; results and residuals are in
+`docs/CALIBRATION.md`.
+
+- **Removed the unfinished "idle back helps" step** in linePlay (left by the interrupted pass): it broke rule 7b
+  (check-release). A back with nobody to block again stays on his assignment.
+- **`result.endX` is the spot**, clamped to the goal line on a touchdown (it was the raw position in the end zone and
+  disagreed with `yards`).
+- **QB aim error anchors** `accSigmaShort/Medium/Deep` are now [1.6, 0.95, 0.48] / [2.8, 1.7, 0.9] / [7.0, 3.6, 1.8]
+  (were [1.6, 0.75, 0.28] / [2.8, 1.35, 0.5] / [6.0, 3.0, 1.1]). The old ones put nearly every ball on the numbers.
+  `tests/core/attributes.test.js` pins the anchors and was updated; `tests/ball/throw.test.js` uses an accurate passer
+  for a geometry check that a 60-rated passer now misses.
+- **Catch point.** Receiver gets up to 0.15 s of pre-release tracking credit when he watched the windup; engaged
+  defenders no longer count as traffic for a receiver; interception hands are base -0.1 + 0.66 x ball skills with a
+  0.03 floor; a defender with under 0.3 s to react and a ball above his frame intercepts less. Two bounds in
+  `tests/ball/catch.test.js` were lowered to match (undercut INT share 0.4 -> 0.25 of trials, lane bullet 0.05 ->
+  0.02). These are unit expectations of the old constants, not integrity rules.
+- **QB windows.** `needSep` scales 0.7 - 0.5 x aggressiveness (was 0.9 - ...), `maxInt` (0.05 + 0.12 x risk tolerance)
+  x scale; a lower completion bar for deep shots (12-30 air yards); an over-the-top lead on a vertical route with one
+  trailing defender; underneath lane defenders get the windup as a head start in his lane estimate (rushers do not:
+  giving it to them made him pull down a clean throw in 23% of the rule 4 control snaps). A faster-closing defender
+  model was tried and reverted (sacks 8.5%, air yards 4.4).
+- **Second look.** When the next read is the receiver he is already looking at, 60% of the read time is banked. With
+  one route to throw he was a full read late and the anticipation rating barely moved the commit time (rule 11 `ant`).
+- **Single-high coverage fit** prefers seams over outside go routes; Four Verticals reads the outside go routes as
+  alerts and waits 1.5 s on the seam. Check-release back releases wider, around the tackle (6.5 yd).
+- **Trail man** no longer waits for a receiver who is running across the field or is already 3 yd wide of him (a
+  linebacker "in trail" stood still while the back ran to the flat).
+- **Tackling** (rule 11 `tak`, `oft`, `pur`, `hit` had no measurable effect): skill is half the situation's blend
+  and half the weaker of tackle / open-field skill; the tackler's and the carrier's sides have separate gains
+  (7.3 / 6.0, base 0.9); a pursuit-angle term costs a poor pursuer up to 3 logits against a carrier crossing his face;
+  pursuit lead is 1.1 x angle skill (was 0.45 + 0.6 x); hit power sets the combined momentum share (0.25 + 1.5 x)
+  and the fall time (0.3 s x (1.6 - hit power)); floor of the tackle probability 0.22 (was 0.04). Simplification:
+  the fall time and the angle term are direct functions of a rating, not emergent from body mechanics. Side effect:
+  YAC climbs quickly when tackling ratings drop (see CALIBRATION residuals).
+- **`tests/yac/realplay.test.js` interception-return test** counts only ticks in which the returner is a free runner
+  (not while he is wrapped up and falling); the fall now lasts longer for weak hitters.
+- **`scripts/calibrate.mjs`**: commit-time estimate checks, profiles `average`, `poor_qb_mind`, `poor_qb_arm`.
+- **Not fixed** (details in CALIBRATION.md): throws too short and too open (air yards 5.7, completion 71.8% with stock
+  rosters), Levels / Shallow Cross explosives, Mills interceptions, no big plays against the blitz, Four Verticals vs
+  Cover 3, runaway results for 55-58 rated groups, interception % insensitive to QB rating.
+
+## Phase-2 adversarial audit repairs (4 reviewers, 53 findings; dispositions in `notes/phase2-audit.md`)
+
+Every fix is a mechanism in the sim; no outcome was adjusted and no formation, play or coverage is special-cased.
+Numbers below are tuning constants chosen by hand; all results are simulated estimates.
+
+**Information (who can know what)**
+- **The QB feels the rush from what he has seen**, not from linePlay's ground-truth pocket: `qbBrain.feelPressure`
+  works on `perception.observe` / `observeFlags` (new public body-language flags ENGAGED / DOWN / WINDUP / TRACKING,
+  all reaction-delayed). A rusher with a blocker between him and the QB counts only inside 3.2 yd; time-to-contact is
+  misjudged by 0.1 + 0.25 x (1 - pocket sense) of itself; a blind-side rusher is felt at 1.5 + 4.5 x pocket sense yd.
+- **The QB's lane estimate** moves a defender from his observed position and velocity (14 yd/s^2, at most 2.5 yd of
+  slide per throw, a defender drifting away faster than 3 yd/s is leaving); deep rushers count as lane bodies only
+  when they are 1 yd past the line or coming at him. Option routes: he uses `expectedOption` (what the leverage he
+  sees predicts) until a break has been observable.
+- **Defenders keep playing their delayed picture through the catch and through an interception.** coverageBrain and
+  linePlay used to convert on the tick `world.phase` changed. Now each defender carries on until pursuit's own
+  per-player start tick (`pu.start`, floor 7 ticks even for the man keyed on the receiver) or, after a pick, his
+  `retTick` (his reaction time). Scramble recognition uses the delayed ball observation (QB past the line, or wide
+  and moving), not the QB's private flag. Rushers and blockers steer on where they believe the QB is.
+- **Zone / match caches** are no longer keyed on assignment object identity (`world.js` clones assignments).
+- **Simplification kept:** the QB projects his OWN receivers from their true current state (they are team-mates
+  running a play he called, not opponents). Finding 3 is recorded as accepted, not fixed.
+- New permanent gate `tests/integrity/no-omniscience.test.js`: twin plays that differ only in something hidden
+  (route past the stem, read order, QB plan, hands rating, a defender's hidden zone landmark) must be bit-identical
+  for the other side until the first frame at which a difference was physically observable plus a reaction floor.
+
+**Quarterback**
+- Under centre every play was a throwaway at 0.35 s: linePlay reported a ground-truth "pressure" for rushers that
+  blockers had covered, and blockers set to the QB's snap position. Fixed by the perception-based feel, by blockers
+  protecting the called launch point while he drops, and by not counting a rusher still at the line with a blocker
+  in his path. Interior down linemen may slant at most 1 yd off their alignment (they ran untouched through the far
+  B gap against unbalanced lines).
+- **Throwaway**: a flat driven ball out of bounds on his own side (max 27 yd) or into the ground near a receiver;
+  aimed away from hands he can see; needs a legal target (grounding) and enough time by his own feel (rusher at
+  least 1.05 x his release time away), otherwise he takes the sack or runs. Nobody on offence plays a throwaway.
+- **Hot throws** cost recognition: 55% of his blitz-recognition time (was free; 40% was tried first) plus 40% of an
+  eye move. He gives up on the play when the free rusher is release time + 0.12 s away (was 0.22), but takes off
+  running, when there is room, with the old 0.22 s margin.
+- **Pull-down**: once per play, in the first 65% of the throwing motion, he pulls the ball down when his own
+  interception estimate has grown past 2 x what he accepts (before: only when the lane itself was blocked, first
+  55%). Reason: 25% of throws were leaving his hand with his own estimate above 12%, because defenders read the
+  wind-up. Cost, stated plainly: sacks rose (stock 4.6 -> 6.0%; poor-OL profile 43%) and pressure % is 41.
+- The 15 s cut-off scored live plays as "timeout" with 0 yards. Hard limit is now 30 s and a play that reaches it is
+  scored from the ball's spot with its real outcome flags; no play in the fuzz or calibration sets reaches it.
+
+**Line play**
+- `rbk` was read by nothing. It now sets how long a blocker stays on his man after the throw: let-go =
+  reaction + clamp(1.0 x runBlockPower x fatigue - 0.65 x rusher shedRate, 0, 1.2) s. Honest note: this changes
+  when rushers join the pursuit (rule 11 measures it from the recording), but its effect on yards after the catch
+  is about zero. A stalk-block mechanism for receivers was tried, showed no effect and was removed.
+- Rushers keep rushing for their reaction time after a catch instead of turning on the tick of the catch.
+- Rule 6 gate strengthened (`rule 6d`): an unblocked end must make the offence worse (yards per play at least 0.25
+  lower, 1.0 on the blind side), reach the QB on 60% of snaps and produce more sacks than the blocked control.
+  Measured when the gate was written: 8.60 yd/play blocked vs 7.11 (front side) and 4.92 (blind side). The blind-side SACK rate was only
+  about 2% - he gets the ball out or throws it away - which is lower than football; left as a known weakness.
+
+**Routes, field, ball, tackling**
+- Routes are compressed to stay inside the end line and the sideline (red zone, wide corner routes); a player who
+  steps out is flagged `oob`, cannot be the first to touch a pass and is not thrown to; intents are clamped 0.3 yd
+  inside the field; nobody is ever more than 2 yd outside it. Mesh crossers pass at different depths.
+- Deep (`drr`) routes are those breaking at 14+ yd (was 20): no shipped route broke at 20, so `drr` was dead.
+- A defender who has not seen the ball in flight gets the "hands" cue from the receiver only inside 6 yd; a deep
+  zone defender rallies to a ball thrown in front of him (cushion min(4, 0.2 x distance)) instead of carrying air.
+- Catch-hit bonus was dead code (compared an index with a function): a tackle within 0.6 s of the catch is up to
+  0.5 logits easier. The last-line pursuer holds his depth for at most 8 yd instead of running away from the ball.
+  A broken tackle pushes the tackler 0.1 yd (was a 0.3 yd teleport); a held ball's height moves 0.1 yd per tick.
+- `normalizePlay` repairs duplicate ids and a non-object `overrides`; wind is clamped to +/-15; pre-snap motion is
+  bounded (8 points, 45 yd, 8 s). `perceptionHistorySec` was removed from the Coaching Lab: perception history has
+  a fixed 2.5 s capacity and the slider changed nothing.
+- Monte Carlo batches own a copy of their play and de-duplicate repeated coverage ids.
+
+**Tests whose scenario or bound was changed in this pass (none in an integrity rule was loosened)**
+- `tests/yac/tackle.test.js` sideline scene: carrier 0.3 yd / defender 4.0 yd from the sideline (was 0.5 / 4.2);
+  the old geometry sat on a knife edge once the broken-tackle push shrank.
+- `tests/integrity/rule11-attributes-matter.test.js`: `RULE11_PROBE=1` no longer skips assertions; the `drr` row
+  uses shipped dig / comeback templates instead of a hand-built 20-yd dig; new `rbk` row; catch-point experiments
+  use 140 seeds instead of 60 (they are one binary outcome per play; at 60 the `ctc` row was inside its own noise,
+  8.6 points measured against a bound of 8). Bounds unchanged.
+- `tests/integrity/rule03-route-running.test.js`, `tests/line/pocket.test.js`, `tests/line/protection.test.js`,
+  `tests/qb/*.test.js`, `tests/coverage/ball.test.js`: scenarios updated to the perception-based QB feel, the
+  believed QB position and the delayed hand-over after a catch (they asserted the old zero-delay behaviour).
+- `tests/regression/fuzz.test.js` allows a non-targeted receiver to catch an untipped ball only 0.3 s or more
+  after the release (he has had time to see it); earlier is a failure. `tests/regression/live-knobs.test.js`
+  compares whole event logs (a rating that only moves a logged probability counts as live).
+- A test "no defender changes his intent on the tick after the catch" was written and deleted: a defender already
+  driving on the ball legitimately updates his aim every tick from his own delayed picture. The twin-play test in
+  `no-omniscience.test.js` ("receivers' hands") is the correct form of that check.
+
+**Tried and reverted:** defender ball-location radius scaled by ball skills, and a ball-skills scale on late hands
+(both made rule 11 `ctc` / `bsk` rows swing without a football reason); interception hands base -0.17 / -0.13
+(broke the undercut unit expectation); contest slope 0.85 - 0.7 x contested catch.
+
+**Deferred (real, not fixed; see the audit notes):** zone / match coverages do not adjust to motion; Cover 3 free
+safety too flat against four verticals; no one-on-one shot against Cover 0; deep throws evaluated as lobs; QB leaves
+the first read early; jet motion; an A-gap blitzer occasionally stuck at the line (2 of 432 plays); check-release
+back running past a free rusher in unbalanced formations; red-zone safety depth; a ball leaving the field in the
+air is put on the ground in one tick; blitzes now sack less often than base calls.

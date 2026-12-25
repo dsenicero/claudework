@@ -6,7 +6,7 @@ import {
   integrate, setIntent, arriveIntent, stopIntent, pushPlayer, applyImpulse,
   maxCornerSpeed, brakingDistance, timeToReach, arriveSpeed,
   driveAccel, accelAtSpeed, lateralGripAt, turnRateAt, modeSpeedCap,
-  MAX_PUSH_PER_CALL, MAX_SEPARATION_PER_TICK, OUT_OF_BOUNDS_MARGIN,
+  MAX_PUSH_PER_CALL, MAX_SEPARATION_PER_TICK, OUT_OF_BOUNDS_MARGIN, INTENT_FIELD_INSET,
 } from '../../src/sim/kinematics.js';
 import { makePlayer, ratedPlayer, makeWorld, makeFullWorld, allFinite } from './helpers.js';
 
@@ -622,6 +622,15 @@ test('players may leave the field but are clamped to a sane margin', () => {
   p.y = 2;
   p.heading = -Math.PI / 2;
   const w = makeWorld([p]);
+  // nobody but the ball carrier steers at a spot off the field: the intent is pulled INTENT_FIELD_INSET inside
+  for (let i = 0; i < 200; i++) {
+    setIntent(p, 60, -50, 99, 'run');
+    integrate(w);
+    assert.equal(p.intent.ty, INTENT_FIELD_INSET);
+  }
+  assert.ok(p.y > -1.2, `a man running at the sideline stops at it (momentum only): y ${p.y}`);
+  // the man with the ball decides for himself
+  w.ball = { state: 'held', carrier: 0 };
   let wentOut = false;
   for (let i = 0; i < 300; i++) {
     setIntent(p, 60, -50, 99, 'run');

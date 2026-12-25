@@ -25,7 +25,7 @@
 //   ball_in_air --(offense holds it)--> after_catch        ball_in_air | live --(defense holds it)--> return
 //   any --(events.endPlay request, or the time limit)--> dead
 
-import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
+import { DT, FIELD, OFFENSE_COUNT, TICK_HZ } from '../core/constants.js';
 import { record as recordPerception } from './perception.js';
 import { integrate } from './kinematics.js';
 import { emit, endPlay } from './events.js';
@@ -69,6 +69,9 @@ export function createWorld(play, opts) {
   return initSubsystems(createWorldState(play, opts));
 }
 
+/** A live run (catch-and-run, return, scramble past the line) is played out up to this long after the snap (s). */
+export const HARD_MAX_SECONDS = 30;
+
 // Phase from the ball's state. Never leaves 'dead'; never goes back to 'presnap'.
 function syncPhase(world) {
   const phase = world.phase;
@@ -89,6 +92,12 @@ function r2(v) {
 
 function secondsOrNull(world, tick) {
   return tick >= 0 ? r2((tick - world.snapTick) * DT) : null;
+}
+
+// one decimal, never "-0.0"
+function fix1(v) {
+  const r = Math.round(v * 10) / 10;
+  return (r === 0 ? 0 : r).toFixed(1);
 }
 
 /**
@@ -116,8 +125,9 @@ export function finalizeResult(world) {
   else if (caught) outcome = 'complete';
   else if (thrown) outcome = st.throwaway ? 'throwaway' : 'incomplete'; // time ran out with the ball in the air
   else if (carrier && carrier.idx === world.qb.idx) {
-    if (dead.reason === 'timeout') outcome = 'timeout';
-    else outcome = carrier.x < losX ? 'sack' : 'scramble';
+    // a quarterback still holding the ball when the whistle blows (tackle, out of bounds or the time limit) is
+    // scored where he is: a run past the line is a scramble, behind it he is down for a loss
+    outcome = carrier.x < losX ? (dead.reason === 'timeout' ? 'timeout' : 'sack') : 'scramble';
   } else outcome = 'timeout';
 
   const liveBall = outcome === 'complete' || outcome === 'scramble' || outcome === 'sack';
@@ -167,7 +177,7 @@ export function finalizeResult(world) {
     timeToThrow: secondsOrNull(world, st.throwTick),
     timeToPressure: secondsOrNull(world, st.pressureTick),
     pocketDuration: r2(Math.max(0, pocketEnd - world.snapTick) * DT),
-    endX: r2(endX),
+    endX: r2(spotX), // the spot: a ball carried through an end zone is dead at the goal line
     endY: r2(endY),
     touchdown: offenseTd,
     defensiveTouchdown: defenseTd,
@@ -193,7 +203,7 @@ export function finalizeResult(world) {
 function describeResult(world, r) {
   const y = Math.abs(r.yards).toFixed(1);
   let s;
-  if (r.outcome === 'complete') s = `Complete to ${r.receiverId || 'the receiver'} for ${r.yards < 0 ? `a loss of ${y}` : y} yd (${r.airYards.toFixed(1)} in the air, ${r.yac.toFixed(1)} after the catch)`;
+  if (r.outcome === 'complete') s = `Complete to ${r.receiverId || 'the receiver'} for ${r.yards < 0 ? `a loss of ${y}` : y} yd (${fix1(r.airYards)} in the air, ${fix1(r.yac)} after the catch)`;
   else if (r.outcome === 'incomplete') s = `Incomplete${r.targetId ? `, intended for ${r.targetId}` : ''}`;
   else if (r.outcome === 'throwaway') s = 'Thrown away';
   else if (r.outcome === 'interception') s = `Intercepted by ${r.interceptedById}`;
@@ -234,7 +244,24 @@ function boundaryChecks(world) {
       return;
     }
   }
-  if (world.tick + 1 >= world.maxTick) endPlay(world, 'timeout', { x: b.x, y: b.y });
+  // Anybody who steps out of bounds without the ball may not be the first to touch a pass (illegal touching): the
+  // flag is a public physical fact (catch.js and the quarterback's evaluation read it).
+  if (world.phase !== 'presnap') {
+    const players = world.players;
+    const carrierNow = b.state === 'held' ? b.carrier : -1;
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      if (!p.oob && i !== carrierNow && (p.y < 0 || p.y > FIELD.WIDTH || p.x < 0 || p.x > FIELD.LENGTH)) p.oob = true;
+    }
+  }
+  if (world.tick + 1 >= world.maxTick) {
+    // The time limit ends a play nobody is advancing. A live run (after a catch, a return, a quarterback past the
+    // line) is played to its whistle, up to HARD_MAX_SECONDS.
+    const running = b.state === 'held' && b.carrier >= 0
+      && (world.phase === 'after_catch' || world.phase === 'return' || (b.carrier === world.qb.idx && world.players[b.carrier].x >= world.losX));
+    if (running && world.maxTick < world.snapTick + HARD_MAX_SECONDS * TICK_HZ) world.maxTick += TICK_HZ;
+    else endPlay(world, 'timeout', { x: b.x, y: b.y });
+  }
 }
 
 function finishPlay(world) {
@@ -281,7 +308,9 @@ export function step(world) {
   // 4. defense brains
   updateRushers(world);
   updateCoverageBrain(world);
-  if (running || (world.qb.scramble && phase === 'live')) updatePursuit(world);
+  // A live quarterback holding the ball: pursuit decides per defender from what that defender perceives (never from
+  // the quarterback's private scramble flag).
+  if (running || (phase === 'live' && world.ball.state === 'held' && world.ball.carrier === world.qb.idx && world.tick > world.snapTick + 60)) updatePursuit(world);
 
   // 5. motion
   integrate(world);
@@ -316,8 +345,8 @@ export function runPlay(play, opts) {
   const o = opts || {};
   const world = createWorld(play, { seed: o.seed, record: o.record === undefined ? true : o.record });
   const onTick = typeof o.onTick === 'function' ? o.onTick : null;
-  const limit = world.maxTick + 2;
-  while (world.phase !== 'dead' && world.tick < limit) {
+  // (maxTick can move while a live run is being played out: read it every tick)
+  while (world.phase !== 'dead' && world.tick < world.maxTick + 2) {
     step(world);
     if (onTick) onTick(world);
   }
@@ -327,7 +356,6 @@ export function runPlay(play, opts) {
 /** Batch entry point: no recorder, no frames. Returns { world, result, events, recording: null }. */
 export function runPlayLight(play, seed) {
   const world = createWorld(play, { seed, record: false });
-  const limit = world.maxTick + 2;
-  while (world.phase !== 'dead' && world.tick < limit) step(world);
+  while (world.phase !== 'dead' && world.tick < world.maxTick + 2) step(world);
   return { world, result: world.result, events: world.events, recording: null };
 }

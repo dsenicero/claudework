@@ -1,7 +1,7 @@
 // Perception: the "no omniscience" layer. Brains never read an opponent's live state; they ask this module what an
 // observer could know, which is the target's public position / velocity as it was one reaction time ago.
 //
-//   init(world)    builds world.hist, a ring buffer of the last N ticks (x, y, vx, vy for all players, the ball, and the
+//   init(world)    builds world.hist, a ring buffer of the last N ticks (x, y, vx, vy, body-language flags for all players, the ball, and the
 //                  QB's public look point), warmed up with the current state.
 //   record(world)  pushes the current tick (engine tick order step 1, before any brain runs).
 //   observe / observeAt / ballObservation read delayed samples: never newer than (current tick - 1), never older than
@@ -17,12 +17,22 @@ import { DT, TICK_HZ } from '../core/constants.js';
 
 const PI = Math.PI;
 
-/** Smallest history length in ticks, whatever the perceptionHistorySec param says. */
+/** Smallest history length in ticks. */
 export const MIN_HISTORY_TICKS = 90;
 /** Default field of view half-angle (rad) around the gaze direction used by canSee: 95 degrees. */
 export const DEFAULT_FOV_HALF_ANGLE = (95 * PI) / 180;
 /** Ball state codes stored in the history (index = code). */
 export const BALL_STATES = Object.freeze(['dead_presnap', 'snap', 'held', 'air', 'loose', 'dead']);
+
+/** Public body-language bits stored per player per tick: locked up with a blocker / on the ground / in his throwing motion. */
+export const FLAG_ENGAGED = 1;
+export const FLAG_DOWN = 2;
+export const FLAG_WINDUP = 4;
+/** Body language: a receiver with his head turned and his hands coming up for a ball in the air. */
+export const FLAG_TRACKING = 8;
+
+/** History capacity in seconds. Internal: sized for the longest reaction + recognition delay any brain asks for. */
+export const HISTORY_SEC = 2.5;
 
 const NOISE_BUCKET_TICKS = 15; // perceived-velocity error drifts on a 0.25 s time scale
 const NOISE_BASE = 0.1; // yd/s of velocity error at zero range (perceptionNoise = 1)
@@ -52,6 +62,7 @@ class PerceptionHistory {
     this.py = new Float64Array(n * np);
     this.pvx = new Float64Array(n * np);
     this.pvy = new Float64Array(n * np);
+    this.pflag = new Uint8Array(n * np); // public body-language bits (FLAG_*)
     this.bx = new Float64Array(n);
     this.by = new Float64Array(n);
     this.bz = new Float64Array(n);
@@ -81,7 +92,11 @@ function write(world, h, slot) {
       h.py[base + i] = fin(p.y, 0);
       h.pvx[base + i] = fin(p.vx, 0);
       h.pvy[base + i] = fin(p.vy, 0);
+      h.pflag[base + i] =
+        (p.engagedWith >= 0 ? FLAG_ENGAGED : 0) | (p.state === 'down' ? FLAG_DOWN : 0) | (p.state === 'qb_windup' ? FLAG_WINDUP : 0)
+        | (p.state === 'track_ball' ? FLAG_TRACKING : 0);
     } else {
+      h.pflag[base + i] = 0;
       h.px[base + i] = 0;
       h.py[base + i] = 0;
       h.pvx[base + i] = 0;
@@ -125,12 +140,11 @@ function findQb(world) {
 
 /**
  * Create world.hist and warm it up: every slot holds the current state, so an observation made before enough real
- * history exists returns the pre-snap picture (alignments are public). Capacity = max(90, perceptionHistorySec * 60) + 2.
+ * history exists returns the pre-snap picture (alignments are public). Capacity = HISTORY_SEC * 60 + 2 ticks.
  */
 export function init(world) {
   const P = world.P;
-  const sec = P ? fin(P.perceptionHistorySec, 1.5) : 1.5;
-  let n = Math.ceil(sec * TICK_HZ);
+  let n = Math.ceil(HISTORY_SEC * TICK_HZ);
   if (n < MIN_HISTORY_TICKS) n = MIN_HISTORY_TICKS;
   n += 2;
   const h = new PerceptionHistory(n, world.players.length);
@@ -223,6 +237,22 @@ export function observeAt(world, targetIdx, delayTicks, out) {
   out.ticks = DELAY[0];
   out.age = DELAY[0] * DT;
   return out;
+}
+
+/**
+ * Public body-language bits (FLAG_ENGAGED | FLAG_DOWN | FLAG_WINDUP) of `targetIdx` as `observerIdx` saw them one
+ * reaction time (+ extraDelayTicks) ago. A team-mate's or an opponent's: both are things you see, late.
+ */
+export function observeFlags(world, observerIdx, targetIdx, extraDelayTicks) {
+  if (observerIdx === targetIdx) {
+    const p = world.players[targetIdx];
+    return (p.engagedWith >= 0 ? FLAG_ENGAGED : 0) | (p.state === 'down' ? FLAG_DOWN : 0) | (p.state === 'qb_windup' ? FLAG_WINDUP : 0)
+        | (p.state === 'track_ball' ? FLAG_TRACKING : 0);
+  }
+  const h = histOf(world);
+  const extra = fin(extraDelayTicks, 0);
+  const slot = slotFor(world, h, reactionTicks(world.players[observerIdx]) + (extra > 0 ? Math.round(extra) : 0));
+  return h.pflag[slot * h.np + targetIdx];
 }
 
 function hash3(seed, a, b) {
@@ -344,6 +374,8 @@ export function inVisionCone(observer, facingAngle, halfAngle, x, y) {
  *   { x, y }          a field point
  *   absent            straight ahead (player.heading)
  */
+const GAZE = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+
 export function gazeAngle(world, observerIdx) {
   const p = world.players[observerIdx];
   if (!p) return 0;
@@ -351,10 +383,17 @@ export function gazeAngle(world, observerIdx) {
   let lx = NaN;
   let ly = NaN;
   if (look === 'ball') {
-    const b = world.ball;
-    if (b) {
-      lx = b.x;
-      ly = b.y;
+    // eyes follow the ball as he saw it one reaction time ago (he cannot track what he has not perceived yet)
+    const h = histOf(world);
+    const slot = slotFor(world, h, reactionTicks(p));
+    const code = h.bstate[slot];
+    let holder = h.bcarrier[slot];
+    if (code === 3 || code === 4 || holder < 0) {
+      lx = h.bx[slot];
+      ly = h.by[slot];
+    } else {
+      lx = h.px[slot * h.np + holder];
+      ly = h.py[slot * h.np + holder];
     }
   } else if (typeof look === 'number' || typeof look === 'string') {
     let idx = -1;
@@ -362,8 +401,14 @@ export function gazeAngle(world, observerIdx) {
     else if (world.byId && world.byId[look] !== undefined) idx = world.byId[look];
     const t = idx >= 0 ? world.players[idx] : null;
     if (t && idx !== observerIdx) {
-      lx = t.x;
-      ly = t.y;
+      if (t.team === p.team) {
+        lx = t.x;
+        ly = t.y;
+      } else {
+        observeAt(world, idx, reactionTicks(p), GAZE);
+        lx = GAZE.x;
+        ly = GAZE.y;
+      }
     }
   } else if (look && typeof look === 'object') {
     lx = look.x;

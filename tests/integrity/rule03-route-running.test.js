@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DT, defaultPlay, slowQb, withRoute, withoutRead, withRating, withAttr, trace, seedList, firstTick, cleanRouteTick,
+  DT, defaultPlay, slowQb, withBlockers, withRoute, withoutRead, withRating, withAttr, trace, seedList, firstTick, cleanRouteTick,
   mean, fraction, fmt,
 } from './helpers.js';
 
@@ -27,7 +27,10 @@ const CRAFT = ['srr', 'mrr', 'drr', 'cod'];
 const ATHLETE = { spd: 90, acc: 88, agi: 80 };
 
 function playFor(template, depth, craft) {
-  let p = slowQb(defaultPlay());
+  // (The quarterback is only the instrument that holds the ball while Z's route is measured. A slow processor no
+  // longer finds a hot throw against a free rusher in time - he runs, and the scramble drill ends the sample - so
+  // the back stays in to protect and the pocket holds long enough to observe the break. Assertions unchanged.)
+  let p = withBlockers(slowQb(defaultPlay()), ['RB']);
   p = withoutRead(withRoute(p, 'Z', template, depth === undefined ? {} : { depth }), 'Z');
   p = withAttr(p, 'Z', ATHLETE);
   return withRating(p, 'Z', CRAFT, craft);

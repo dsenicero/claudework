@@ -23,7 +23,9 @@ const HALF_PI = Math.PI / 2;
 /** Default body radius (yd) when a player has no derived bodyRadius. */
 export const BODY_RADIUS_DEFAULT = 0.45;
 /** Players may leave the field (the engine rules on it) but are clamped this many yards beyond its edges. */
-export const OUT_OF_BOUNDS_MARGIN = 4;
+export const OUT_OF_BOUNDS_MARGIN = 2;
+/** Nobody but the ball carrier steers at a spot outside the field: intent targets are pulled this far inside (yd). */
+export const INTENT_FIELD_INSET = 0.3;
 /** Largest displacement pushPlayer applies per call (yd); 0.3 yd per tick = 18 yd/s. */
 export const MAX_PUSH_PER_CALL = 0.3;
 /** Largest positional correction a single body collision applies to a pair per tick (yd). */
@@ -298,6 +300,33 @@ export function stopIntent(player, faceX, faceY) {
 // ---------------------------------------------------------------------------------------------------------------------
 // External displacement / impulses (line play, tackles)
 // ---------------------------------------------------------------------------------------------------------------------
+
+/** Share of the contact drag two team-mates brushing past each other feel. */
+export const MATE_DRAG_SHARE = 0.25;
+
+/** Share of his speed a player keeps when he slides past a team-mate's shoulder. */
+export const MATE_SLIDE_KEEP = 0.92;
+
+function slideBy(p, before) {
+  const s = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+  if (s < 0.25 * before || s < 1e-6) return; // (nearly) head-on: no way round
+  const k = (before * MATE_SLIDE_KEEP) / s;
+  if (k > 1) {
+    p.vx *= k;
+    p.vy *= k;
+  }
+}
+
+function capAfterContact(p, before) {
+  const top = p.d && p.d.maxSpeed > 0 ? p.d.maxSpeed : 8.5;
+  const cap = before > top ? before : top;
+  if (p.speed > cap && p.speed > 1e-9) {
+    const k = cap / p.speed;
+    p.vx *= k;
+    p.vy *= k;
+    p.speed = cap;
+  }
+}
 
 function clampToMargin(p) {
   const m = OUT_OF_BOUNDS_MARGIN;
@@ -619,23 +648,39 @@ function separate(world, slow) {
       // bodies do not pass through each other: the closing velocity along the contact normal is absorbed
       // (shared by mass), plus the contactSlowdown drag on overall speed while in contact
       const closing = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+      const sa0 = a.speed;
+      const sb0 = b.speed;
+      // team-mates give each other a shoulder and slip by (two crossers at a mesh point rub, they do not tackle
+      // each other)
+      const mates = a.team !== undefined && a.team === b.team && !aBusy && !bBusy;
       if (closing > 0) {
         const dv = closing;
         a.vx -= nx * dv * wa;
         a.vy -= ny * dv * wa;
         b.vx += nx * dv * wb;
         b.vy += ny * dv * wb;
+        if (mates) {
+          // ... but they turn a shoulder and slide by: what is left of each man's velocity (the part along the
+          // contact, not into it) is brought back to MATE_SLIDE_KEEP of the speed he had. Dead head-on there is
+          // nothing left to slide on and they stop like anybody else.
+          slideBy(a, sa0);
+          slideBy(b, sb0);
+        }
       }
+      const dragAB = mates ? 1 - (1 - drag) * MATE_DRAG_SHARE : drag;
       if (!aBusy) {
-        a.vx *= drag;
-        a.vy *= drag;
+        a.vx *= dragAB;
+        a.vy *= dragAB;
       }
       if (!bBusy) {
-        b.vx *= drag;
-        b.vy *= drag;
+        b.vx *= dragAB;
+        b.vy *= dragAB;
       }
       a.speed = Math.sqrt(a.vx * a.vx + a.vy * a.vy);
       b.speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+      // a shove can redirect a body but never makes it faster than it can run (or than it already was)
+      capAfterContact(a, sa0);
+      capAfterContact(b, sb0);
       SEP_X[i] = a.x;
       SEP_Y[i] = a.y;
       SEP_X[j] = b.x;
@@ -656,9 +701,21 @@ export function integrate(world) {
   if (slow < 0) slow = 0;
   else if (slow > 1) slow = 1;
   const n = players.length;
+  const b = world.ball;
+  const carrier = b && b.state === 'held' ? b.carrier : -1;
   for (let i = 0; i < n; i++) {
     const p = players[i];
-    if (p && p.d) stepPlayer(p, slow);
+    if (!p || !p.d) continue;
+    if (i !== carrier && world.phase !== 'presnap' && p.intent) {
+      // the boundary is a wall for every brain at once (zone drops, breaks on a ball sailing out, pursuit angles,
+      // routes): only the man with the ball decides for himself whether to step out
+      const it = p.intent;
+      if (it.tx < INTENT_FIELD_INSET) it.tx = INTENT_FIELD_INSET;
+      else if (it.tx > FIELD.LENGTH - INTENT_FIELD_INSET) it.tx = FIELD.LENGTH - INTENT_FIELD_INSET;
+      if (it.ty < INTENT_FIELD_INSET) it.ty = INTENT_FIELD_INSET;
+      else if (it.ty > FIELD.WIDTH - INTENT_FIELD_INSET) it.ty = FIELD.WIDTH - INTENT_FIELD_INSET;
+    }
+    stepPlayer(p, slow);
   }
   if (world.phase !== 'presnap') separate(world, slow);
   for (let i = 0; i < n; i++) {

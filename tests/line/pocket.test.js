@@ -11,6 +11,7 @@ import {
   PRESSURE_EVENT_LEVEL, QB_HIT_WINDOW_TICKS,
 } from '../../src/sim/linePlay.js';
 import * as engine from '../../src/sim/engine.js';
+import * as perception from '../../src/sim/perception.js';
 
 const fx = (v) => v.toFixed(2);
 
@@ -211,6 +212,7 @@ test('pressure direction: right edge, left edge, up the middle', () => {
     p.offense.protection.scheme = 'man';
     offPlayer(p, 'C').block = { rule: 'man', targetId: 'DT2' };
     offPlayer(p, 'LG').block = { rule: 'man', targetId: 'RE' };
+    offPlayer(p, 'RG').block = { rule: 'man', targetId: 'LE' }; // (and the guard next to him is sent away too)
     offPlayer(p, 'RB').role = 'route';
   });
   const m = sideAtPressure(mid, 1);
@@ -465,6 +467,12 @@ test('reachOf: hands are in the fight until the throw, then they go up (free rus
   const before = reachOf(w, dt.idx);
   assert.ok(before > 1 && before < dt.d.standingReach);
   q.state = 'qb_windup';
+  // he does not know the instant the motion starts: the hands go up once he has SEEN the windup (his reaction time)
+  assert.equal(reachOf(w, dt.idx), before, 'no reaction to a windup he has not seen yet');
+  for (let k = 0; k <= perception.reactionTicks(dt); k++) {
+    w.tick += 1;
+    perception.record(w);
+  }
   const locked = reachOf(w, dt.idx);
   assert.ok(locked > before);
   const save = dt.engagedWith;

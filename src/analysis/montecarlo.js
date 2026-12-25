@@ -256,14 +256,17 @@ export function createBatch(play, opts) {
     : typeof play.seed === 'number' && Number.isFinite(play.seed) ? play.seed : 1;
   const variants = [];
   if (Array.isArray(o.coverageIds) && o.coverageIds.length > 0) {
+    const seenIds = [];
     for (let k = 0; k < o.coverageIds.length; k++) {
+      if (seenIds.indexOf(o.coverageIds[k]) >= 0) continue; // a repeated id would double-count in byCoverage
+      seenIds.push(o.coverageIds[k]);
       const copy = clonePlay(play);
       copy.defense.coverageId = o.coverageIds[k];
       applyDefense(copy);
       variants.push({ coverageId: copy.defense.coverageId, play: copy });
     }
   } else {
-    variants.push({ coverageId: null, play });
+    variants.push({ coverageId: null, play: clonePlay(play) }); // a private copy: later edits by the caller cannot change the batch
   }
   return {
     variants,

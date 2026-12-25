@@ -69,7 +69,10 @@ test('createWorld: positions come from align + losX / ballY', () => {
     const p = w.players[11 + i];
     assert.ok(Math.abs(p.x - (45 + src.align.dx)) < 1e-9);
     assert.ok(p.x > w.losX, 'defense on its side of the ball');
-    assert.equal(p.assignment, src.assignment);
+    // every world owns its copy of the assignment (brains cache per-assignment state by identity: sharing the
+    // play's object between worlds leaked one world's cache into the next)
+    assert.deepEqual(p.assignment, src.assignment);
+    assert.notEqual(p.assignment, src.assignment);
     assert.equal(p.role, null);
   });
   for (let i = 0; i < 11; i++) assert.ok(w.players[i].x < w.losX, 'offense behind the ball');

@@ -52,7 +52,7 @@ export const JUMP_PREP_TICKS = 12;
 /** Opponents closer than this (yd) show up in the `contest` number of the catch geometry. */
 export const CONTEST_RADIUS = 2;
 /** A defender inside this distance (yd) of the catcher is "traffic" (d.trafficCatch applies). */
-export const TRAFFIC_RADIUS = 1.6;
+export const TRAFFIC_RADIUS = 2.4;
 /** Seconds of tracking needed to get the arms fully extended (horizontal reach). */
 export const EXTEND_SEC = 0.22;
 /** Seconds of tracking before the feet leave the ground. */
@@ -63,9 +63,12 @@ export const WREST_BASE = 0.25;
 export const WREST_SKILL = 0.7;
 export const PBU_RANGE = 3;
 /** A defender tracking the ball who gets both hands to an easy one holds on to INT_HANDS_BASE + INT_HANDS_SKILL x ballSkill
- * of them (defensive backs drop far more of these than receivers do: most hands-on balls are breakups). */
-export const INT_HANDS_BASE = 0.08;
-export const INT_HANDS_SKILL = 0.62;
+ * of them, at least 3% (defensive backs drop far more of these than receivers do: most hands-on balls are breakups -
+ * calibrated so that passes defensed outnumber interceptions about 4 to 1, as they do in the league). */
+export const INT_HANDS_BASE = -0.1;
+export const INT_HANDS_SKILL = 0.66;
+/** Tracking time (s) a defender needs on the ball before an interception is as likely as his hands allow. */
+export const INT_TRACK_SEC = 0.3;
 /** A closing defender who reaches the catcher within this many seconds of the ball delivers a hit at the catch. */
 export const HIT_WINDOW_SEC = 0.25;
 /** Tracking time (s) under which a catch is a pure reaction catch (full penalty at 0). */
@@ -75,6 +78,10 @@ export const STRIDE_LEAD_PER_SPEED = 0.09;
 export const STRIDE_LEAD_YD = 0.7;
 /** Relative ball speed (yd/s) above which the pace of the ball itself makes the catch harder (a firm 25 yd/s pass is routine). */
 export const FAST_BALL_SPEED = 24;
+/** A receiver who watched the passer's throwing motion has his hands ready: at most this much tracking time (s) is
+ * credited before the release (a hot throw from 6 yd arrives in 0.25 s - he is expecting it). */
+export const READY_HANDS_SEC = 0.15;
+const READY_HANDS_TICKS = Math.round(READY_HANDS_SEC * 60);
 
 /** A receiver can have his eyes on the passer when the passer is within this angle (rad, ~155 deg) of where he
  * runs: a swing or flat route looks back over the shoulder; only a man running straight away down the field cannot. */
@@ -223,6 +230,7 @@ function nearestOpponent(world, player) {
   for (let i = from; i < to; i++) {
     const q = players[i];
     if (!q || q.state === 'down') continue;
+    if (off && q.engagedWith >= 0) continue; // a rusher locked up with a blocker is no traffic at the catch
     const dx = q.x - player.x;
     const dy = q.y - player.y;
     const d2 = dx * dx + dy * dy;
@@ -331,7 +339,7 @@ function receiverProb(world, p, bx, by, bz, bvx, bvy, bvz, timeAvailable, handsO
   } else if (c < 0) c = 0;
   const pClean = 0.995 - 0.42 * Math.pow(1 - h, 1.8);
   let prob = pClean * Math.pow(ease, 1.5 - 0.9 * h);
-  prob *= 1 - traffic * (0.42 - 0.36 * tc) - hit * (0.35 - 0.25 * tc);
+  prob *= 1 - traffic * (0.5 - 0.46 * tc) - hit * (0.46 - 0.4 * tc);
   let contestLoss = 0.8 - 0.6 * cc + 0.5 * (ds - 0.5);
   contestLoss = contestLoss < 0.05 ? 0.05 : contestLoss > 0.95 ? 0.95 : contestLoss;
   prob *= 1 - c * contestLoss;
@@ -355,7 +363,16 @@ function defenderProb(world, p, bx, by, bz, bvx, bvy, bvz, timeAvailable, recvCo
   const bs = clamp01(d.ballSkill);
   const ease = ballEase(p, bx, by, bz, bvx, bvy, bvz, timeAvailable, bs * 0.8, g);
   const near = nearestOpponent(world, p);
-  let prob = (INT_HANDS_BASE + INT_HANDS_SKILL * bs) * interceptionPosFactor(p) * Math.pow(ease, 1.7 - 0.8 * bs);
+  let hands = INT_HANDS_BASE + INT_HANDS_SKILL * bs;
+  if (hands < 0.03) hands = 0.03;
+  let prob = hands * interceptionPosFactor(p) * Math.pow(ease, 1.7 - 0.8 * bs);
+  // Securing a ball takes tracking it: with less than INT_TRACK_SEC on it (a bullet through his lane, a ball he
+  // turned to late) most of what a defender gets his hands to is a deflection; so is a ball at the top of his jump.
+  if (typeof timeAvailable === 'number' && timeAvailable === timeAvailable && timeAvailable < INT_TRACK_SEC) {
+    const tr = timeAvailable > 0 ? timeAvailable / INT_TRACK_SEC : 0;
+    prob *= 0.3 + 0.7 * tr * Math.sqrt(tr);
+  }
+  prob *= 1 - 0.45 * g.high * g.high;
   const diff = world.P && world.P.catchDifficulty > 0 ? world.P.catchDifficulty : 1;
   if (diff !== 1) prob = Math.pow(clamp01(prob), diff);
   if (recvContest > 0) prob *= 1 - recvContest * (0.25 + 0.5 * clamp01(recvSkill));
@@ -407,7 +424,7 @@ function copyGeom(g, out) {
  * Receiver:  p = pClean(hands) x ease^(1.5 - 0.9 hands) x traffic x contest x rain   (x 0.3..0.65 on a tipped ball)
  *   pClean   = 0.995 - 0.42 (1 - hands)^1.8
  *   ease     = (1 - 0.5 stretch^2)(1 - 0.45 behind)(1 - 0.5 high^1.5)(1 - 0.5 low)(1 - 0.35 fast (1.3 - hands)) x time     fast = clamp((relSpeed - 24) / 16)
- *   traffic  = 1 - traffic (0.42 - 0.36 trafficCatch) - hit (0.35 - 0.25 trafficCatch)
+ *   traffic  = 1 - traffic (0.5 - 0.46 trafficCatch) - hit (0.46 - 0.4 trafficCatch)
  *   contest  = 1 - handsOn x clamp(0.8 - 0.6 contestedCatch + 0.5 (defender ballSkill - 0.5), 0.05, 0.95)
  * Defender:  p = (0.08 + 0.62 ballSkill) x pos (DB 1, LB 0.8, DL 0.5) x ease^(1.7 - 0.8 ballSkill), ^ P.catchDifficulty,
  *            x (1 - receiverHandsOn (0.25 + 0.5 contestedCatch)).
@@ -588,8 +605,11 @@ function receiverTrackTime(world, p, th) {
   let start = refTick(th) + reactTicksFor(p, th);
   if (!(typeof th.tipTick === 'number' && th.tipTick >= 0) && typeof th.windupTick === 'number' && th.windupTick >= 0
     && (p.x < world.losX + BACKFIELD_LOOK_DX || inVisionCone(p, gazeAngle(world, p.idx), LOOK_BACK_HALF_ANGLE, th.fromX, th.fromY))) {
+    // (he has watched the throwing motion: his hands are coming up before the ball is out - worth up to
+    // READY_HANDS_SEC of tracking on a short, fast throw)
     let s2 = th.windupTick + reactionTicks(p);
-    if (s2 < th.tick) s2 = th.tick;
+    const ready = th.tick - READY_HANDS_TICKS;
+    if (s2 < ready) s2 = ready;
     if (s2 < start) start = s2;
   }
   return (world.tick - start) * DT;
@@ -705,11 +725,30 @@ function approach(b, p, app) {
   return app;
 }
 
-function eligibleToPlay(p, th) {
+// "12.3 yd downfield" / "2.0 yd behind the line" (never "-0.0 yd downfield").
+function downfieldText(dx) {
+  const v = Math.round(dx * 10) / 10;
+  if (v < 0) return `${(-v).toFixed(1)} yd behind the line`;
+  return `${(v === 0 ? 0 : v).toFixed(1)} yd downfield`;
+}
+
+function eligibleToPlay(p, th, tick) {
   if (!p || p.idx === th.passerIdx || p.state === 'down') return false;
   if (p.idx < DEF_START) {
     if (!p.eligible) return false;
+    if (p.oob) return false; // went out of bounds: may not be the first to touch it
+    if (th.throwaway) return false; // nobody is running under a ball thrown away on purpose
     if (p.engagedWith >= 0) return false; // hands tied up in a block
+    if (p.idx !== th.targetIdx && !th.tipped) {
+      // A team-mate the ball was not thrown to plays it only if he is actually on it: not while he is pass
+      // protecting, and only once he has had his reaction time on a ball he has seen (a back with his eyes on his
+      // rusher does not pluck a bullet out of the air 0.08 s after the release).
+      if (p.state === 'protect' || p.state === 'block') return false;
+      if (p.state !== 'track_ball') {
+        const seen = th.seen ? th.seen[p.idx] : -1;
+        if (!(seen >= 0) || tick - seen < reactionTicks(p)) return false;
+      }
+    }
   }
   if (p.stun > 0) return false;
   return true;
@@ -860,7 +899,7 @@ function findRival(world, p, th, px, py, pz) {
   for (let i = from; i < to; i++) {
     const q = players[i];
     if (!q || q.state === 'down' || q.stun > 0 || q.engagedWith >= 0) continue;
-    if (!off && !q.eligible) continue;
+    if (!off && !eligibleToPlay(q, th, world.tick)) continue; // same rule as playing it first (throwaway, out of bounds, not on it)
     const dx = px - q.x;
     const dy = py - q.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
@@ -911,7 +950,7 @@ export function resolve(world) {
     let bestFrac = Infinity;
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
-      if (!eligibleToPlay(p, th)) continue;
+      if (!eligibleToPlay(p, th, world.tick)) continue;
       if (th.tried.indexOf(i) >= 0) continue;
       approach(b, p, APP);
       // cheap reject: nowhere near
@@ -991,7 +1030,7 @@ function attempt(world, p, th) {
       const sepText = Number.isFinite(sep) ? `${sep.toFixed(1)} yd of separation` : 'nobody near him';
       emit(world, 'catch', {
         actor: p,
-        text: `${p.id} ${tipped ? 'grabs the deflection' : rLevel > 0.25 ? 'wins the contested catch' : 'makes the catch'} ${(p.x - world.losX).toFixed(1)} yd downfield (ball ${GEOM.placement}, ${GEOM.offset.toFixed(1)} yd from his body at ${pz.toFixed(1)} yd high, ${sepText}, catch chance ${(prob * 100).toFixed(0)}%).`,
+        text: `${p.id} ${tipped ? 'grabs the deflection' : rLevel > 0.25 ? 'wins the contested catch' : 'makes the catch'} ${downfieldText(p.x - world.losX)} (ball ${GEOM.placement}, ${GEOM.offset.toFixed(1)} yd from his body at ${pz.toFixed(1)} yd high, ${sepText}, catch chance ${(prob * 100).toFixed(0)}%).`,
         data,
       });
       return 1;
@@ -1012,7 +1051,7 @@ function attempt(world, p, th) {
         emit(world, 'interception', {
           actor: def,
           target: p,
-          text: `${def.id} takes the contested ball away from ${p.id}: intercepted ${(def.x - world.losX).toFixed(1)} yd downfield.`,
+          text: `${def.id} takes the contested ball away from ${p.id}: intercepted ${downfieldText(def.x - world.losX)}.`,
           data,
         });
         return 1;
@@ -1127,7 +1166,7 @@ function attempt(world, p, th) {
     emit(world, 'interception', {
       actor: p,
       target: target || undefined,
-      text: `${p.id} ${tipped ? 'picks off the deflection' : recvDist <= PBU_RANGE ? 'undercuts the throw and intercepts it' : 'steps into the lane and intercepts it'} ${(p.x - world.losX).toFixed(1)} yd downfield (ball ${GEOM.placement}, ${GEOM.offset.toFixed(1)} yd from his body, interception chance ${(prob * 100).toFixed(0)}%).`,
+      text: `${p.id} ${tipped ? 'picks off the deflection' : recvDist <= PBU_RANGE ? 'undercuts the throw and intercepts it' : 'steps into the lane and intercepts it'} ${downfieldText(p.x - world.losX)} (ball ${GEOM.placement}, ${GEOM.offset.toFixed(1)} yd from his body, interception chance ${(prob * 100).toFixed(0)}%).`,
       data,
     });
     return 1;
@@ -1147,7 +1186,7 @@ function attempt(world, p, th) {
       secure(world, recv);
       emit(world, 'catch', {
         actor: recv,
-        text: `${recv.id} wins the ball away from ${p.id} at the catch point ${(recv.x - world.losX).toFixed(1)} yd downfield.`,
+        text: `${recv.id} wins the ball away from ${p.id} at the catch point ${downfieldText(recv.x - world.losX)}.`,
         data,
       });
       return 1;

@@ -24,14 +24,14 @@
 //   Every row whose attribute turns out NOT to move its metric fails by name: that is the point of the rule.
 //
 // Several attributes share a scenario (and a metric) on purpose: the experiment is "same play, one rating changed".
-// Set RULE11_PROBE=1 to print every measurement without asserting (used to calibrate the scenarios).
+// Set RULE11_PROBE=1 to also print every measurement (used to calibrate the scenarios); it never skips an assertion.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ATTR_KEYS, ATTR_DEFS, derive } from '../../src/core/attributes.js';
 import {
   DT, OL_IDS, defaultPlay, routeLab, withRoute, withAttr, withRating, withOverride, withOverrides, withBlockers,
-  withProgression, withSituation, withParams, withQbPlan, parkedZone, coverageIdsOf, trace, lastHeldTick, runSeeds, seedList,
+  withProgression, withSituation, withParams, withQbPlan, parkedZone, coverageIdsOf, trace, lastHeldTick, runSeeds, seedList, runPlay,
   firstTick, mean, stddev, fmt, ticksOf,
 } from './helpers.js';
 
@@ -40,7 +40,7 @@ const LO = 40;
 const HI = 95;
 const TRACE_SEEDS = seedList(8, 11100);
 const BATCH_SEEDS = seedList(40, 11500);
-const CATCH_SEEDS = seedList(60, 11700); // catch-point experiments are binary per play: more seeds
+const CATCH_SEEDS = seedList(140, 11700); // catch-point experiments are binary per play: many seeds (60 was inside the noise)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scenarios
@@ -173,7 +173,7 @@ function blitzPickup() {
 }
 
 /** A quick, safe completion to the slot H in space (shallow cross, everybody else blocks): the play is the tackle. */
-function catchAndRun() {
+function catchAndRun(angle) {
   let p = defaultPlay();
   p = withBlockers(p, ['X', 'Z', 'Y', 'RB']);
   p = withProgression(p, ['H']);
@@ -184,7 +184,16 @@ function catchAndRun() {
   // standing on the catch point, YAC is 1-2 yd whoever is chasing and one long run decides the mean. The underneath
   // defenders are parked a few yards deeper / wider so the catch is made in space and the play becomes what the
   // pursuit and tackling ratings are about: angles to a runner in the open field and one-on-one tackles.
-  p = withOverrides(p, { WILL: parkedZone(10, 2, 3), MIKE: parkedZone(10, -8, 3), SS: parkedZone(11, 13, 3), NB: parkedZone(9, -16, 3) });
+  // (Phase-2 audit, scenario only - thresholds unchanged: zone defenders now break / rally on the throw, so with the
+  // hook defenders parked in front of the crosser the first tackler simply drove downhill on the catch and no
+  // pursuit ANGLE was involved (pur measured ~0 on 160 seeds). The underneath defenders are parked inside and
+  // behind the crosser's path, so the tackle has to be made by running him down on an angle - the play the pursuit
+  // and open-field tackling ratings are about.)
+  if (angle) return withOverrides(p, { WILL: parkedZone(9, -3, 3), MIKE: parkedZone(9, -11, 3), SS: parkedZone(16, 6, 3), NB: parkedZone(9, -18, 3) });
+  // The tackling rows keep the head-up version (a one-on-one tackle in space right after the catch); the shallow
+  // cross now reaches its depth before the ball and the ball comes out ~0.2 s earlier, so WILL is parked 3 yd
+  // deeper than before to keep the same premise.
+  p = withOverrides(p, { WILL: parkedZone(13, 3, 3), MIKE: parkedZone(11, -8, 3), SS: parkedZone(11, 13, 3), NB: parkedZone(9, -16, 3) });
   return p;
 }
 
@@ -333,7 +342,8 @@ const pressureTimes = (rows, cap) => rows.map((r) => { const e = ev(r, 'pressure
 const GO = goLab();
 const DIG12 = breakLab('dig', 12);
 const OUT5 = breakLab('out', 5);
-const DIG20 = breakLab('dig', 20);
+const DIG_STOCK = routeLab(withRoute(defaultPlay(), 'Z', 'dig', {}), ['Z']);
+const COMEBACK_STOCK = routeLab(withRoute(defaultPlay(), 'Z', 'comeback', {}), ['Z']);
 const PRESS = manLab('go', null, 'press', 1);
 const PRESS_BURNER = withAttr(PRESS, 'X', { spd: 97, acc: 95 });
 const OFF_DIG = manLab('dig', { depth: 12 }, 'off', 6);
@@ -349,8 +359,11 @@ const RUSH_LAB = rushLab(78, 78, false);
 const FREE_EDGE = rushPlay(90, 75, true);
 const FREE_LAB = rushLab(90, 75, true);
 const BLITZ = blitzPickup();
-const RAC = catchAndRun();
+const RAC = catchAndRun(false);
+const RAC_ANGLE = catchAndRun(true);
 const STOCK = defaultPlay();
+// Run blocking in a passing simulator: once the ball is out the linemen are blocking for the catch and run, and how
+// long each one stays on the rusher he has locked up is his run-block rating against the rusher's block shedding.
 const TIRED_GO = withSituation(GO, { fatigue: 0.85 });
 const COVER_IDS = coverageIdsOf(STOCK);
 const BLOCKER_IDS = [...OL_IDS, 'RB'];
@@ -375,7 +388,9 @@ const CASES = [
   { attr: 'rel', who: 'X', what: 'yards downfield 1.6 s after the snap against press (yd)', base: PRESS, m: (p) => downfieldAt(p, 'X', 1.6), dir: +1, min: 0.8 },
   { attr: 'srr', who: 'Z', what: 'slowest speed through a 5 yd out break (yd/s)', base: OUT5, m: (p) => minSpeedThroughBreak(p, 'Z'), dir: +1, min: 0.35 },
   { attr: 'mrr', who: 'Z', what: 'slowest speed through a 12 yd dig break (yd/s)', base: DIG12, m: (p) => minSpeedThroughBreak(p, 'Z'), dir: +1, min: 0.35 },
-  { attr: 'drr', who: 'Z', what: 'slowest speed through a 20 yd dig break (yd/s)', base: DIG20, m: (p) => minSpeedThroughBreak(p, 'Z'), dir: +1, min: 0.35 },
+  // (Phase-2 audit: the SHIPPED dig template at its default 15 yd depth and the shipped comeback, not a hand-built 20 yd route)
+  { attr: 'drr', who: 'Z', what: 'slowest speed through the break of the shipped dig template (15 yd) (yd/s)', base: DIG_STOCK, m: (p) => minSpeedThroughBreak(p, 'Z'), dir: +1, min: 0.35 },
+  { attr: 'drr', who: 'Z', what: 'slowest speed through the break of the shipped comeback template (16 yd) (yd/s)', base: COMEBACK_STOCK, m: (p) => minSpeedThroughBreak(p, 'Z'), dir: +1, min: 0.2 },
   { attr: 'cth', who: 'Y', what: 'catch rate on uncontested targets (%)', base: OPEN_CURL, m: (p) => catchPct(batch(p, CATCH_SEEDS), 'Y'), dir: +1, min: 10, minSamples: 1 },
   { attr: 'cit', who: 'X', what: 'catch rate with a defender closing on his back (%)', base: TRAFFIC, m: (p) => catchPct(batch(p, CATCH_SEEDS), 'X'), dir: +1, min: 8, minSamples: 1 },
   { attr: 'ctc', who: 'X', what: 'catch rate when the defender also has his hands on the ball (%)', base: HANDS_ON, m: (p) => catchPct(batch(p, CATCH_SEEDS), 'X'), dir: +1, min: 8, minSamples: 1 },
@@ -396,6 +411,7 @@ const CASES = [
   { attr: 'bsk', who: 'CB1', what: 'interceptions + breakups on targets into tight man coverage (%)', base: TRAFFIC, m: (p) => intPbu(batch(p, CATCH_SEEDS), 'X'), dir: +1, min: 10, minSamples: 1 },
   { attr: 'rrc', who: 'CB1', what: SEP_AFTER_DIG, base: OFF_DIG, m: (p) => turnLag(p, 'X', 'CB1'), dir: -1, min: 0.05 },
   // ---- Blocking
+  { attr: 'rbk', who: OL_IDS, what: 'time after the release that locked-up rushers stay tied to their blockers (s)', base: STOCK, m: (p) => sustainTimes(p), dir: +1, min: 0.15 },
   { attr: 'pbk', who: OL_IDS, what: TTP, base: RUSH_LAB, m: (p) => pressureTimes(batch(p), 4), dir: +1, min: 0.5 },
   { attr: 'anc', who: OL_IDS, what: 'against power rushers: ' + TTP, base: withAttr(RUSH_LAB, RUSH_IDS, { pmv: 92, str: 92, fmv: 50 }), m: (p) => pressureTimes(batch(p), 4), dir: +1, min: 0.3 },
   { attr: 'ftw', who: OL_IDS, what: 'against speed rushers: ' + TTP, base: withAttr(RUSH_LAB, RUSH_IDS, { fmv: 92, acc: 92, agi: 90, pmv: 50 }), m: (p) => pressureTimes(batch(p), 4), dir: +1, min: 0.3 },
@@ -404,11 +420,11 @@ const CASES = [
   { attr: 'bsh', who: RUSH_IDS, what: TTP, base: RUSH_LAB, m: (p) => pressureTimes(batch(p), 4), dir: -1, min: 0.3 },
   { attr: 'pmv', who: RUSH_IDS, what: TTP, base: RUSH_LAB, m: (p) => pressureTimes(batch(p), 4), dir: -1, min: 0.3 },
   { attr: 'fmv', who: RUSH_IDS, what: TTP, base: RUSH_LAB, m: (p) => pressureTimes(batch(p), 4), dir: -1, min: 0.3 },
-  { attr: 'pur', who: DEF_IDS, what: 'yards after the catch allowed on a shallow cross (yd, each play capped at 25)', base: RAC, m: (p) => yacOf(batch(p)), dir: -1, min: 0.5 },
+  { attr: 'pur', who: DEF_IDS, what: 'yards after the catch allowed on a shallow cross (yd, each play capped at 25)', base: RAC_ANGLE, m: (p) => yacOf(batch(p)), dir: -1, min: 0.5 },
   // ---- Tackling
   { attr: 'tak', who: DEF_IDS, what: 'missed + broken tackles per completion on a shallow cross', base: RAC, m: (p) => missesPerCatch(batch(p)), dir: -1, min: 0.15 },
   { attr: 'oft', who: DEF_IDS, what: 'missed + broken tackles per completion on a shallow cross', base: RAC, m: (p) => missesPerCatch(batch(p)), dir: -1, min: 0.15 },
-  { attr: 'hit', who: DEF_IDS, what: 'yards the runner gains after first contact (yd, each play capped at 15)', base: RAC, m: (p) => yardsAfterContact(batch(p)), dir: -1, min: 0.3 },
+  { attr: 'hit', who: DEF_IDS, what: 'yards the runner travels after first contact (yd, each play capped at 15)', base: RAC, m: (p) => yardsAfterContact(batch(p)), dir: -1, min: 0.3 },
 ];
 
 function intPbu(rows, id) {
@@ -438,6 +454,27 @@ function secondReadTimes(rows) {
   return out;
 }
 
+/** Seconds from the release until the last rusher who was locked up at the release is off his block (public recording). */
+function sustainTimes(play, seeds = BATCH_SEEDS) {
+  const out = [];
+  for (const seed of seeds) {
+    const r = runPlay(play, { seed, record: true });
+    const rel = r.events.find((e) => e.type === 'throw_release');
+    const rec = r.recording;
+    if (!rel || !rec) continue;
+    const ids = rec.meta.playerIds;
+    const stride = rec.frames[0].p.length / ids.length;
+    const rush = RUSH_IDS.map((id) => ids.indexOf(id));
+    const f0 = rec.frames.findIndex((f) => f.tick >= rel.tick);
+    if (f0 < 0 || !rush.some((i) => rec.frames[f0].p[i * stride + 6] >= 0)) continue;
+    let f = f0;
+    while (f < rec.frames.length && rush.some((i) => rec.frames[f].p[i * stride + 6] >= 0)) f++;
+    if (f >= rec.frames.length) continue; // the play ended first: not a measurement
+    out.push((rec.frames[f].tick - rel.tick) * DT);
+  }
+  return out;
+}
+
 function yacOf(rows) {
   return rows.filter((r) => r.result.outcome === 'complete' && Number.isFinite(r.result.yac)).map((r) => Math.min(25, r.result.yac));
 }
@@ -453,7 +490,9 @@ function yardsAfterContact(rows) {
   for (const r of rows) {
     if (r.result.outcome !== 'complete') continue;
     const c = r.events.find((e) => (e.type === 'tackle' || e.type === 'missed_tackle' || e.type === 'broken_tackle') && e.data && Number.isFinite(e.data.x));
-    if (c && Number.isFinite(r.result.endX)) out.push(Math.max(0, Math.min(15, r.result.endX - c.data.x)));
+    // (distance travelled, not the downfield component only: the runner on a shallow cross is moving ACROSS the
+    // field at first contact, so projecting on the goal-line axis hid the yards he drags the tackler for)
+    if (c && Number.isFinite(r.result.endX) && Number.isFinite(c.data.y)) out.push(Math.min(15, Math.hypot(r.result.endX - c.data.x, r.result.endY - c.data.y)));
   }
   return out;
 }
@@ -467,7 +506,7 @@ function measure(c) {
 }
 
 const SIM_VERIFIED = [...new Set(CASES.map((c) => c.attr))];
-const DERIVE_ONLY = ['rbk'];
+const DERIVE_ONLY = [];
 
 test('rule 11: the experiment table covers every attribute (simulation here, or derive() in the core suite)', () => {
   const covered = new Set([...SIM_VERIFIED, ...DERIVE_ONLY]);
@@ -494,10 +533,8 @@ for (const c of CASES) {
     const r = measure(c);
     const delta = (r.hi - r.lo) * c.dir;
     t.diagnostic(`${c.attr}: ${fmt(r.lo, 3)} at 40 -> ${fmt(r.hi, 3)} at 95 (change ${fmt(r.hi - r.lo, 3)}, n = ${r.nLo}/${r.nHi})`);
-    if (PROBE) {
-      console.log(`${c.attr.padEnd(4)} ${String(whoLabel).padEnd(12)} lo ${fmt(r.lo, 3).padStart(8)} hi ${fmt(r.hi, 3).padStart(8)} delta*dir ${fmt(delta, 3).padStart(8)} min ${c.min} n ${r.nLo}/${r.nHi} ${delta >= c.min ? 'ok' : 'FAIL'}  ${c.what}`);
-      return;
-    }
+    // (RULE11_PROBE=1 only PRINTS the measurement as well; every assertion below still runs)
+    if (PROBE) console.log(`${c.attr.padEnd(4)} ${String(whoLabel).padEnd(12)} lo ${fmt(r.lo, 3).padStart(8)} hi ${fmt(r.hi, 3).padStart(8)} delta*dir ${fmt(delta, 3).padStart(8)} min ${c.min} n ${r.nLo}/${r.nHi} ${delta >= c.min ? 'ok' : 'FAIL'}  ${c.what}`);
     // the scenario must actually produce samples at both ratings, otherwise the experiment says nothing
     const need = c.minSamples || 4;
     assert.ok(r.nLo >= need && r.nHi >= need, `${c.attr}: too few samples (${r.nLo} at 40, ${r.nHi} at 95) of "${c.what}"`);
