@@ -62,7 +62,7 @@
 // separate forward-progress ruling); stalk blocks exist only for a returner's team-mates (the offense after a catch
 // belongs to routeRunner).
 
-import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
+import { DT, FIELD, OFFENSE_COUNT, yardLineLabel } from '../core/constants.js';
 import { intercept } from '../core/vec.js';
 import { rngNext } from '../core/rng.js';
 import { setIntent, arriveIntent, applyImpulse, pushPlayer, driveAccel } from './kinematics.js';
@@ -86,6 +86,8 @@ export const LEAD_MAX = 1;
 export const LAST_MIN_DEPTH = 3;
 /** Largest cushion (yd) the last defender keeps on the goal side of the meeting point. */
 export const LAST_MAX_CUSHION = 6;
+/** The last defender keeps his cushion only while he would still be this many yards on the goal side of the runner after crossing to his lane. */
+export const LAST_OUTFLANK_MARGIN = 2;
 /** An attempt is forced once the carrier is inside this fraction of the tackle range (or the bodies meet). */
 export const WRAP_FRAC = 0.72;
 /** A pursuer who is not gaining may dive at a carrier within this multiple of his tackle range. */
@@ -377,7 +379,10 @@ function solve(world, i, ci, o) {
   const cs = Math.sqrt(cvx * cvx + cvy * cvy);
   if (depth < -0.5 && approach < 0 && cs > 2) {
     role = 'chase';
-  } else if (ROLE[i] === 2 && dist > 4.5 && ROLES.nearest !== i) {
+  } else if (ROLE[i] === 2 && dist > 4.5 && ROLES.nearest !== i && depth - (dir * cvx > 0 ? dir * cvx : 0) * (Math.abs(p.y - cy) / (vmax > 1 ? vmax : 1)) >= LAST_OUTFLANK_MARGIN) {
+    // (the cushion is only his to keep while the runner is in front of him: once the time he needs to get across
+    // the field to the runner's lane would let the runner draw level - LAST_OUTFLANK_MARGIN - he is being
+    // outflanked and has to take the angle at full speed like everybody else, or the runner goes by untouched)
     // last line: mirror him and keep a cushion on the goal side; give ground rather than a lane
     role = 'last';
     const cushion = clamp(0.45 * (dist - 4.5), 0, LAST_MAX_CUSHION);
@@ -742,7 +747,7 @@ export function tackleProbability(world, tacklerIdx, carrierIndex, out) {
 }
 
 function gainText(world, c) {
-  return c.idx < OFFENSE_COUNT ? `after a gain of ${(c.x - world.losX).toFixed(1)} yd` : `at the ${c.x.toFixed(0)}`;
+  return c.idx < OFFENSE_COUNT ? `after a gain of ${(c.x - world.losX).toFixed(1)} yd` : `at the ${yardLineLabel(c.x)}`;
 }
 
 function eventData(c, roll) {

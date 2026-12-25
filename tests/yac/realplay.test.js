@@ -71,7 +71,10 @@ const RUNS = [];
   }
 }
 
-const attemptsOf = (events) => events.filter((e) => (e.type === 'tackle' && !(e.data && e.data.slide)) || e.type === 'broken_tackle' || e.type === 'missed_tackle');
+// (a quarterback slipping a SACK attempt is linePlay's contact rule - also logged as 'missed_tackle', flagged
+// data.sack - with its own bounds: checked separately below, Phase 4)
+const attemptsOf = (events) => events.filter((e) => (e.type === 'tackle' && !(e.data && e.data.slide)) || e.type === 'broken_tackle' || (e.type === 'missed_tackle' && !(e.data && e.data.sack)));
+const sackAttemptsOf = (events) => events.filter((e) => e.type === 'sack' || (e.type === 'missed_tackle' && e.data && e.data.sack));
 
 test(`default play, ${SEEDS} seeds: every play reaches the whistle with finite state on every tick`, () => {
   assert.equal(RUNS.length, SEEDS);
@@ -102,6 +105,17 @@ test('default play: every tackle attempt is a logged draw - prob within the boun
     }
   }
   assert.ok(n >= 20, `enough attempts to mean something (${n})`);
+  // sack attempts (linePlay): a logged draw as well - prob in [0.2, 0.98], roll in [0,1), outcome = roll < prob
+  for (const r of RUNS) {
+    for (const e of sackAttemptsOf(r.events)) {
+      const d = e.data;
+      assert.ok(d.prob >= 0.2 - 1e-3 && d.prob <= 0.98 + 1e-3, `sack prob ${d.prob}`);
+      assert.ok(d.roll >= 0 && d.roll < 1);
+      assert.ok(d.dist >= 0 && d.dist < 3 && Number.isFinite(d.closingSpeed));
+      if (Math.abs(d.roll - d.prob) > 1e-2) assert.equal(e.type === 'sack', d.roll < d.prob, `seed ${r.seed}: ${e.type} with roll ${d.roll} vs prob ${d.prob}`);
+      assert.ok(typeof e.text === 'string' && e.text.length > 10);
+    }
+  }
 });
 
 test('default play: completions end by tackle, sideline or goal line, and the result arithmetic holds', () => {

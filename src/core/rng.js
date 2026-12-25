@@ -88,3 +88,22 @@ export function forkRng(rng, label) {
   const lab = hashSeed(label === undefined ? '' : label);
   return { s: fmix32((draw ^ Math.imul(lab, 0x9e3779b1)) + 0x7f4a7c15) };
 }
+
+/**
+ * Counter-based noise: a uint32 from (seed, a, b) with NO state and NO draw from a generator. This is the one
+ * sanctioned source of pseudo-random values outside world.rng draws: perception (velocity-read noise) and the
+ * quarterback's evaluation (hurried-look and misread noise) key it on the play seed plus what is being judged, so an
+ * analysis pass can evaluate a target without consuming, or depending on the position of, the play's rng stream.
+ * The same (seed, a, b) always gives the same value.
+ */
+export function rngHash(seed, a, b) {
+  let x = (seed ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 1, 0x85ebca6b)) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+}
+
+/** Roughly unit-variance value in about [-2.45, 2.45] from an rngHash value (the sum of its two 16-bit halves as uniforms). */
+export function rngHashNormal(hv) {
+  return ((hv & 0xffff) / 65536 + (hv >>> 16) / 65536 - 1) * 2.449489742783178;
+}

@@ -44,7 +44,7 @@ import { registerHelpFeature } from './help/index.js';
 // ---- end imports -----------------------------------------------------------------------------------------------
 
 /** Feature ids in registration order (also the directory names under src/ui/features/). */
-export const FEATURE_IDS = Object.freeze(['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'playbook', 'help']);
+export const FEATURE_IDS = Object.freeze(['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'optimizer', 'conflict', 'playbook', 'help']);
 
 /**
  * Register every Phase 3 feature. Returns { registered: [featureId], errors: [{ feature, message, stack }] }.

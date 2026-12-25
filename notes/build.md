@@ -33,3 +33,11 @@
   `--skip-core`. Checks receive `outDir` in their context.
 - `node tests/ui/harness/run.mjs [--out dir]` checks charts.js / storage.js / batchClient.js in real Chromium.
 - Full details: docs/UI_GUIDE.md section 9.
+
+## Phase 4 correction (integrator)
+- Worker entries are NOT separate engine copies any more: they share the app's module registry
+  (`bundle({ sharedEntries })`); the `#gl-worker-<name>` script elements are empty and marked `data-gl-shared`, and
+  their `textContent` is a getter that assembles the worker source from the main script. The default build is
+  minified (`--no-minify` to read it). See `notes/phase4-perf.md` for sizes and the measurements.
+- `tests/ui/smoke.checks.mjs` now also covers the Conflicts and Optimizer panels and the phone repairs (landscape
+  915x412, slider scroll guard, toasts, context bar at 360 px, overlays popup, system Back, the Monte Carlo gate).

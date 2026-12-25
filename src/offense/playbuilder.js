@@ -14,7 +14,7 @@ import { resolveParams, diffParams } from '../core/params.js';
 import { makeAttrs, makeBody, defaultArchetypeFor } from '../core/attributes.js';
 import { buildOffense, DEFAULT_OFFENSE } from './offenseBuilder.js';
 import { checkFormation } from './legality.js';
-import { buildDefense, applyDefense, validateAssignment } from '../defense/coverages.js';
+import { buildDefense, applyDefense, validateAssignment, completeAssignment } from '../defense/coverages.js';
 
 export const PLAY_VERSION = 1;
 
@@ -149,18 +149,34 @@ function normPoint(p) {
   return out;
 }
 
+/** Most waypoints one route may have (a real route is 1-6; the cap keeps a malformed file from freezing the editor). */
+export const ROUTE_MAX_POINTS = 32;
+/** Most entries the QB's progression may have (there are at most 10 other players). */
+export const PROGRESSION_MAX = 11;
+/** Most tags a play keeps, and the longest id / name / label / note it keeps (characters). */
+export const TAGS_MAX = 12;
+export const TEXT_MAX = { id: 80, name: 60, label: 40, tag: 40, notes: 500 };
+
+function cut(s, n) {
+  return s.length > n ? s.slice(0, n) : s;
+}
+
 function normRoute(r) {
   if (!isObj(r) || !Array.isArray(r.points)) return null;
   const points = [];
   for (const p of r.points) {
     if (!isObj(p) || !fin(p.dx) || !fin(p.dy)) continue;
+    const prev = points.length > 0 ? points[points.length - 1] : null;
+    // a point on top of the one before it is no leg at all (and a pasted file can hold thousands of them)
+    if (prev && prev.dx === p.dx && prev.dy === p.dy && !(fin(p.pause) && p.pause > 0)) continue;
+    if (points.length >= ROUTE_MAX_POINTS) break;
     const q = { dx: p.dx, dy: p.dy, cut: p.cut === 'round' || p.cut === 'speed' ? p.cut : 'sharp', speed: clamp(numOr(p.speed, 1), 0.1, 1) };
     if (fin(p.pause) && p.pause > 0) q.pause = p.pause;
     points.push(q);
   }
   if (points.length === 0) return null;
   const out = {
-    name: typeof r.name === 'string' ? r.name : 'custom',
+    name: typeof r.name === 'string' ? cut(r.name, TEXT_MAX.label) : 'custom',
     points,
     releaseDelay: Math.max(0, numOr(r.releaseDelay, 0)),
     stem: r.stem === 'outside' || r.stem === 'inside' ? r.stem : 'straight',
@@ -168,7 +184,7 @@ function normRoute(r) {
     option: null,
   };
   if (isObj(r.option) && Array.isArray(r.option.alternatives)) {
-    const alts = r.option.alternatives.filter((a) => Array.isArray(a) && a.length > 0);
+    const alts = r.option.alternatives.filter((a) => Array.isArray(a) && a.length > 0).slice(0, 4).map((a) => a.slice(0, ROUTE_MAX_POINTS));
     if (alts.length > 0) out.option = { kind: r.option.kind || 'choice', alternatives: cloneValue(alts) };
   }
   if (isObj(r.params)) out.params = cloneValue(r.params);
@@ -179,11 +195,11 @@ function normPerson(p, team) {
   const pos = typeof p.pos === 'string' ? p.pos : team === 'O' ? 'WR' : 'CB';
   const archetype = typeof p.archetype === 'string' ? p.archetype : defaultArchetypeFor(pos, p.id);
   return {
-    id: String(p.id),
+    id: cut(String(p.id), TEXT_MAX.id),
     pos,
-    label: typeof p.label === 'string' ? p.label : String(p.id),
+    label: cut(typeof p.label === 'string' ? p.label : String(p.id), TEXT_MAX.label),
     num: fin(p.num) ? p.num : team === 'O' ? 80 : 20,
-    name: typeof p.name === 'string' ? p.name : `Player ${p.id}`,
+    name: cut(typeof p.name === 'string' ? p.name : `Player ${p.id}`, TEXT_MAX.name),
     archetype,
     attrs: makeAttrs(archetype, isObj(p.attrs) ? p.attrs : undefined),
     body: makeBody(archetype, isObj(p.body) ? p.body : undefined),
@@ -229,9 +245,10 @@ function normQbPlan(q, players) {
   const progression = [];
   if (Array.isArray(src.progression)) {
     for (const r of src.progression) {
+      if (progression.length >= PROGRESSION_MAX) break;
       if (!isObj(r) || !ids[r.targetId] || !ids[r.targetId].route) continue;
       const e = { targetId: r.targetId, kind: READ_KINDS.indexOf(r.kind) >= 0 ? r.kind : 'read' };
-      if (typeof r.tag === 'string') e.tag = r.tag;
+      if (typeof r.tag === 'string') e.tag = cut(r.tag, TEXT_MAX.tag);
       if (typeof r.keyDefender === 'string') e.keyDefender = r.keyDefender;
       if (fin(r.minTime)) e.minTime = r.minTime;
       progression.push(e);
@@ -295,7 +312,7 @@ function normOffense(o, situation) {
   const prot = isObj(src.protection) ? src.protection : base ? base.protection : {};
   out.protection = {
     scheme: PROTECTIONS.indexOf(prot.scheme) >= 0 ? prot.scheme : 'man',
-    notes: typeof prot.notes === 'string' ? prot.notes : '',
+    notes: typeof prot.notes === 'string' ? cut(prot.notes, TEXT_MAX.notes) : '',
   };
   out.qb = normQbPlan(isObj(src.qb) ? src.qb : base ? base.qb : null, players);
   return out;
@@ -307,8 +324,53 @@ function cleanOverrides(o) {
   const out = {};
   for (const k of Object.keys(o)) {
     const a = o[k];
-    if (!isObj(a) || validateAssignment(a)) continue;
+    if (!isObj(a)) continue;
+    // A hand-written override may leave out what the editor would fill in (a man technique, a zone's geometry):
+    // it is kept when completeAssignment can finish it, exactly as applyDefense will when it applies it.
+    if (validateAssignment(a) && !overrideCompletes(a)) continue;
     out[k] = a;
+  }
+  return out;
+}
+
+function overrideCompletes(a) {
+  let done = null;
+  try {
+    done = completeAssignment(a, { ballY: FIELD.CENTER_Y, losX: DEFAULT_SITUATION.losX });
+  } catch (e) {
+    done = null;
+  }
+  return !!done && !validateAssignment(done);
+}
+
+/**
+ * What normalizePlay would cut or drop from an untrusted play value, as plain sentences (an importer shows them as
+ * warnings). -> [text]; empty when nothing is lost. Pure; never throws.
+ */
+export function normalizeLosses(raw) {
+  const out = [];
+  if (!isObj(raw)) return out;
+  const players = isObj(raw.offense) && Array.isArray(raw.offense.players) ? raw.offense.players : [];
+  for (const p of players) {
+    if (!isObj(p) || !isObj(p.route) || !Array.isArray(p.route.points)) continue;
+    const kept = normRoute(p.route);
+    const valid = p.route.points.filter((q) => isObj(q) && fin(q.dx) && fin(q.dy)).length;
+    if (valid > ROUTE_MAX_POINTS && kept && kept.points.length >= ROUTE_MAX_POINTS) {
+      out.push(`${cut(String(p.id), 12)}'s route had ${valid} points; only the first ${ROUTE_MAX_POINTS} were kept`);
+    }
+  }
+  const prog = isObj(raw.offense) && isObj(raw.offense.qb) && Array.isArray(raw.offense.qb.progression) ? raw.offense.qb.progression : [];
+  if (prog.length > PROGRESSION_MAX) out.push(`the read order had ${prog.length} entries; only the first ${PROGRESSION_MAX} usable ones were kept`);
+  if (Array.isArray(raw.tags) && raw.tags.length > TAGS_MAX) out.push(`${raw.tags.length} tags; only the first ${TAGS_MAX} were kept`);
+  if ((typeof raw.name === 'string' && raw.name.length > TEXT_MAX.name) || (typeof raw.id === 'string' && raw.id.length > TEXT_MAX.id)) out.push('an over-long play name or id was shortened');
+  const ov = isObj(raw.defense) && isObj(raw.defense.overrides) && !Array.isArray(raw.defense.overrides) ? raw.defense.overrides : null;
+  if (ov) {
+    const kept = cleanOverrides(ov);
+    for (const k of Object.keys(ov)) {
+      if (kept[k]) continue;
+      const why = isObj(ov[k]) ? validateAssignment(ov[k]) : 'not an object';
+      out.push(`the custom assignment for ${cut(String(k), 12)} was dropped (${why || 'it could not be completed'}); he plays the coverage's own assignment`);
+    }
   }
   return out;
 }
@@ -365,9 +427,9 @@ export function normalizePlay(play) {
   const defense = normDefense(src.defense, offense.players, situation);
   const out = {
     version: PLAY_VERSION,
-    id: typeof src.id === 'string' && src.id ? src.id : `play-${offense.formationId}-${offense.conceptId || 'custom'}-${defense.coverageId}`,
-    name: typeof src.name === 'string' && src.name ? src.name : defaultName(offense, defense),
-    tags: Array.isArray(src.tags) ? src.tags.filter((t) => typeof t === 'string') : [],
+    id: typeof src.id === 'string' && src.id ? cut(src.id, TEXT_MAX.id) : `play-${offense.formationId}-${offense.conceptId || 'custom'}-${defense.coverageId}`,
+    name: typeof src.name === 'string' && src.name ? cut(src.name, TEXT_MAX.name) : defaultName(offense, defense),
+    tags: Array.isArray(src.tags) ? src.tags.filter((t) => typeof t === 'string').slice(0, TAGS_MAX).map((t) => cut(t, TEXT_MAX.tag)) : [],
     seed: fin(src.seed) ? Math.floor(src.seed) >>> 0 : DEFAULT_PLAY_SPEC.seed,
     situation,
     offense,
@@ -519,6 +581,7 @@ export function validatePlay(play) {
       if (isObj(p.route)) {
         if (!Array.isArray(p.route.points)) problems.push(`${where}: route.points is missing`);
         else if (p.route.points.some((q) => !isObj(q) || !fin(q.dx) || !fin(q.dy))) problems.push(`${where}: route has a non-numeric point`);
+        else if (p.route.points.length > ROUTE_MAX_POINTS) problems.push(`${where}: route has ${p.route.points.length} points; at most ${ROUTE_MAX_POINTS} are allowed`);
         if (p.route.releaseDelay !== undefined && (!fin(p.route.releaseDelay) || p.route.releaseDelay < 0)) problems.push(`${where}: route.releaseDelay must be >= 0`);
       }
       if (isObj(p.motion) && (!Array.isArray(p.motion.points) || p.motion.points.some((q) => !isObj(q) || !fin(q.dx) || !fin(q.dy)))) {

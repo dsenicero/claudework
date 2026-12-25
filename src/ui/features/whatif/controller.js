@@ -16,6 +16,7 @@
 import { runRecorded, pairedCompare, variableDef, applyVariable, setVariable, sweepValues } from '../../../analysis/whatif.js';
 import { startBatch as defaultStartBatch } from '../../batchClient.js';
 import { whatifState, compareInSync, GHOST_OVERLAY_ID } from './state.js';
+import { validatePlay } from '../../../offense/playbuilder.js';
 
 export const WHATIF_SET = 'whatif/set';
 
@@ -127,6 +128,11 @@ export function createWhatIfController(deps) {
     const seedBase = playB.seed;
     const done = [0, 0];
     const base = { status: 'running', done: 0, total: 2 * n, mode: null, n, seedBase, report: null, statsA: null, statsB: null, playA, playB, error: null };
+    const bad = validatePlay(playA).length > 0 ? ['A', validatePlay(playA)] : validatePlay(playB).length > 0 ? ['B', validatePlay(playB)] : null;
+    if (bad) {
+      set({ batch: { ...base, status: 'error', total: 0, error: `play ${bad[0]} cannot be simulated: ${bad[1][0]}` } });
+      return Promise.resolve(null);
+    }
     set({ batch: base });
     const progress = (k) => (d, total, mode) => {
       done[k] = d;
@@ -215,6 +221,11 @@ export function createWhatIfController(deps) {
       status: 'running', done: 0, total, mode: null, variableId: plan.def.id, label: plan.def.label, unit: plan.def.unit, kind: plan.def.kind,
       n, seedBase, play: s.play, baseIndex, baseIsCurrent: hasCurrent, runs: [], skipped: plan.problems.filter((p) => !/^Fewer/.test(p)), error: null,
     };
+    const playProblems = validatePlay(s.play);
+    if (playProblems.length > 0) {
+      set({ sweepRun: { ...base, status: 'error', total: 0, error: `the play cannot be simulated: ${playProblems[0]}` } });
+      return Promise.resolve(null);
+    }
     set({ sweepRun: base });
     const job = { cancelled: false, current: null };
     sweepJob = job;

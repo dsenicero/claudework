@@ -39,7 +39,14 @@
 import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
 import { observe, observeFlags, FLAG_ENGAGED, FLAG_DOWN } from './perception.js';
 import { estimateFlightTime, flightTime, throwSpeed, releaseHeight, THROW_TYPES } from './ball.js';
-import { projectRoutePosition, nextBreakInfo, routeWaypoints, routeProgress, isReleased, qbRouteAlt } from './routeRunner.js';
+import { ENGAGED_REACH_FRAC } from './catch.js';
+import { accuracySigmaAt, baseValue } from '../core/attributes.js';
+import { rngHash, rngHashNormal } from '../core/rng.js';
+
+/** The passer's own estimate of his aim spread is capped at this multiple of a rating-50 passer's. */
+export const SIGMA_BELIEF_CAP = 1.5;
+const REF_PASSER = Object.freeze({ accSigmaShort: baseValue('accSigmaShort', {}), accSigmaMedium: baseValue('accSigmaMedium', {}), accSigmaDeep: baseValue('accSigmaDeep', {}) });
+import { projectRoutePosition, nextBreakInfo, routeWaypoints, routeProgress, isReleased, qbRouteAlt, settledAtEnd } from './routeRunner.js';
 
 /** qbBrain refreshes the per-receiver metrics this often (ticks). */
 export const EVAL_EVERY_TICKS = 6;
@@ -81,6 +88,8 @@ export const OPEN_WINDOW_YD = 3;
 export const WINDUP_READ_FRAC = 0.5;
 /** A defender who is behind this depth past the line (yd) and coming at the passer is a rusher: hands up, no slide. */
 export const RUSHER_DEPTH_YD = 1;
+/** Share of the usual lane interception risk the passer gives a rusher at the line (he bats it, he does not catch it). */
+export const RUSHER_INT_SHARE = 0.2;
 export const RUSHER_LANE_HALF_WIDTH = 0.9;
 /** A defender within this many yards of the receiver right now is in tight coverage (he mirrors the route). */
 export const TIGHT_COVERAGE_YD = 3;
@@ -140,16 +149,21 @@ function num(v, d) {
   return typeof v === 'number' && v === v ? v : d;
 }
 
-function hash2(seed, a, b) {
-  let x = (seed ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 1, 0x85ebca6b)) >>> 0;
-  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
-  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
-  return (x ^ (x >>> 16)) >>> 0;
+// (hash2 / hashNormal: the counter-based noise of core/rng.js - no world.rng draw; see rngHash there)
+const hash2 = rngHash;
+const hashNormal = rngHashNormal;
+
+// What identifies "this look" at a receiver for the misjudgements that last as long as the look does: the tick his
+// eyes went to him (qbBrain's readStartTick while that receiver is the read or the committed target), else 0.
+function lookKey(qs, receiverIdx) {
+  return qs && (qs.readTarget === receiverIdx || qs.targetIdx === receiverIdx) && qs.readStartTick > 0 ? qs.readStartTick : 0;
 }
 
-// Roughly unit-variance deterministic value (no world.rng draw): the hurried quarterback's misjudgement.
-function hashNormal(hv) {
-  return ((hv & 0xffff) / 65536 + (hv >>> 16) / 65536 - 1) * 2.449489742783178;
+// How badly he reads coverage, 0..1: (1 - d.optionReadSkill)^1.5 - a good reader is nearly exact, the misjudgements
+// grow quickly below an average one (0.87 -> 0.05, 0.74 -> 0.13, 0.55 -> 0.30).
+function misreadOf(q) {
+  const m = 1 - clamp01(num(q.d.optionReadSkill, 0.5));
+  return m * Math.sqrt(m);
 }
 
 function planOf(world) {
@@ -357,9 +371,17 @@ export const RUSH_DEEP_YD = 1.0;
 
 /** Time constant (s) of the drift he credits a defender with while he WAITS for a route to break (a dropper settles). */
 export const WAIT_CARRY_TAU = 0.6;
+/** 1-sigma misjudgement (yd) of the window at the catch point by a quarterback with no feel for reading coverage (x (1 - d.optionReadSkill)^1.5). */
+export const MISREAD_WINDOW_YD = 3.0;
+/** 1-sigma misjudgement (yd) of an underneath defender's reach into the throwing lane (x (1 - d.optionReadSkill)^1.5). */
+export const MISREAD_LANE_YD = 2.4;
 // Seconds the quarterback would still wait before starting this throw (a route whose break is further away than he
 // can anticipate): set by evaluateTarget around the catch-point / defender scans, 0 otherwise.
 let WAIT = 0;
+
+/** A settled receiver is led by at most SETTLED_LEAD_FRAC x SETTLED_LEAD_SEC of his perceived drift (routeRunner uses the same pair). */
+export const SETTLED_LEAD_SEC = 0.6;
+export const SETTLED_LEAD_FRAC = 0.3;
 
 function projectReceiver(world, receiverIdx, ahead) {
   let x;
@@ -395,6 +417,9 @@ function projectReceiver(world, receiverIdx, ahead) {
   if (!useRoute) {
     let lead = REC.age + ahead;
     if (lead > MAX_LEAD_SEC) lead = MAX_LEAD_SEC;
+    // A route that ends by sitting down: he knows the receiver is settling, so the ball goes to the man and not to
+    // where his last drifting step would carry him over the whole windup and flight.
+    if (ROUTE.known && ROUTE.done && settledAtEnd(world, receiverIdx)) lead = REC.age + SETTLED_LEAD_FRAC * (ahead < SETTLED_LEAD_SEC ? ahead : SETTLED_LEAD_SEC);
     x = REC.x + REC.vx * lead;
     y = REC.y + REC.vy * lead;
     anticipated = false;
@@ -699,7 +724,8 @@ function laneScan(world, fx, fy, tx, ty, T, z0, z1, pre) {
           if (te > LANE_REACT_SEC && !rusher) move = te - LANE_REACT_SEC; // seconds he has to move (turned into yards below)
           if (te > LANE_REACT_SEC + 0.12) reachZ = jump;
         } else {
-          reachZ = stand * 0.92;
+          // (hands on a blocker: the same reduced reach catch.js gives him, a little short of it in the passer's eyes)
+          reachZ = stand * (ENGAGED_REACH_FRAC - 0.03);
         }
         if (z > reachZ + 0.05) {
           if (locked) break;
@@ -964,7 +990,9 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   let aimX = catchX;
   let aimY = catchY;
   let projSep = SCAN.projSep;
-  const vertical = REC.vx > 4.5 && Math.abs(REC.vy) < 0.6 * REC.vx;
+  // (a receiver seen running vertically whose route BREAKS before the ball gets there is not a vertical target: the
+  // back-shoulder and over-the-top placements belong to a route that keeps going)
+  const vertical = REC.vx > 4.5 && Math.abs(REC.vy) < 0.6 * REC.vx && !anticipated;
   // unit vectors: passer -> catch point (ux, uy)
   let ux = catchX - q.x;
   let uy = catchY - q.y;
@@ -1056,13 +1084,41 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   // in it for a quarterback who has not seen it open); once judged open it stays open down to the reach itself.
   const laneWasOpen = !OMNI && qs.open && qs.open[receiverIdx] === 1;
   const laneMargin = LANE.margin;
-  const laneBlocked = LANE.blocked || (!laneWasOpen && !OMNI && laneMargin < LANE_CLEAR_MARGIN_YD);
-  const finalBlocker = LANE.blocked ? LANE.blockerIdx : laneBlocked ? LANE.worstIdx : -1;
+  let laneBlocked = LANE.blocked || (!laneWasOpen && !OMNI && laneMargin < LANE_CLEAR_MARGIN_YD);
+  // The underneath defender a poor reader does not see: a lane that is only just closed (the defender's reach barely
+  // covers the ball's path) is judged open when his misjudgement of that defender's reach (MISREAD_LANE_YD x how
+  // poorly he reads, same hash scheme as the window) exceeds the overlap. He never invents a defender who is not there.
+  // The misjudgement is SIGNED (final pass): one look he under-rates the defender's reach and throws into a lane
+  // that is closed, another look he over-rates it and will not throw into a lane that is open by less than the
+  // same amount (laneFeared: the defender is really there, a step outside the ball's path). It used to go only one
+  // way, which made a poor reader throw sooner and take fewer sacks than a good one.
+  let laneMissed = false;
+  let laneFeared = false;
+  if (!OMNI && LANE.worstIdx >= 0 && laneMargin > -MISREAD_LANE_YD && laneMargin < MISREAD_LANE_YD) {
+    const rq = misreadOf(q);
+    const miss = MISREAD_LANE_YD * rq * hashNormal(hash2((num(world.seed, 0) ^ 0x5bd1e995) >>> 0, receiverIdx, lookKey(qs, receiverIdx)));
+    if (laneBlocked && miss > -laneMargin + 0.05) {
+      laneBlocked = false;
+      laneMissed = true;
+    } else if (!laneBlocked && -miss > laneMargin + 0.05) {
+      laneBlocked = true;
+      laneFeared = true;
+    }
+  }
+  const finalBlocker = !laneBlocked ? -1 : LANE.blocked ? LANE.blockerIdx : LANE.worstIdx;
 
-  // A hurried look misjudges the window (deterministic hash of seed, tick bucket and receiver: no rng draw).
+  // He misjudges the window: a hurried look does, and so does a quarterback who reads the field poorly (awareness
+  // and play recognition, d.optionReadSkill) - the worse he is, the further the window he believes in is from the
+  // one that is there. Deterministic hash of seed, tick bucket and receiver: no rng draw, and the same misjudgement
+  // for as long as the look lasts.
   let noise = 0;
-  if (hurry > 0 && !OMNI) {
-    noise = hurry * 1.1 * hashNormal(hash2(num(world.seed, 0) >>> 0, receiverIdx, Math.floor(world.tick / 9)));
+  const misread = OMNI ? 0 : misreadOf(q);
+  if ((hurry > 0 || misread > 0) && !OMNI) {
+    const bucket = Math.floor(world.tick / 9);
+    // (the hurried part is redrawn as the look goes on; the misreading belongs to the look itself - it starts when
+    // his eyes get to this receiver and stays with him through the throwing motion: he believes what he saw)
+    noise = hurry * 1.1 * hashNormal(hash2(num(world.seed, 0) >>> 0, receiverIdx, bucket))
+      + MISREAD_WINDOW_YD * misread * hashNormal(hash2((num(world.seed, 0) ^ 0x2545f491) >>> 0, receiverIdx, lookKey(qs, receiverIdx)));
     projSep += noise;
     if (projSep < 0) projSep = 0;
   }
@@ -1071,10 +1127,17 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   // Lane: inside a defender's reach = likely his ball or a tip; just outside = fingertips.
   let deflectRisk = 0;
   let intLane = 0;
-  if (laneBlocked) {
+  if (laneMissed) {
+    // he does not see the man in the lane: no lane risk in HIS estimate (the ball still has to get past him)
+  } else if (laneBlocked) {
     const deep = clamp01(-laneMargin / 1.5);
     deflectRisk = 0.55 + 0.25 * deep;
     intLane = 0.22 + 0.28 * deep;
+    // A pass rusher at the line with a hand up knocks the ball down; he very rarely catches it. In the passer's
+    // estimate the lane a rusher is in costs completions (deflectRisk) but little interception risk, so it no
+    // longer makes him pull a thrown ball back down (measured: 89 such pull-downs per 900 throws against 4
+    // balls a lineman would really have touched).
+    if (finalBlocker >= 0 && DX[finalBlocker] < num(world.losX, 35) + RUSHER_DEPTH_YD) intLane *= RUSHER_INT_SHARE;
   } else if (laneMargin < 1.2) {
     const near = 1 - laneMargin / 1.2;
     deflectRisk = 0.3 * near;
@@ -1102,7 +1165,14 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   if (platform > 1.7) platform = 1.7;
   if (qs.scramble) platform += 0.15;
   const typeMul = type === 'touch' ? 1.1 : type === 'back_shoulder' ? 1.1 : type === 'high' || type === 'low' ? 1.05 : 1;
-  const sigma = q.d.accuracySigmaAt(dist) * (1 + num(q.d.pressurePenalty, 0) * pressure) * platform * typeMul;
+  let sigma = q.d.accuracySigmaAt(dist) * (1 + num(q.d.pressurePenalty, 0) * pressure) * platform * typeMul;
+  // He is not perfectly aware of how wild he is: the spread he BELIEVES in is never more than SIGMA_BELIEF_CAP x a
+  // rating-50 passer's at this distance (the ball still flies with his real spread, ball.js). Without this a very
+  // inaccurate quarterback judged every throw too dangerous and held the ball instead of throwing and missing.
+  if (!OMNI) {
+    const cap = SIGMA_BELIEF_CAP * accuracySigmaAt(REF_PASSER, dist) * (1 + num(q.d.pressurePenalty, 0) * pressure) * platform * typeMul;
+    if (sigma > cap) sigma = cap;
+  }
   // A miss toward a nearby defender is a turnover chance.
   const intMiss = SCAN.idx >= 0 ? 0.05 * clamp01(sigma / (projSep + 1.5)) : 0;
   let intRisk = 1 - (1 - intLane) * (1 - intCatch) * (1 - intMiss);
@@ -1271,6 +1341,8 @@ export function evaluateTarget(world, receiverIdx, out, opts) {
   o.needComp = TH.needComp;
   o.maxInt = TH.maxInt;
   o.wait = waited;
+  o.laneMissed = laneMissed;
+  o.laneFeared = laneFeared;
   WAIT = prevWait;
   OMNI = prevOmni;
   return o;

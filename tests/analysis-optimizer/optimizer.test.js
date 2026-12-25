@@ -8,7 +8,7 @@ import { runPlayLight } from '../../src/sim/engine.js';
 import { resultRow, playSeed } from '../../src/analysis/montecarlo.js';
 import {
   createOptimizer, advanceOptimizer, optimizerResult, runOptimizerSync, runOptimizer, generateVariations, takeSearchTasks, submitSearchTask,
-  searchFinished, advanceSearch, OBJECTIVES, getObjective, isSuccess, pointsLike, BUDGETS, BUDGET_IDS, getBudget, ESTIMATE_CAVEAT,
+  searchFinished, advanceSearch, OBJECTIVES, getObjective, isSuccess, pointsLike, BUDGETS, BUDGET_IDS, getBudget, ESTIMATE_CAVEAT, plausibilityWarning, IMPLAUSIBLE,
 } from '../../src/analysis/optimizer.js';
 import { clearPlayerRoute } from '../../src/ui/features/offense/edits.js';
 import { demoPlay, fakeRow } from './helpers.js';
@@ -80,13 +80,38 @@ test('same inputs give the same ranking: synchronous, sliced, and leased-out run
   // asynchronous chunked run
   const viaAsync = await runOptimizer(play, { ...opts, chunkPlays: 9, yieldFn: () => Promise.resolve() });
   assert.equal(rank(viaAsync), rank(a));
-  // combinations were tried (depth 2) and are real plays
-  const combos = a.ranked.filter((r) => r.kind === 'combo');
+  // any combination the second round tried (whether there is one depends on what the engine made of these seeds) is a real play
+  for (const c of a.ranked.filter((r) => r.kind === 'combo')) {
+    assert.deepEqual(validatePlay(c.play), []);
+    assert.equal(c.changes.length, 2);
+  }
+});
+
+test('beam search: two single changes that each help are combined, and the combination is ranked above both', () => {
+  // A stand-in engine (so the test does not hang on what the real one makes of a seed): max protection is worth
+  // +4 yards, the Levels concept +6, together +10. Everything else is worth nothing.
+  const play = demoPlay();
+  const bonus = (p) => (p.offense.protection.scheme === 'max' ? 4 : 0) + (p.offense.conceptId === 'levels' ? 6 : 0);
+  const opts = { budget: { ...SMALL, rungs: [8, 16], heldOut: 30, topK: 3, depth: 2, beam: 2, partners: 3 }, kinds: ['protection', 'concept'], seedBase: 3,
+    runRow: (p, seed, i) => fakeRow({ key: `${p.offense.conceptId}/${p.offense.protection.scheme}`, bonus: bonus(p) }, seed, i) };
+  assert.notEqual(play.offense.protection.scheme, 'max');
+  assert.notEqual(play.offense.conceptId, 'levels');
+  const res = runOptimizerSync(play, opts);
+  const combos = res.ranked.filter((r) => r.kind === 'combo');
   assert.ok(combos.length > 0, 'the second round combined finalists');
   for (const c of combos) {
     assert.deepEqual(validatePlay(c.play), []);
     assert.equal(c.changes.length, 2);
+    assert.equal(c.round, 1);
   }
+  const top = res.ranked[0];
+  assert.equal(top.id, 'concept:levels + protection:max', `ranking: ${res.ranked.slice(0, 4).map((r) => r.id).join(', ')}`);
+  assert.equal(top.play.offense.conceptId, 'levels');
+  assert.equal(top.play.offense.protection.scheme, 'max');
+  assert.equal(top.verdict, 'real');
+  assert.equal(res.recommended, top.id);
+  assert.ok(top.heldOut.diff > res.ranked.find((r) => r.id === 'concept:levels').train.diff - 3);
+  assert.equal(rank(runOptimizerSync(play, opts)), rank(res), 'and the same again');
 });
 
 test('cancel returns partial results from the real engine', async () => {
@@ -154,4 +179,22 @@ test('objectives score single completed plays; budgets grow', () => {
   }
   assert.equal(getBudget('nope').id, 'standard');
   assert.equal(getBudget(SMALL).heldOut, 30);
+});
+
+test('production no real pass play sustains is labelled as a likely weakness of the simulated defense, not hidden or re-ranked', () => {
+  const stats = (n, ypp, expl) => ({ n, variant: { yardsPerPlay: ypp, explosivePct: expl }, baseline: { yardsPerPlay: 6, explosivePct: 8 } });
+  assert.equal(plausibilityWarning(stats(56, 7.4, 12)), null);
+  assert.equal(plausibilityWarning(stats(IMPLAUSIBLE.minPlays - 1, 30, 70)), null, 'too few plays to say anything');
+  assert.match(plausibilityWarning(stats(56, 25.6, 63)), /Too good to be true: 25\.6 yards per play with 63% explosive plays over 56 simulated dropbacks/);
+  assert.match(plausibilityWarning(stats(56, 9, 45)), /weakness of the simulated defense/);
+  assert.equal(plausibilityWarning(null), null);
+  // in a result: the fake engine gives one candidate 30 extra yards on every play
+  const play = demoPlay();
+  const vars = generateVariations(play, { kinds: ['protection'] }).slice(0, 3);
+  const res = runOptimizerSync(play, { budget: SMALL, variations: vars, runRow: (p, seed, i) => fakeRow({ key: p.offense.protection.scheme, bonus: p.offense.protection.scheme === vars[1].play.offense.protection.scheme ? 30 : 0 }, seed, i) });
+  assert.equal(res.ranked[0].id, vars[1].id, 'the ranking is untouched');
+  assert.equal(res.recommended, vars[1].id);
+  assert.match(res.ranked[0].warning, /Too good to be true/);
+  assert.match(res.headline, /Too good to be true/);
+  assert.equal(res.ranked.filter((r) => r.warning).length, 1);
 });

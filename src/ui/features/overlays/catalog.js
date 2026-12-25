@@ -72,8 +72,8 @@ export const OVERLAY_INFO = Object.freeze([
     ],
   },
   {
-    id: 'conflict', own: true, label: 'Conflicts', group: 'Defense', order: 130, layer: 'under', modes: ['replay'],
-    about: 'Zone defenders caught between two receivers: one high and one low, or one on each side.',
+    id: 'conflict', own: true, label: 'Stretched zones (live)', group: 'Defense', order: 130, layer: 'under', modes: ['replay'],
+    about: 'Live, from positions at the current tick: zone defenders with a receiver on each side of them, or one high and one low. A quick highlight only - the Conflicts panel (and its "Conflict binds" overlay) is the analysis that names the bind and who comes open.',
     legend: [{ color: PALETTE.conflict, mark: 'ring', text: 'Defender in a bind, tied to the two receivers stressing him' }],
   },
   {

@@ -373,7 +373,11 @@ test('individual blocking assignment', () => {
 test('hot route: one hot receiver, thrown to when a free rusher comes', () => {
   // six rushers against five linemen once the back releases: somebody comes free
   const blitz = edit(playVs('cover0'), (d) => E.setRole(d, 'RB', 'route')).play;
-  const hot = changes('hot receiver', blitz, (d) => E.setHotReceiver(d, 'RB'), { seeds: MANY_SEEDS });
+  // (final pass, phase 4: the simulation-change claim is made with H. RB is already this play's check-down, which
+  // the hot search falls back to anyway, so tagging HIM hot only changed a recording through a throw that an
+  // engaged lineman's 95%-of-full reach used to abort; H is a receiver the tag really redirects the hot throw to.)
+  changes('hot receiver', blitz, (d) => E.setHotReceiver(d, 'H'), { seeds: MANY_SEEDS });
+  const hot = edit(blitz, (d) => E.setHotReceiver(d, 'RB')).play;
   assert.equal(E.hotReceiver(hot), 'RB');
   assert.equal(hot.offense.qb.progression.filter((r) => r.kind === 'hot').length, 1);
   const moved = edit(hot, (d) => E.setHotReceiver(d, 'H')).play;

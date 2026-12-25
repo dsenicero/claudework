@@ -72,11 +72,12 @@ export function createContextBar(opts) {
     if (store.getState().replay.playing) dispatch(actions.togglePlay(false));
     dispatch(actions.setReplayTick(Number(range.value)));
   });
+  const bRerun = button({ icon: 'dice', title: 'Run again with a new seed', variant: 'ghost', class: 'gl-mobile-only', dataset: { gl: 'ctx-rerun' }, onClick: () => { dispatch(actions.newSeed()); dispatch(actions.runSim()); } });
   const bEdit = button({ label: 'Edit', icon: 'edit', title: 'Back to the play designer (E)', dataset: { gl: 'edit' }, onClick: () => dispatch(actions.setMode('design')) });
   const replayEl = h('div', { class: 'gl-ctx gl-ctx--replay', attrs: { role: 'group', 'aria-label': 'Replay transport' } },
     h('div', { class: 'gl-ctx__buttons' }, bRestart.el, bBack.el, bPlay.el, bFwd.el, bLoop.el),
     h('div', { class: 'gl-scrub' }, h('div', { class: 'gl-scrub__track' }, markers, range), time),
-    h('div', { class: 'gl-ctx__right' }, speed.el, bEdit.el));
+    h('div', { class: 'gl-ctx__right' }, speed.el, bRerun.el, bEdit.el));
 
   // ---- design tools -----------------------------------------------------------------------------------------
   const tool = segmented({
@@ -88,14 +89,16 @@ export function createContextBar(opts) {
     value: 'select',
     onChange: (v) => dispatch(actions.setUi({ tool: v })),
   });
-  const snap = toggle({ label: 'Snap', title: 'Snap to a half-yard grid', value: true, dataset: { gl: 'snap' }, onChange: (v) => dispatch(actions.setUi({ snap: v })) });
+  const snap = toggle({ label: 'Snap', icon: 'grid', title: 'Snap to a half-yard grid', value: true, dataset: { gl: 'snap' }, onChange: (v) => dispatch(actions.setUi({ snap: v })) });
   const bUndo = button({ icon: 'undo', title: 'Undo (Z)', variant: 'ghost', dataset: { gl: 'undo' }, onClick: () => dispatch(actions.undo()) });
   const bRedo = button({ icon: 'redo', title: 'Redo (Y)', variant: 'ghost', dataset: { gl: 'redo' }, onClick: () => dispatch(actions.redo()) });
   const hint = h('div', { class: 'gl-ctx__hint' });
   const bDone = button({ label: 'Done', icon: 'check', variant: 'primary', title: 'Finish the route', dataset: { gl: 'draw-done' }, onClick: () => dispatch(actions.setUi({ tool: 'select' })) });
   const bReplay = button({ label: 'Replay', icon: 'film', title: 'Back to the replay', dataset: { gl: 'to-replay' }, onClick: () => dispatch(actions.setMode('replay')) });
+  // Phones: Run within thumb reach (the toolbar's Run is at the top of the screen). Hidden on desktop by its class.
+  const bRun = button({ label: 'Run', icon: 'play', variant: 'primary', title: 'Simulate the play', class: 'gl-mobile-only gl-ctx__run', dataset: { gl: 'ctx-run' }, onClick: () => dispatch(actions.runSim()) });
   const designEl = h('div', { class: 'gl-ctx gl-ctx--design', attrs: { role: 'group', 'aria-label': 'Design tools' } },
-    tool.el, snap.el, h('div', { class: 'gl-ctx__buttons' }, bUndo.el, bRedo.el), hint, h('div', { class: 'gl-ctx__right' }, bDone.el, bReplay.el));
+    tool.el, snap.el, h('div', { class: 'gl-ctx__buttons' }, bUndo.el, bRedo.el), hint, h('div', { class: 'gl-ctx__right' }, bDone.el, bReplay.el, bRun.el));
 
   const el = h('div', { class: 'gl-ctxbar', dataset: { gl: 'ctxbar' } }, replayEl, designEl);
 
@@ -143,6 +146,7 @@ export function createContextBar(opts) {
       bRedo.setDisabled(state.history.redo.length === 0);
       const drawing = state.ui.tool === 'draw';
       bDone.el.hidden = !drawing;
+      bRun.el.hidden = drawing;
       bReplay.el.hidden = drawing || !state.sim.recording || state.sim.stale;
       setText(hint, drawing
         ? 'Tap the field to add route points. Double-tap or Done to finish.'

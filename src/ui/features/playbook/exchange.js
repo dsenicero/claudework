@@ -12,7 +12,7 @@
 // (normalizePlay would happily turn `{}` into the demo play), and must pass the engine's validatePlay afterwards.
 // Nothing here touches the library: parseImportText returns a result, mergeImport returns a NEW library.
 
-import { normalizePlay, validatePlay, clonePlay, PLAY_VERSION } from '../../../offense/playbuilder.js';
+import { normalizePlay, validatePlay, clonePlay, normalizeLosses, PLAY_VERSION } from '../../../offense/playbuilder.js';
 import { addPlay, cleanName, cleanFolder, cleanTags } from './library.js';
 
 export const APP_ID = 'gridiron-lab';
@@ -202,7 +202,13 @@ export function importPlayValue(raw) {
   }
   const hard = problems.filter((p) => !/^illegal formation:/.test(p));
   if (hard.length) return { ok: false, error: sentence(hard) };
-  return { ok: true, play, warnings: problems };
+  let losses = [];
+  try {
+    losses = normalizeLosses(raw);
+  } catch (err) {
+    losses = [];
+  }
+  return { ok: true, play, warnings: problems.concat(losses) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

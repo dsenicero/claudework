@@ -14,13 +14,19 @@
 // (.is-desktop / .is-mobile), so the stylesheet never has to guess.
 
 import { actions } from './store.js';
-import { h, button, tabs, clear, setText, widgets, toast, emptyState } from './widgets.js';
+import { h, button, tabs, clear, setText, widgets, toast, emptyState, holdBack, revealActiveTab } from './widgets.js';
 import { icon } from './icons.js';
 import { fmt } from './format.js';
 import { MOBILE_TABS, panelsForRegion, panelsForTab, listPanels, onPanelsChanged } from './panels/registry.js';
 import { createOverlayChips } from './overlayMenu.js';
 
-export const MOBILE_QUERY = '(max-width: 899.98px)';
+// Phone layout: narrow screens AND short ones. A phone turned sideways is 640-930 px wide but only 360-430 px tall;
+// the desktop layout (two sidebars + a bottom panel) leaves no room for the field there.
+export const MOBILE_QUERY = '(max-width: 899.98px), (max-height: 599.98px)';
+/** Phone held sideways: the sheet docks to the right of the field instead of covering it from below. */
+export const LANDSCAPE_QUERY = '(orientation: landscape) and (max-height: 599.98px)';
+/** Below this much visible field height (CSS px) the field controls fold into two columns. */
+export const SHORT_STAGE_PX = 290;
 const BOTTOM_SIZES = ['s', 'm', 'l'];
 const REGION_TITLES = { left: 'Offense', right: 'Defense', bottom: 'Analysis' };
 
@@ -122,10 +128,18 @@ export function createLayout(opts) {
   layersPop.appendChild(chips.el);
   layersPop.appendChild(h('div', { class: 'gl-popover__foot' }, namesChip.el));
 
+  let layersBack = null;
   function toggleLayers(force) {
     const open = typeof force === 'boolean' ? force : layersPop.hidden;
+    if (open === !layersPop.hidden) return;
     layersPop.hidden = !open;
     layersBtn.setPressed(open);
+    if (open) layersBack = holdBack(() => toggleLayers(false));
+    else if (layersBack) {
+      const r = layersBack;
+      layersBack = null;
+      r();
+    }
   }
   document.addEventListener('pointerdown', (ev) => {
     if (!layersPop.hidden && !layersPop.contains(ev.target) && !layersBtn.el.contains(ev.target)) toggleLayers(false);
@@ -232,6 +246,7 @@ export function createLayout(opts) {
       const active = tab ? activeIn(list, ui.sheetPanel[tab]) : null;
       sheetStrip.setItems(list.length > 1 ? list.map((d) => ({ id: d.id, label: d.title })) : [], active);
       sheetStrip.el.hidden = list.length <= 1;
+      revealActiveTab(sheetStrip.el);
       const meta = MOBILE_TABS.find((t) => t.id === tab);
       setText(sheetTitle, list.length === 1 ? list[0].title : meta ? meta.label : '');
       sheetTitle.hidden = list.length > 1;
@@ -279,10 +294,25 @@ export function createLayout(opts) {
     return Math.max(tabbar.offsetHeight, Math.round(base));
   }
 
+  function isLandscape() {
+    return app.classList.contains('is-landscape');
+  }
+
   function sheetHeights() {
     const total = app.clientHeight - sheetBase();
     const top = toolbarSlot.offsetHeight;
+    if (isLandscape()) {
+      // docked beside the field: always the full height of the stage; half / full is the WIDTH (sheetWidth)
+      const side = Math.max(120, total - top);
+      return { half: side, full: side };
+    }
     return { half: Math.round(Math.max(200, total * 0.46)), full: Math.max(220, total - Math.min(top, 56) - 6) };
+  }
+
+  /** Landscape only: the docked sheet's width in CSS px (half = beside the field, full = over it). */
+  function sheetWidth(size) {
+    const w = app.clientWidth;
+    return size === 'full' ? w : Math.round(Math.min(w, Math.max(300, w * 0.46)));
   }
 
   function applySheet(animate) {
@@ -293,6 +323,15 @@ export function createLayout(opts) {
     sheet.classList.toggle('is-dragging', !animate);
     sheet.style.bottom = `${sheetBase()}px`;
     sheet.style.height = `${open ? hgt : Math.max(hts.half, sheet.offsetHeight)}px`;
+    sheet.style.width = isLandscape() ? `${sheetWidth(ui.sheetSize)}px` : '';
+    if (open) revealActiveTab(sheet.querySelector('.gl-sheet__tabs'));
+    // toasts sit just above the context bar (never on top of it or of the tab bar)
+    // (final pass: with a sheet open in portrait they sit above the sheet's top edge instead of over its controls,
+    // but never higher than 90 px below the top of the app)
+    const appBox = app.getBoundingClientRect();
+    let toastBottom = Math.max(0, Math.round(appBox.bottom - (ctxSlot.offsetHeight > 0 ? ctxSlot.getBoundingClientRect().top : tabbar.getBoundingClientRect().top)));
+    if (open && !isLandscape()) toastBottom = Math.max(toastBottom, Math.min(Math.round(sheetBase() + hgt), Math.round(appBox.height) - 90));
+    root.style.setProperty('--gl-toast-bottom', `${toastBottom}px`);
     sheet.classList.toggle('is-open', open);
     sheet.setAttribute('aria-hidden', open ? 'false' : 'true');
     sheet.dataset.size = ui.sheetSize;
@@ -306,24 +345,39 @@ export function createLayout(opts) {
   }
 
   function reportInsets(sheetH) {
-    if (!renderer) return;
-    if (store.getState().ui.layout !== 'mobile' || sheetH <= 0) {
-      renderer.setInsets({ bottom: 0 });
-      return;
-    }
+    const ui = store.getState().ui;
     const stageRect = stage.getBoundingClientRect();
-    const sheetTop = app.getBoundingClientRect().bottom - sheetBase() - sheetH;
-    const overlap = Math.max(0, stageRect.bottom - sheetTop);
-    // A full-height sheet hides the field entirely: keep the framing instead of squeezing it into a sliver.
-    renderer.setInsets({ bottom: overlap > stageRect.height * 0.72 ? 0 : overlap });
+    let bottom = 0;
+    let right = 0;
+    if (ui.layout === 'mobile' && sheetH > 0) {
+      if (isLandscape()) {
+        const sw = sheetWidth(ui.sheetSize);
+        right = sw >= stageRect.width * 0.72 ? 0 : sw;
+      } else {
+        const sheetTop = app.getBoundingClientRect().bottom - sheetBase() - sheetH;
+        const overlap = Math.max(0, stageRect.bottom - sheetTop);
+        // A full-height sheet hides the field entirely: keep the framing instead of squeezing it into a sliver.
+        bottom = overlap > stageRect.height * 0.72 ? 0 : overlap;
+      }
+    }
+    // What is left of the field decides where its own controls go: they move clear of a docked sheet, sit above a
+    // half sheet, and fold into two columns when the visible strip is shorter than the six-button column.
+    app.style.setProperty('--gl-stage-cover-b', `${bottom}px`);
+    app.style.setProperty('--gl-stage-cover-r', `${right}px`);
+    app.classList.toggle('is-short-stage', ui.layout === 'mobile' && stageRect.height - bottom < SHORT_STAGE_PX);
+    if (renderer) renderer.setInsets({ bottom, right });
   }
 
   // Drag handle: follow the finger, then settle on closed / half / full. A tap toggles half <-> full.
   let drag = null;
   function onGrabDown(ev) {
     if (store.getState().ui.activeSheet === null) return;
-    drag = { id: ev.pointerId, y0: ev.clientY, h0: sheet.offsetHeight, moved: false, lastY: ev.clientY, lastT: ev.timeStamp, vy: 0 };
-    try { grab.setPointerCapture(ev.pointerId); } catch (err) { /* synthetic pointer */ }
+    // the header row drags the sheet too (the 24 px strip alone is a small target) - but never from one of its
+    // tabs or buttons, which keep their own taps
+    const fromHead = ev.currentTarget === sheetHead;
+    if (fromHead && ev.target && typeof ev.target.closest === 'function' && ev.target.closest('button, [role="tab"], a, input, select')) return;
+    drag = { id: ev.pointerId, y0: ev.clientY, h0: sheet.offsetHeight, moved: false, lastY: ev.clientY, lastT: ev.timeStamp, vy: 0, el: ev.currentTarget, fromHead, side: isLandscape() };
+    try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (err) { /* synthetic pointer */ }
     sheet.classList.add('is-dragging');
     ev.preventDefault();
   }
@@ -331,7 +385,7 @@ export function createLayout(opts) {
     if (!drag || ev.pointerId !== drag.id) return;
     const dy = ev.clientY - drag.y0;
     if (Math.abs(dy) > 6) drag.moved = true;
-    if (!drag.moved) return;
+    if (!drag.moved || drag.side) return; // docked beside the field there is no height to drag: a tap toggles the width
     const hts = sheetHeights();
     const hgt = Math.max(40, Math.min(hts.full, drag.h0 - dy));
     sheet.style.height = `${hgt}px`;
@@ -345,11 +399,15 @@ export function createLayout(opts) {
     if (!drag || ev.pointerId !== drag.id) return;
     const d = drag;
     drag = null;
-    try { grab.releasePointerCapture(ev.pointerId); } catch (err) { /* not captured */ }
+    try { d.el.releasePointerCapture(ev.pointerId); } catch (err) { /* not captured */ }
     sheet.classList.remove('is-dragging');
     const ui = store.getState().ui;
     if (!d.moved) {
-      dispatch(actions.openSheet(ui.activeSheet, ui.sheetSize === 'full' ? 'half' : 'full'));
+      if (!d.fromHead) dispatch(actions.openSheet(ui.activeSheet, ui.sheetSize === 'full' ? 'half' : 'full'));
+      return;
+    }
+    if (d.side) {
+      applySheet(true);
       return;
     }
     const hts = sheetHeights();
@@ -368,17 +426,41 @@ export function createLayout(opts) {
   grab.addEventListener('pointermove', onGrabMove);
   grab.addEventListener('pointerup', onGrabUp);
   grab.addEventListener('pointercancel', onGrabUp);
+  sheetHead.addEventListener('pointerdown', onGrabDown);
+  sheetHead.addEventListener('pointermove', onGrabMove);
+  sheetHead.addEventListener('pointerup', onGrabUp);
+  sheetHead.addEventListener('pointercancel', onGrabUp);
 
   // ---- responsive switch ------------------------------------------------------------------------------------
   const mq = window.matchMedia(MOBILE_QUERY);
+  const mqLand = window.matchMedia(LANDSCAPE_QUERY);
   function applyLayout() {
     const mobile = mq.matches;
     app.classList.toggle('is-mobile', mobile);
     app.classList.toggle('is-desktop', !mobile);
+    app.classList.toggle('is-landscape', mobile && mqLand.matches);
+    // dialogs, menus and toasts live outside .gl-app: they size for touch from this class on <html>
+    document.documentElement.classList.toggle('gl-mobile', mobile);
     dispatch(actions.setUi({ layout: mobile ? 'mobile' : 'desktop' }));
+    applySheet(false);
   }
   if (mq.addEventListener) mq.addEventListener('change', applyLayout);
   else if (mq.addListener) mq.addListener(applyLayout);
+  if (mqLand.addEventListener) mqLand.addEventListener('change', applyLayout);
+  else if (mqLand.addListener) mqLand.addListener(applyLayout);
+
+  // Android Back closes the open sheet instead of leaving the app.
+  let sheetBack = null;
+  function syncSheetBack() {
+    const ui = store.getState().ui;
+    const open = ui.layout === 'mobile' && ui.activeSheet !== null;
+    if (open && !sheetBack) sheetBack = holdBack(() => dispatch(actions.closeSheet()));
+    else if (!open && sheetBack) {
+      const r = sheetBack;
+      sheetBack = null;
+      r();
+    }
+  }
 
   function applyChrome(state) {
     const ui = state.ui;
@@ -397,6 +479,7 @@ export function createLayout(opts) {
   const unsub = [];
   unsub.push(store.subscribe((s) => [s.ui.layout, s.ui.activeSheet, s.ui.sheetPanel, s.ui.activePanel, s.ui.panels], () => placePanels()));
   unsub.push(store.subscribe((s) => [s.ui.layout, s.ui.activeSheet, s.ui.sheetSize], () => applySheet(true)));
+  unsub.push(store.subscribe((s) => [s.ui.layout, s.ui.activeSheet], () => syncSheetBack()));
   unsub.push(store.subscribe((s) => [s.ui, s.mode, s.overlays], (v, p, state) => applyChrome(state)));
   unsub.push(store.subscribe(() => schedulePanelUpdate()));
   unsub.push(onPanelsChanged(() => placePanels()));

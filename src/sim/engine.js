@@ -25,7 +25,7 @@
 //   ball_in_air --(offense holds it)--> after_catch        ball_in_air | live --(defense holds it)--> return
 //   any --(events.endPlay request, or the time limit)--> dead
 
-import { DT, FIELD, OFFENSE_COUNT, TICK_HZ } from '../core/constants.js';
+import { DT, FIELD, OFFENSE_COUNT, TICK_HZ, yardLineLabel } from '../core/constants.js';
 import { record as recordPerception } from './perception.js';
 import { integrate } from './kinematics.js';
 import { emit, endPlay } from './events.js';
@@ -160,7 +160,17 @@ export function finalizeResult(world) {
   }
   const turnover = outcome === 'interception';
   const firstDown = !turnover && liveBall && outcome !== 'sack' && (spotX >= world.firstDownX - 1e-9 || offenseTd);
-  const target = st.targetIdx >= 0 ? players[st.targetIdx] : null;
+  // A ball spotted a hair short of the sticks is not reported as the full distance: the rounded gain never says
+  // "10.00" beside "no first down" (9.996 yd reads 9.99).
+  if (!firstDown && !turnover && liveBall && outcome !== 'sack' && r2(yards) >= r2(world.firstDownX - losX)) {
+    const short = r2(world.firstDownX - losX) - 0.01;
+    if (outcome === 'complete') yac -= yards - short;
+    yards = short;
+  }
+  // A throwaway aimed at the ground near a receiver that a defender got to first: the interception is charged to
+  // the receiver it was thrown near, so tables that group interceptions by target never show a blank row.
+  const nearIdx = outcome === 'interception' && st.targetIdx < 0 && typeof st.throwawayNearIdx === 'number' ? st.throwawayNearIdx : -1;
+  const target = st.targetIdx >= 0 ? players[st.targetIdx] : nearIdx >= 0 ? players[nearIdx] : null;
   const tackler = st.tacklerIdx >= 0 ? players[st.tacklerIdx] : null;
   const catcher = caught && st.catcherIdx >= 0 ? players[st.catcherIdx] : null;
   const endTick = thrown ? st.throwTick : dead.tick;
@@ -228,7 +238,7 @@ function boundaryChecks(world) {
     if (c.y <= 0 || c.y >= FIELD.WIDTH || c.x <= 0 || c.x >= FIELD.LENGTH) {
       emit(world, 'out_of_bounds', {
         actor: c,
-        text: `${c.id} is out of bounds at the ${c.x.toFixed(0)}.`,
+        text: `${c.id} is out of bounds at the ${yardLineLabel(c.x)}.`,
         data: { x: r2(c.x), y: r2(c.y) },
       });
       endPlay(world, 'out_of_bounds', { x: c.x, y: c.y });

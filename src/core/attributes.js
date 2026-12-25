@@ -307,6 +307,9 @@ export const ATTR_DEFS = Object.freeze(
 // Pure formula functions (referenced by docs/FORMULAS.md and tests)
 // --------------------------------------------------------------------------------------------
 
+/** Share of agility (the rest is footwork) in a quarterback's dropback speed fraction. */
+export const QB_DROP_AGI = 0.75;
+
 function blendOf(s, attrs) {
   let r = 0;
   for (let i = 0; i < s.keys.length; i++) r += s.w[i] * clampAttr(attrs[s.keys[i]]);
@@ -791,6 +794,12 @@ export function derive(player, params, opts) {
   const blockScale = pnum(P, 'blockStrengthScale');
   const accScale = pnum(P, 'throwAccuracyScale');
   const accelCurveExp = pnum(P, 'accelCurveExp');
+
+  // A quarterback's dropback is footwork, not coverage technique: his backpedal uses agility and footwork only
+  // (the defensive blend made his drop speed depend on his Man / Zone Coverage ratings).
+  if (player && player.pos === 'QB') {
+    d.backpedalSpeedFrac = evalCurve(SPEC_BY_NAME.backpedalSpeedFrac.curve, QB_DROP_AGI * clampAttr(attrs.agi) + (1 - QB_DROP_AGI) * clampAttr(attrs.ftw));
+  }
 
   d.maxSpeed *= pnum(P, 'topSpeedScale') * fSpeed * vPhys;
   d.accel *= pnum(P, 'accelScale') * fAccel * vPhys;

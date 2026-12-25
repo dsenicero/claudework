@@ -140,8 +140,11 @@ export function createPlaybookMount(controller, bridge) {
           }
         });
         const first = o.nameOnly === false && folder ? folder.input : name.input;
-        first.focus();
-        first.select();
+        // (not on a phone: focusing a text field there opens the keyboard over the dialog's own buttons)
+        if (!w.isTouchLayout()) {
+          first.focus();
+          first.select();
+        }
       });
     }
 

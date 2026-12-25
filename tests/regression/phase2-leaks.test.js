@@ -44,7 +44,9 @@ test('a scramble: zone defenders do not leave their coverage on the quarterback\
   let early = 0;
   for (const coverageId of ['cover3', 'tampa2', 'cover2', 'quarters_match', 'cover6']) {
     for (const conceptId of ['dagger', 'mesh', 'smash', 'y_cross']) {
-      for (let seed = 1; seed <= 8; seed++) {
+      // (final pass, phase 4: 20 seeds instead of 8. With the quarterback no longer pulling throws down for blocked
+      // rushers he scrambles less often, and 8 seeds produced only 2 scrambles; the assertions are unchanged.)
+      for (let seed = 1; seed <= 20; seed++) {
         const w = createWorld(nickel(coverageId, conceptId), { seed, record: false });
         let st = -1;
         while (w.phase !== 'dead' && w.tick < 1900) {

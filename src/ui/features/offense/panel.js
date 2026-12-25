@@ -26,6 +26,7 @@ import {
   setHotReceiver, moveRead, setReadKind, setReadKey, setReadMinTime, removeRead, unreadReceivers, addRead, setQbPlan,
   setSandbox, PARAM_LIMITS, RELEASE_DELAY_MAX, POINT_PAUSE_MAX, POINT_SPEED_MIN, READ_MIN_TIME_MAX,
 } from './edits.js';
+import { ROUTE_MAX_POINTS } from '../../../offense/playbuilder.js';
 import { legalityReport, applyLegalityFix } from './legality.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -284,7 +285,7 @@ export function mountOffensePanel(el, ctx) {
     });
     const add = w.button({ label: 'Add waypoint', icon: 'plus', size: 'sm', dataset: { gl: 'offense-wp-add' }, onClick: () => {
       const at = act((d) => addRoutePoint(d, id));
-      if (at === -1) ctx.toast('No room to extend the route.', { kind: 'bad' });
+      if (at === -1) ctx.toast(r.points.length >= ROUTE_MAX_POINTS ? `A route can have at most ${ROUTE_MAX_POINTS} points.` : 'No room to extend the route.', { kind: 'bad' });
     } });
     routeBody.appendChild(h('div', { class: 'gl-offense__block' }, h('div', { class: 'gl-offense__block-title', text: `Waypoints (${r.points.length})` }),
       note('Depth is yards past the line of scrimmage. Lateral is yards from where he starts: + toward the offense\'s left, - toward its right. Speed in is how fast he runs the leg into the point; Hold is a pause at the point.'),

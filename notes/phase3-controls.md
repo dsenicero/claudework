@@ -1306,3 +1306,41 @@ these controls take real taps (`tests/ui-offense/smoke.checks.mjs` taps them).
 | (in `help-panel`) "KEYBOARD SHORTCUTS" | tap | panel view (tab, filter, section, preview, dialog or menu) |  | desktop: ok; phone: ok |
 | (in `help-panel`) "TOUCH" | tap | panel view (tab, filter, section, preview, dialog or menu) |  | desktop: ok; phone: ok |
 | (in `help-panel`) "ABOUT" | tap | panel view (tab, filter, section, preview, dialog or menu) |  | desktop: ok; phone: ok |
+
+## Phase 4 additions (written by hand by the integrator; not from the scripted sweep)
+
+### Conflicts (`conflict`)
+
+| control (`data-gl` or label) | input | what it changes | engine probe | desktop / phone |
+| --- | --- | --- | --- | --- |
+| `conflict-source-auto` / `-design` / `-recording` | tap | view setting `state.conflict.source` (design projection or the recorded run) | analysis only | smoke: ok / ok |
+| `conflict-overlay` "Show on field" | tap | overlay toggle `state.overlays['conflict-binds']` | none (drawing) | smoke: ok / ok |
+| `conflict-item-<id>` (one per card) | tap | `state.conflict.focusId`, selection, overlay on; over a recording: replay tick + pause | none | smoke: ok / ok |
+| `conflict-n-20` / `-50` / `-100` | tap | plays per choice for Measure | changes the sample | smoke: ok / ok |
+| `conflict-measure` | tap | starts the counterfactual batches in a worker (each choice of the defender re-simulated) | real engine runs | smoke: ok / ok |
+| `conflict-cancel` | tap | cancels the running batches | | smoke: ok / ok |
+
+### Optimizer (`optimizer`)
+
+| control (`data-gl` or label) | input | what it changes | engine probe | desktop / phone |
+| --- | --- | --- | --- | --- |
+| `optimizer-objective` | select | what the search ranks by | re-ranks real runs | smoke: ok / ok |
+| `optimizer-budget-quick` / `-standard` / `-deep` | tap | seeds per variation (training and held-out) | changes the sample | smoke: ok / ok |
+| `optimizer-opponent-own` / `-mix` | tap | search against the play's own coverage or a weighted mix | changes the scenarios | smoke: ok / ok |
+| `optimizer-cov-<id>`, `optimizer-weight-<id>` | tap / number | which coverages are in the mix and their weights | changes the scenarios | smoke: ok / ok |
+| `optimizer-kind-<kind>` | tap | which kinds of single change are tried | changes the variation list | smoke: ok / ok |
+| `optimizer-run` / `optimizer-cancel` | tap | starts / cancels the offensive search (worker, or slices on the page) | real engine runs | smoke: ok / ok |
+| `optimizer-apply-<n>` | tap | applies that variation to the play: ONE undoable edit | PlayConfig | smoke: ok / ok |
+| `optimizer-whatif-<n>` | tap | keeps the current play as A and loads the variation as B in What-If | feature state | smoke: ok / ok |
+| `optimizer-show-all`, `optimizer-def-show-all` | tap | panel view | | smoke: ok / ok |
+| `optimizer-def-run` / `optimizer-def-cancel` | tap | searches the defense's best answers | real engine runs | smoke: ok / ok |
+| `optimizer-def-apply-<n>` | tap | sets that defensive call on the play (undoable) | PlayConfig | smoke: ok / ok |
+
+### Phone context bar and system Back (phase 4 repairs)
+
+| control (`data-gl` or label) | input | what it changes | engine probe | desktop / phone |
+| --- | --- | --- | --- | --- |
+| `ctx-run` "Run" (design mode, phone only) | tap | runs the play (same action as the toolbar's Run) | runSim | - / smoke: ok |
+| `ctx-rerun` (replay mode, phone only) | tap | new seed, then run | runSim | - / not in the smoke test |
+| system Back (Android back gesture / browser back) | gesture | closes the open sheet, overlays popup, menu or dialog instead of leaving the app | none | - / smoke: ok (sheet, popup) |
+| sheet header row | drag | same as the grab strip: drag the sheet between closed / half / full | none | - / not in the smoke test |

@@ -47,6 +47,8 @@ import { DEF_START } from './world.js';
 
 /** Nobody can touch the ball in its first ticks out of the passer's hand. */
 export const MIN_FLIGHT_TICKS = 3;
+/** A defender locked up with a blocker reaches this share of his standing reach (one hand, late, leaning into the block). */
+export const ENGAGED_REACH_FRAC = 0.8;
 /** Ticks from "tracking the ball" to full extension / the top of the jump (0.2 s). */
 export const JUMP_PREP_TICKS = 12;
 /** Opponents closer than this (yd) show up in the `contest` number of the catch geometry. */
@@ -650,8 +652,10 @@ function volumeOf(world, p, th, vol) {
     // hands up without tracking the ball (a rusher or an underneath defender who saw the throwing motion)
     vol.tier = TIER_HANDS_UP;
     vol.t = t < 0 ? 0 : t;
+    // (a rusher locked up with a blocker has his hands on that blocker: one arm comes up late and nowhere near
+    // full extension - ENGAGED_REACH_FRAC of his standing reach, roughly the top of his helmet)
     vol.radius = (0.3 + 0.3 * clamp01(d.ballSkill)) * (engaged ? 0.6 : 1) * scale;
-    vol.top = d.standingReach * (engaged ? 0.95 : 1) * topScale;
+    vol.top = d.standingReach * (engaged ? ENGAGED_REACH_FRAC : 1) * topScale;
     vol.bottom = 0.4;
     return vol;
   }
@@ -769,6 +773,9 @@ function nearestReceiverDist(world, x, y, exceptIdx) {
   return Math.sqrt(best);
 }
 
+/** Ball speed (yd/s) at or above which a batted pass gets the full 2 yd/s pop-up. */
+export const BAT_POP_FULL_SPEED = 14;
+
 // Deflect the ball off player p at the touch point. frac = how far out on the fingertips (0 flush, 1 fingertips).
 function deflect(world, p, mode, px, py, pz, frac) {
   const b = world.ball;
@@ -787,10 +794,13 @@ function deflect(world, p, mode, px, py, pz, frac) {
   b.z = pz < 0.05 ? 0.05 : pz;
   if (mode === 'bat') {
     // a raised hand on a passing ball: it loses most of its pace and pops up
+    // (the pop comes from the ball's own pace: a pass at BAT_POP_FULL_SPEED or faster pops up 2 yd/s, a ball that
+    // has already been deflected and is only dropping barely rises again - it is not batted around for seconds)
     const keep = 0.12 + 0.25 * frac;
+    const pace = Math.sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz) / BAT_POP_FULL_SPEED;
     b.vx = b.vx * keep + nx * 2.5 * frac + p.vx * 0.2;
     b.vy = b.vy * keep + ny * 2.5 * frac + p.vy * 0.2;
-    b.vz = Math.abs(b.vz) * 0.3 + 2;
+    b.vz = Math.abs(b.vz) * 0.3 + 2 * (pace > 1 ? 1 : pace);
   } else if (mode === 'swat') {
     // a defender playing the ball at the catch point knocks it down
     const keep = 0.2 + 0.25 * frac;

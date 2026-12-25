@@ -19,6 +19,7 @@ import { registerOverlay } from '../renderer/overlays.js';
 import { routeWorldPoints } from '../renderer/basicOverlays.js';
 import { lateral, depth } from '../format.js';
 import { menu } from '../widgets.js';
+import { ROUTE_MAX_POINTS } from '../../offense/playbuilder.js';
 import {
   GRID_STEP, movePlayer, moveRoutePoint, insertRoutePoint, deleteRoutePoint, setRoutePointCut, setRoute, canRunRoute,
   alignmentGuides, pickNearest,
@@ -163,6 +164,10 @@ export function createInteraction(opts) {
     camera.screenToWorld(pos.x, pos.y, w);
     const sx = state.play.situation.losX + hit.player.align.dx;
     const sy = state.play.situation.ballY + hit.player.align.dy;
+    if (drawing.points.length >= ROUTE_MAX_POINTS) {
+      if (opts.toast) opts.toast(`A route can have at most ${ROUTE_MAX_POINTS} points.`);
+      return;
+    }
     drawing.points.push({ dx: w.x - sx, dy: w.y - sy, cut: 'sharp' });
     const pts = drawing.points.slice();
     const step = snapStep();

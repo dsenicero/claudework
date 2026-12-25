@@ -65,7 +65,14 @@ export function createOverlayChips(opts) {
     legendBody.hidden = !open;
     legendBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     legendBtn.classList.toggle('is-open', open);
+    // (the field popover grows while the legend is open - styles.css .gl-layers.is-legend-open - and the legend is
+    // brought into view: on a phone it sits below the chips in a short scrolling panel)
+    const pop = el.closest ? el.closest('.gl-layers') : null;
+    if (pop) {
+      pop.classList.toggle('is-legend-open', open);
+    }
     if (open) renderLegend(store.getState());
+    if (open && pop && typeof pop.scrollTo === 'function') pop.scrollTo(0, Math.max(0, legendBtn.offsetTop - 4));
   }
 
   function build() {

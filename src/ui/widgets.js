@@ -162,8 +162,10 @@ export function toggle(opts) {
   const o = opts || {};
   let on = !!o.value;
   const btn = h('button', { class: 'gl-switch', type: 'button', title: o.title, dataset: o.dataset, attrs: { role: 'switch', 'aria-checked': on ? 'true' : 'false' } },
+    o.icon ? h('span', { class: 'gl-switch__icon' }, icon(o.icon, 16)) : null,
     h('span', { class: 'gl-switch__track' }, h('span', { class: 'gl-switch__thumb' })),
     o.label ? h('span', { class: 'gl-switch__label', text: o.label }) : null);
+  if (o.label && o.title) btn.setAttribute('aria-label', `${o.label}: ${o.title}`);
   if (!o.label && o.title) btn.setAttribute('aria-label', o.title);
   btn.addEventListener('click', () => {
     if (typeof o.onChange === 'function') o.onChange(!on);
@@ -246,6 +248,9 @@ function decimalsOf(step) {
  * slider({ label, min, max, step, value, unit, onInput(v) (while dragging), onChange(v) (committed) })
  * -> { el, set(v), setDisabled } - a range input paired with a numeric input; both stay in sync.
  */
+/** Sideways finger travel (CSS px) before a touch on a slider starts changing its value. */
+export const SLIDER_DRAG_PX = 8;
+
 export function slider(opts) {
   const o = opts || {};
   const id = nextId('rng');
@@ -265,14 +270,64 @@ export function slider(opts) {
     const v = Number(src.value);
     return Number.isFinite(v) ? clampNum(v, o.min, o.max) : null;
   };
+  // Touch guard: sliders are nearly as wide as a phone sheet, so a finger that starts a vertical scroll on one must
+  // not change it. A touch changes the value only once it has moved SLIDER_DRAG_PX sideways (and more sideways than
+  // vertically); a tap or a vertical swipe leaves the value where it was. Mouse and keyboard are unaffected.
+  let touch = null; // { x, y, value, mode: '' | 'drag' | 'scroll' }
+  let blockUntil = 0;
+  let lastGood = Number(range.value);
+  const revert = () => {
+    if (!touch) return;
+    range.value = String(touch.value);
+    number.value = Number(touch.value).toFixed(dec);
+  };
+  const guarded = () => (touch !== null && touch.mode !== 'drag') || (blockUntil > 0 && Date.now() < blockUntil);
+  range.addEventListener('touchstart', (ev) => {
+    const t = ev.touches && ev.touches[0];
+    if (!t) return;
+    touch = { x: t.clientX, y: t.clientY, value: Number(range.value), mode: '' };
+    blockUntil = 0;
+  }, { passive: true });
+  range.addEventListener('touchmove', (ev) => {
+    const t = ev.touches && ev.touches[0];
+    if (!touch || !t || touch.mode) return;
+    const dx = Math.abs(t.clientX - touch.x);
+    const dy = Math.abs(t.clientY - touch.y);
+    if (dx >= SLIDER_DRAG_PX && dx > dy) touch.mode = 'drag';
+    else if (dy >= SLIDER_DRAG_PX) {
+      touch.mode = 'scroll';
+      revert();
+    }
+  }, { passive: true });
+  const endTouch = () => {
+    if (!touch) return;
+    if (touch.mode !== 'drag') {
+      revert();
+      lastGood = touch.value;
+      blockUntil = Date.now() + 400; // the browser's own input / change for this touch arrive after touchend
+    }
+    touch = null;
+  };
+  range.addEventListener('touchend', endTouch, { passive: true });
+  range.addEventListener('touchcancel', endTouch, { passive: true });
   range.addEventListener('input', () => {
+    if (guarded()) {
+      range.value = String(touch ? touch.value : lastGood);
+      return;
+    }
     const v = read(range);
     if (v === null) return;
+    lastGood = v;
     number.value = v.toFixed(dec);
     if (typeof o.onInput === 'function') o.onInput(v);
   });
   range.addEventListener('change', () => {
+    if (guarded()) {
+      range.value = String(touch ? touch.value : lastGood);
+      return;
+    }
     const v = read(range);
+    if (v !== null) lastGood = v;
     if (v !== null && typeof o.onChange === 'function') o.onChange(v);
   });
   number.addEventListener('change', () => {
@@ -289,7 +344,10 @@ export function slider(opts) {
     el,
     set(v) {
       if (document.activeElement === range || document.activeElement === number) return; // never fight the user's hand
-      if (Number.isFinite(v)) show(v);
+      if (Number.isFinite(v)) {
+        show(v);
+        lastGood = Number(v);
+      }
     },
     setDisabled(d) {
       range.disabled = !!d;
@@ -336,9 +394,25 @@ export function numberInput(opts) {
     attrs: { min: o.min, max: o.max, step: o.step === undefined ? 1 : o.step, inputmode: 'numeric' },
   });
   if (o.value !== undefined) input.value = String(o.value);
+  // The field must never show a number that is not the value in use: while the user is typing it is left alone, but
+  // once he commits (Enter / change) or leaves the field, what the owner actually stored is written back - clamped,
+  // rounded, or unchanged when the text was not a number.
+  let typing = false;
+  let current = o.value !== undefined ? o.value : '';
+  input.addEventListener('input', () => { typing = true; });
   input.addEventListener('change', () => {
-    const v = Number(input.value);
-    if (Number.isFinite(v) && typeof o.onChange === 'function') o.onChange(clampNum(v, o.min, o.max));
+    typing = false;
+    const v = input.value.trim() === '' ? NaN : Number(input.value);
+    if (Number.isFinite(v) && typeof o.onChange === 'function') {
+      const c = clampNum(v, o.min, o.max);
+      current = c;
+      o.onChange(c);
+    }
+    if (input.value !== String(current)) input.value = String(current);
+  });
+  input.addEventListener('blur', () => {
+    typing = false;
+    if (input.value !== String(current)) input.value = String(current);
   });
   const el = h('div', { class: `gl-field${o.compact ? ' gl-field--compact' : ''}` },
     o.label ? h('label', { class: 'gl-field__label', htmlFor: id, text: o.label }) : null, input);
@@ -347,7 +421,8 @@ export function numberInput(opts) {
     el,
     input,
     set(v) {
-      if (document.activeElement !== input && input.value !== String(v)) input.value = String(v);
+      current = v;
+      if (!(document.activeElement === input && typing) && input.value !== String(v)) input.value = String(v);
     },
   };
 }
@@ -422,6 +497,17 @@ export function segmented(opts) {
  * tabs({ items: [{ id, label, icon? }], value, onChange(id), label }) -> { el, set(id), setItems(items, id) }
  * A tab strip (role="tablist"); the caller shows / hides the matching content.
  */
+/** Scroll a sideways-scrolling tab strip so its current tab is fully in view (no-op when the strip does not scroll). */
+export function revealActiveTab(strip) {
+  if (!strip || strip.scrollWidth <= strip.clientWidth + 1) return;
+  const on = strip.querySelector('.gl-tab.is-active');
+  if (!on) return;
+  const sr = strip.getBoundingClientRect();
+  const r = on.getBoundingClientRect();
+  if (r.left < sr.left) strip.scrollLeft -= sr.left - r.left + 8;
+  else if (r.right > sr.right) strip.scrollLeft += r.right - sr.right + 8;
+}
+
 export function tabs(opts) {
   const o = opts || {};
   let value = o.value;
@@ -592,6 +678,62 @@ export function emptyState(title, hint) {
 // Transient surfaces: toast, modal, menu
 // ---------------------------------------------------------------------------------------------------------------
 
+// Android Back (and the browser's back button): an open sheet, menu or dialog closes instead of the app being left.
+// Every transient surface registers its close function here while it is open. ONE history entry (the "guard") is
+// kept above the page while anything is open; Back pops it, and the top surface is closed. The guard is never removed
+// by calling history.back() from code - that call is asynchronous and races with the next pushState, which can walk
+// the page out of its own history - so after everything was closed by hand one Back press is absorbed by the stale
+// guard and does nothing.
+const backStack = [];
+let backArmed = false;
+let backBound = false;
+function armBack() {
+  if (backArmed) return;
+  try {
+    window.history.pushState({ glBack: true }, '');
+    backArmed = true;
+  } catch (err) {
+    backArmed = false;
+  }
+}
+function bindBack() {
+  if (backBound) return true;
+  if (typeof window === 'undefined' || !window.history || typeof window.history.pushState !== 'function') return false;
+  window.addEventListener('popstate', () => {
+    backArmed = false;
+    const top = backStack.pop();
+    if (top) {
+      top.released = true;
+      try { top.close(); } catch (err) { /* a broken close must not break navigation */ }
+    }
+    if (backStack.length > 0) armBack();
+  });
+  backBound = true;
+  return true;
+}
+
+/**
+ * holdBack(closeFn) -> release(). Call when a transient surface opens; call release() when it closes for any other
+ * reason. While held, the system Back gesture calls closeFn instead of leaving the page. Works from file://.
+ */
+export function holdBack(closeFn) {
+  if (!bindBack()) return () => {};
+  const entry = { close: closeFn, released: false };
+  backStack.push(entry);
+  armBack();
+  return () => {
+    if (entry.released) return;
+    entry.released = true;
+    const i = backStack.indexOf(entry);
+    if (i >= 0) backStack.splice(i, 1);
+  };
+}
+
+/** True on the phone layout (layout.js mirrors it on <html class="gl-mobile">): dialogs and menus size for touch. */
+export function isTouchLayout() {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('gl-mobile');
+}
+
 function layer(id, cls) {
   let el = document.getElementById(id);
   if (!el) {
@@ -601,6 +743,9 @@ function layer(id, cls) {
   return el;
 }
 
+/** Most toasts shown at the same time. */
+export const TOAST_MAX = 2;
+
 /** toast('Saved', { kind: 'info' | 'good' | 'bad', ms: 2600 }) -> dismiss() */
 export function toast(message, opts) {
   const o = opts || {};
@@ -608,6 +753,8 @@ export function toast(message, opts) {
   host.setAttribute('role', 'status');
   host.setAttribute('aria-live', 'polite');
   const el = h('div', { class: `gl-toast gl-toast--${o.kind || 'info'}`, text: message });
+  // at most TOAST_MAX on screen: the oldest make room at once (four stacked toasts used to cover the controls)
+  while (host.children.length >= TOAST_MAX) host.removeChild(host.firstChild);
   host.appendChild(el);
   let done = false;
   const dismiss = () => {
@@ -619,7 +766,7 @@ export function toast(message, opts) {
     }, 180);
   };
   setTimeout(dismiss, o.ms || 2600);
-  el.addEventListener('click', dismiss);
+  // (toasts never take taps: they sit over live controls, so they let every press through and leave on their own)
   return dismiss;
 }
 
@@ -639,9 +786,11 @@ export function modal(opts) {
     h('div', { class: 'gl-modal__body' }, typeof o.body === 'string' ? h('p', { text: o.body }) : o.body || null),
     footer);
   const backdrop = h('div', { class: 'gl-modal-backdrop' }, dialog);
+  let releaseBack = null;
   const close = (value) => {
     if (closed) return;
     closed = true;
+    if (releaseBack) releaseBack();
     document.removeEventListener('keydown', onKey, true);
     if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
     if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
@@ -678,6 +827,7 @@ export function modal(opts) {
   document.addEventListener('keydown', onKey, true);
   host.appendChild(backdrop);
   (focusEl || dialog).focus();
+  releaseBack = holdBack(() => close(null));
   return { el: dialog, close };
 }
 
@@ -709,9 +859,11 @@ export function menu(opts) {
   let closed = false;
   const el = h('div', { class: 'gl-menu', attrs: { role: 'menu', 'aria-label': o.label || 'Menu' } });
   const btns = [];
+  let releaseBack = null;
   const close = () => {
     if (closed) return;
     closed = true;
+    if (releaseBack) releaseBack();
     document.removeEventListener('pointerdown', onDown, true);
     document.removeEventListener('keydown', onKey, true);
     if (el.parentNode) el.parentNode.removeChild(el);
@@ -775,11 +927,12 @@ export function menu(opts) {
     document.addEventListener('keydown', onKey, true);
   }, 0);
   if (btns.length) btns[0].focus();
+  releaseBack = holdBack(close);
   return { el, close };
 }
 
 /** ctx.w for panels: every widget under one object. */
 export const widgets = Object.freeze({
   h, clear, setText, button, iconButton, chip, field, toggle, select, slider, stepper, numberInput, textInput, segmented, tabs, section,
-  table, progress, emptyState, toast, modal, confirm, menu,
+  table, progress, emptyState, toast, modal, confirm, menu, holdBack, isTouchLayout,
 });

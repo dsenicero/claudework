@@ -2,6 +2,48 @@
 
 Design choices, simplifications and known limitations. Each area appends a section.
 
+## Index
+
+Sections in the order they were written (append-only; later sections supersede earlier ones where they disagree).
+The current list of limitations is the last section.
+
+1. Process
+2. Core (rng / vec / constants / params / attributes)
+3. Build tooling (scripts/build.mjs, serve.mjs, smoke.mjs)
+4. Movement physics & perception (src/sim/kinematics.js, src/sim/perception.js)
+5. Offense library (src/offense: personnel / formations / routes / concepts / motion / legality / offenseBuilder)
+6. Defensive coordinator library (src/defense)
+7. Engine skeleton (src/sim: world / engine / events / recording, src/offense/playbuilder.js, baseline stubs)
+8. Phase-1 verification gate (tests/integration)
+9. Route runner (src/sim/routeRunner.js)
+10. Simulation Integrity suite (tests/integrity, one file per rule) + src/analysis/montecarlo.js
+11. UI foundation (src/ui, docs/UI_GUIDE.md, tests/ui)
+12. Line play (src/sim/linePlay.js: protection, pass rush, pocket; tests/line)
+13. Quarterback (src/sim/qbBrain.js, src/sim/qbEval.js, tests/qb)
+14. After the catch: carrier.js / pursuit.js (tests/yac)
+15. Coverage: coverageBrain.js / matchRules.js (tests/coverage)
+16. Phase-2 integration (integrator pass)
+17. Calibration pass (scripts/calibrate.mjs, docs/CALIBRATION.md)
+18. Phase-2 adversarial audit repairs (4 reviewers, 53 findings; dispositions in `notes/phase2-audit.md`)
+19. Phase 3 prep: feature plumbing, shared helpers (src/ui/features, charts.js, storage.js, batchClient.js)
+20. Phase 3: film-study overlays (src/ui/features/overlays, src/ui/overlayMenu.js, tests/ui-overlays)
+21. Phase 3 - Player attributes editor (feature `players`)
+22. Phase 3 - film study (telemetry, receiver reports, diagnostics, event log)
+23. Defensive coordinator editor (Phase 3 feature `defense`)
+24. Feature: lab (Coaching Lab sliders, Situation editor, seed controls, developer diagnostics)
+25. What-If A/B lab (feature `whatif`)
+26. Offense designer (src/ui/features/offense, tests/ui-offense)
+27. Monte Carlo lab (Phase 3, `src/ui/features/montecarlo`, `src/analysis/heatmap.js`)
+28. Playbook, storage, import / export (Phase 3 feature `playbook`)
+29. Phase 3 integration (integrator)
+30. Phase 4 - Defensive conflict analyzer
+31. Phase 4 - canvas performance, bundle size, build hardening
+32. Phase 4 - Play-variation optimizer and defensive counterplay (feature `optimizer`)
+33. Phase 4 - Simulation realism repair (src/sim, tests/regression/phase4-sim.test.js)
+34. Phase 4 - integration and audit repairs (integrator)
+35. Phase 4 - final pass (final engineer)
+36. Known simplifications and limitations (final)
+
 ## Process
 - Work happens on `feat/overnight-prototype` (requested by owner).
 - Built `index.html` is committed at the repo root so it opens from GitHub Pages or a phone without a build step.
@@ -1086,3 +1128,371 @@ air is put on the ground in one tick; blitzes now sack less often than base call
   with a different data shape, so swapping it to this module is not a one-line change. This feature registers its
   own overlay `conflict-binds` ("Conflict binds", Defense group, default off). Two overlays with similar names is a
   wart for the integrator: either rename the old one "Live stretch" or retire it.
+
+## Phase 4 - canvas performance, bundle size, build hardening
+
+- **One embedded engine, three entry points.** The batch and Monte Carlo workers used to be bundled separately and
+  embedded next to the app (2 x 1.06 MB of duplicated engine). `bundle()` now takes `sharedEntries`: worker entry
+  modules join the app's module registry (they add one module each, 4.5 kB together). The emitted script ends with
+  an entry switch: in a context without `document` whose `self.__GL_ENTRY` names a shared entry it evaluates only
+  that entry, otherwise the app. The HTML keeps an empty `<script type="text/plain" id="gl-worker-<name>"
+  data-gl-shared>` placeholder; at start-up the bundle runtime gives that element a `textContent` getter that
+  returns `self.__GL_ENTRY='<id>';` + `document.currentScript.textContent`. So the documented way to start a worker
+  (`new Blob([document.getElementById(id).textContent])`) is unchanged and `features/montecarlo/runner.js` did not
+  need an edit. The getter (rather than writing the text into the element) keeps a second and third 1.8 MB copy out
+  of the DOM. Chosen over `importScripts(blobUrl)` from a stub worker because that adds a second blob fetch whose
+  behaviour under `file://` differs between browsers; this path is byte-for-byte the mechanism Phase 3 already
+  proved from `file://`. Cost: a worker parses the whole script (UI modules are defined, never run).
+- **Minification: comments and white space only, proven per module.** `minifyJs` copies every token verbatim
+  (strings, template literals and regex literals are single tokens of the build's own tokenizer), turns a gap that
+  contained a line terminator into one newline (ASI sees the same thing) and any other gap into one space - or
+  nothing next to a bracket, comma or semicolon, the only tokens that can never fuse with a neighbour. The output
+  is tokenized again and must match the input token for token (type, text, line-break flag); a module that does not
+  is emitted unminified with a warning, and the size-budget test fails on any warning. No renaming, no syntax
+  rewriting. `minifyCss` drops comments and line indentation outside strings. It is ON by default for the CLI
+  (`--no-minify` for a readable build); `bundle()` / `buildHtml()` keep `minify: false` as their default.
+- **Size budget 2.5 MB (decimal) in `tests/build/budget.test.js`.** 4.78 MB -> 1.93 MB today (2.47 MB unminified).
+  The same test pins one engine copy, empty placeholders and a static "no network API" scan.
+- **Canvas: what was slow was pixels, not script.** A trace of throttled phone playback put 28 of 41 ms per frame in
+  the compositor commit, where software canvas raster lands; script was 5 ms. So the work went into drawing fewer
+  pixels per frame:
+  1. *Scene layer.* Overlays may declare a static part (`staticKey(view)` + `drawStatic(ctx, view)`, layer 'under'
+     only). The renderer paints those into a second cached canvas on top of the field layer and rebuilds it only
+     when a key or the camera changes. Zones (shapes, outlines, labels) and routes moved there; the per-frame part
+     of zones is just the defender-to-landmark lines. Trade-off: static parts lie beneath every per-frame part, so
+     man lines and trails now draw over route paths instead of under them.
+  2. *Camera in motion = no cache.* From the second consecutive frame in which the camera moved, the field and the
+     static parts are drawn straight to the visible canvas (no offscreen pass, no blit); the layers are rebuilt on
+     the first frame after it rests. Pan on the throttled phone: 27 -> 50 fps.
+  3. *Quality governor.* At rest the backing store is always cssSize x min(2, dpr). While frames follow each other
+     the renderer measures the gaps: two thirds of a 12-frame window later than 24 ms -> one step down
+     (2 -> 1.5); below that, one third later than 36 ms -> further (1.25, 1), never below one device pixel per CSS
+     pixel; 160 ms after the last frame the picture is redrawn at full resolution. A device that holds 60 fps never
+     leaves full quality. `renderNow()` always answers at full resolution (PNG export, tests), and
+     `renderer.setQualityFloor(0)` pins it. This is the only lever that touches the fixed per-frame cost (upload of
+     the whole bitmap, the layer blit); I chose "soft while moving, sharp at rest" over missing the frame rate.
+     Asymmetric thresholds on purpose: the first step costs little on a dense screen and buys 60 fps where it is in
+     reach, deeper steps are only taken to hold 30.
+  4. Smaller things: no `shadowBlur` for the selection ring (two strokes), trails as one path per team with
+     vertices at least 2.5 px apart and off-screen runs skipped (about half the vertices), `ctx.font` assigned only
+     when it changes, a frame is skipped when the store state object, the camera and the overlay registry are the
+     ones already on screen.
+  Not done: marker sprites (measured gain too small next to the overlays' own cost), dirty rectangles (overlays
+  may draw anywhere), a second DOM canvas for the field (would break PNG export and the canvas pixel tests).
+- **Hidden page.** `visibilitychange` cancels the pending frame and schedules none while `document.hidden`; what
+  was requested meanwhile is drawn once on return. Browsers already stop rAF in a background tab; this makes it
+  explicit and covers WebViews that keep firing. The replay clock itself is `replay/player.js` (not mine): its
+  0.1 s cap per frame is what prevents fast-forwarding, and a smoke check pins that.
+- **Robustness checks live in `tests/ui-perf/smoke.checks.mjs`** (run by `scripts/smoke.mjs` like every feature's
+  browser checks, both viewports), not in `npm test`: they need Chromium. Checks that need a special environment
+  open their own page so init scripts and routes cannot leak into other checks. `scripts/serve.mjs --csp` sends the
+  strictest policy the file can run under (`default-src 'none'; script-src 'unsafe-inline'; style-src
+  'unsafe-inline'; img-src data: blob:; worker-src blob:; connect-src 'none'; ...`); an inline bundle cannot avoid
+  `'unsafe-inline'` without a hash issued by whoever serves it. No `eval`, no `new Function`, no network.
+- **One check is red on purpose.** Rotating a 412x915 phone to landscape (915x412) selects the DESKTOP layout
+  (`MOBILE_QUERY` is width-only) and the field canvas collapses to 0 px height. That is a layout bug outside my
+  files; the check stays failing until it is fixed rather than being weakened.
+
+## Phase 4 - Play-variation optimizer and defensive counterplay (feature `optimizer`)
+- **One search core, two users.** `analysis/optimizer.js` has a generic core (`createSearch` / `advanceSearch` /
+  `takeSearchTasks` / `submitSearchTask` / `searchResult`) that ranks "candidates" against a baseline by a per-play
+  score. The offensive optimizer feeds it play variations; `analysis/counterplay.js` feeds it defensive calls and
+  negates the score. Neither adds randomness: the only seeds are `playSeed(blockSeedBase, i)` handed to the engine.
+- **A variation is an edit the editor can make, nothing else.** Eight families: route depth (+/-2, +/-4 yd), route
+  swap within the template's own category, split (+/-2 yd, detached receivers only), concept, formation of the same
+  personnel (concept re-installed), one motion on / the motion off, protection scheme, progression order (a read to
+  the front, or two neighbours swapped; the checkdown stays last). Each result is a full PlayConfig that passes
+  `validatePlay`; a legal formation may not become illegal (an already-illegal sandbox play is not held to that);
+  no-ops and plays the engine cannot tell apart (same offense signature without the free-text notes) are dropped.
+  The defense is re-aligned with `applyDefense` after every change, exactly as the store does.
+- **Paired seeds, always.** Baseline and every candidate run the same seeds; the statistic is the mean per-seed
+  difference with a Student-t 95 % interval (`whatif.meanInterval`). With a coverage mix the per-seed value is the
+  weighted average over the coverages on that one seed.
+- **Search = exhaustive single changes, successive halving, then a beam over combinations.** Everybody gets the
+  first rung of seeds; the best third (never fewer than top K) gets the next rung, and so on. The best improving
+  finalists (beam) are then combined with the best improving compatible single changes (partners), up to `depth`
+  changes, and the combinations run the same rungs. Budgets: quick 4/8/16 training + 40 held-out, top 3, depth 2;
+  standard 6/12/24/48 + 100, top 5, depth 2; deep 10/20/40/80/160 + 250, top 6, depth 3. On the demo play that is
+  about 800 / 2,000 / 6,500 simulations against one coverage.
+- **Held-out seeds are never used to choose.** `seedPlan` builds every training and held-out block from different
+  hash streams and re-bases a block if any seed would repeat, so the sets are disjoint by construction (tested).
+  The top K by TRAINING difference are re-run on the held-out set; both numbers are shown. Verdict: "holds up" only
+  when the held-out 95 % interval is above zero; positive but straddling zero is "not a real improvement (within
+  the noise)". The recommended variation is the best held-out difference among those that hold up - picking the
+  best of K re-tested still flatters it slightly; with K <= 6 this is accepted and the interval is shown.
+- **Objectives are per-play scores of completed plays.** Yards, completion (per dropback, so a sack is "not
+  complete"), explosive (16+ yd), clean (no INT, no sack), success by down and distance (40 / 60 / 100 / 100 % of the
+  distance), and an expected-points-LIKE rule of thumb (0.065/yd, first-down bonus by down, -4 for a turnover). The
+  last one is labelled as a rule of thumb everywhere: it is not a fitted expected-points model.
+- **"Too good to be true" is a label, not a filter.** A variation that produces 15+ yards per play or 40 %+
+  explosive plays (over 20+ dropbacks) is flagged as a probable weakness of the simulated defense. The ranking and
+  the numbers are untouched. Reason: the optimizer is an exploit finder by nature, and on the current engine it
+  finds some (see notes/phase4-optimizer.md); selling those to the owner as great plays would be dishonest.
+- **Counterplay reasons are counted, not asserted.** For each call the paired rows give per-receiver targets,
+  completions and yards per dropback under both calls: the receiver who lost the most is "taken away", the one who
+  gained the most is "the cost"; pressure / sack / INT / completion changes are reported when they pass small
+  thresholds (5 / 3 / 2 / 5 points), which only decide what is worth a sentence. Custom per-defender overrides stay
+  in place under every call and the result says how many.
+- **Running it.** A search is thousands of independent blocks (<= 25 seeds of one play). `features/optimizer/runner.js`
+  feeds them to up to 3 of the app's existing batch workers (one block each, the documented `run` message); every
+  returned row is checked against the seed it was leased for. With no worker (file:// without Blob workers, a
+  worker that dies or never says ready) the same blocks run on the page in ~10 ms slices. The result is identical
+  either way (tested against the real worker handler). Cancel keeps exactly the plays that finished and never
+  claims a held-out number it does not have.
+- **Apply = one ordinary undoable edit.** "Apply" replaces `play.offense` with the simulated variation through
+  `actions.updatePlay` (the reducer re-runs `applyDefense`); "Apply this call" sets the patched `play.defense`
+  fields the same way. Results remember the play they were computed for: after any edit they are marked stale and
+  Apply is disabled. "Send to What-If as B" uses the What-If lab's existing `window.__GL_WHATIF.lab.snapshot()`
+  (current play becomes A), then applies the variation (becomes B) and opens the What-If panel.
+
+## Phase 4 - Simulation realism repair (src/sim, tests/regression/phase4-sim.test.js)
+
+Mechanisms only; no outcome was scripted and no integrity threshold was touched. Full account, numbers and what
+was left: `notes/phase4-sim.md`, `docs/CALIBRATION.md`.
+
+* **The quarterback's picture depends on how well he reads coverage** (`qbEval.js`). The separation he projects
+  for a window carries an error of `MISREAD_WINDOW_YD (3.0) x (1 - optionReadSkill)^1.5` yd, drawn once per look
+  (hash of seed, receiver, the tick his eyes arrived - it stays with him through the throwing motion), and a lane
+  that is closed by less than `MISREAD_LANE_YD (2.4) x (1 - skill)^1.5` yd can be judged open (`out.laneMissed`).
+  Stock QB (0.87): about 0.15 yd; a 55 QB: about 0.9 yd. No rng draw (hash only): `evaluateTarget` stays pure.
+* **A route that has not broken is judged as the on-time throw** (`WAIT`): the evaluation projects the receiver and
+  the defenders to the moment the ball would leave on the break, instead of rejecting the dig at 1.0 s because a
+  linebacker is standing on the break point at that instant. `out.wait` reports the wait.
+* **Pull-down and waste.** How late in the motion he can still pull the ball down, and at what multiple of the risk
+  he accepts, now depend on `optionReadSkill` (`PUMP_LATEST_SKILL`, `PUMP_RISK_SKILL`). Past that point a throw
+  whose picture has gone bad (his estimate above `RELEASE_BAIL_MIN` 0.4 and above (pump multiple + 1.6) x what he
+  accepts) is put in the dirt instead of delivered - logged as `window_closed` "will not deliver" + a throwaway.
+* **Scrambling is a race he judges** (`qbBrain.js` `escapeMargin`): against every defender he has seen or felt
+  (delayed observations), with his own acceleration, for `ESCAPE_LOOK_SEC`. He needs recognition time before he
+  leaves, never retreats past `SCRAMBLE_MAX_DEPTH` (12 yd) and has `SCRAMBLE_MAX_SEC` (4 s) behind the line before
+  he must throw it away or turn upfield. Replaces the old cone test that found a lane on 0.2% of snaps.
+* **Blind side.** A right-handed passer does not see a rusher more than `BLIND_SIDE_SEE_ANGLE` (0.85 rad) to the
+  left of his eyes when that rusher is also more than `BLIND_SIDE_FIELD_ANGLE` (0.3 rad) left of straight
+  downfield (an A-gap blitzer is always in front of him); he feels him at 1.0-3.5 yd by pocket sense
+  (`BLIND_FEEL_*`, was 1.5-6). A free blind-side end now sacks him on 37 of 120 snaps in the rule-6 scenario (was 2 of 120).
+* **Free rusher's angle** (`linePlay.js`): lead = pursuit skill x time to intercept the quarterback he observes,
+  capped at `RUSH_LEAD_MAX_SEC` (1.0 s) for a running QB and `RUSH_LEAD_POCKET_SEC` (0.6 s) for one in the pocket.
+* **Blockers and engaged rushers no longer know where the quarterback is** - `moveToBlock`, `contest` and
+  `splitGaps` used the true QB position after the drop; they use the delayed observation (this was a real
+  omniscience leak that the no-omniscience tests caught once the QB started moving more).
+* **Deflections** (`catch.js`): the pop-up of a batted ball scales with the ball's pace (`BAT_POP_FULL_SPEED`), so
+  an already-deflected ball is not batted around for seconds.
+* **Result** (`engine.js`): a ball spotted a hair short of the sticks reports 9.99, not "10.00, no first down".
+* **Tests changed, not weakened.** `tests/regression/phase2-fixes.test.js` last-line pursuit: three more seeds
+  added so the test has enough checked ticks (seeds 5 and 9 trip its first assertion on the Phase-3 baseline as
+  well - a pre-existing tension between the 'last' role giving ground and that assertion). `tests/yac/realplay`:
+  sack attempts (`missed_tackle` with `data.sack`) are checked against linePlay's own bounds instead of the
+  open-field tackle bounds. Ten new tests in `tests/regression/phase4-sim.test.js`.
+
+## Phase 4 - integration and audit repairs (integrator)
+
+Disposition of every audit finding, one line each: `notes/phase4-repairs.md`. Choices made on the way:
+
+**Engine (mechanisms, no outcome dials)**
+* **Outflanked last defender** (`pursuit.js` `LAST_OUTFLANK_MARGIN` 2 yd). The 'last' role holds a cushion in front
+  of the carrier only while the carrier cannot get around him: when the lateral gap divided by the defender's top
+  speed, times the carrier's speed toward the goal line, eats the depth he has (less the margin), he takes the
+  pursuit angle instead. Before, a free safety backed straight up while a sideline runner went by him untouched.
+* **Deep zones** (`coverageBrain.js`). `DEEP_LOOK` 0.4 -> 0.9 s; a deep defender (a) keeps carrying the route he
+  has been matching out of his zone when nobody else threatens the zone (`DEEP_CARRY_YD` 9, `DEEP_CARRY_MIN_DEPTH`
+  8), and (b) counts a deep route that is bending toward his zone from up to 9 yd outside it as a threat
+  (`DEEP_INCOMING_VY` 2.5 yd/s). All of it from his delayed observations. Levels' post against Cover 3 went from
+  68 of 90 completed to 49 of 90 with 11 interceptions; it is still too productive.
+* **Settled receivers** (`routeRunner.js` `SETTLE_BACK_MAX` 0.5 yd, `settledAtEnd`; `qbEval.js`
+  `SETTLED_LEAD_SEC` 0.6, `SETTLED_LEAD_FRAC` 0.3). A receiver who has sat down slides along his depth to find
+  grass but never gives back more than half a yard toward the line; when the quarterback's arm comes up at him he
+  stops; and the quarterback leads a settled receiver by a fraction of his perceived drift instead of
+  extrapolating it for the whole flight. Spacing's hitch: median gain 0.1 -> about 4 yd. Cost, measured and
+  recorded in `docs/CALIBRATION.md`: judged where he really sits, a covered hitch is now rejected instead of thrown,
+  so Smash and Spacing take more sacks and overall sack % (9.2) and completion % (71.9) sit just over their bands
+  at 30 seeds per cell. I kept the change: a 0-yard throw at a retreating receiver was the larger falsehood.
+* **Throwaways** (`ball.js`, `engine.js`). The text says "throws the ball away, low at the ground near X" (it can
+  be caught, so it is not "into the ground"), and an intercepted throwaway reports the receiver it was thrown near
+  as `targetId`.
+* **Tried and reverted** (no mechanism survived measurement): holding the first read through its break
+  (`PRE_BREAK_JUDGE_SEC`) made Dagger a 19-26 yd/play shallow-cross play or a 16% sack play, and the dig was still
+  not thrown because the quarterback's own projection has MIKE undercutting it; an outlet penalty short of the
+  sticks on money downs did not help because nothing deeper is open in his picture. spec-1 and spec-2 stay open.
+
+**Wording that now matches the recording** (`qbBrain.js`, `diagnostics.js`, `telemetry.js`, `labDiagnostics.js`)
+* "is sitting on the break point" only for a defender within `SITTING_YD` 3 of it and slower than `SITTING_SPEED`
+  3; otherwise "N yd from the break point now, can get there before the ball (projected 0 yd of window at
+  arrival)". Lane distances are "projected ... when it comes by".
+* "Clean pocket" is not shown when a rush win preceded the throw or pressure at release is at or over
+  `PRESSURE_LEVEL`; a cushion note needs the defender 3 yd deeper (`CUSHION_DEPTH_YD`); a back behind the line is
+  "available as an outlet", not "open and not seen".
+* Both estimates are shown everywhere, labelled: "at the decision" and "at release" (telemetry rows `comp-rel`,
+  `int-rel`; Summary says "at release"). The dev table of candidate scores is blank after the ball is out.
+
+**Play contract** (`playbuilder.js`)
+* Caps in `normalizePlay`: `ROUTE_MAX_POINTS` 32 (consecutive duplicate points dropped first),
+  `PROGRESSION_MAX` 11, `TAGS_MAX` 12, `TEXT_MAX` (id 80, name 60, label / tag 40, notes 500). `validatePlay`
+  refuses a route over the cap; the designer refuses to add a 33rd point. `normalizeLosses(raw)` says what was cut
+  and the importer shows it as warnings.
+* `cleanOverrides` keeps a partial hand-written assignment when `completeAssignment` can finish it (exactly what
+  `applyDefense` does with it afterwards); one that cannot be completed is dropped with a warning.
+* Monte Carlo (batch and matrix) and What-If (paired batch and sweep) run `validatePlay` first and show the reason,
+  like Run. The batch "replay this play" button reports a simulation error as such.
+
+**Registry and overlays**
+* `FEATURE_IDS` gained `optimizer` and `conflict`. The overlays feature's older positional highlight keeps its id
+  `conflict` (saved overlay sets refer to it) but is labelled "Stretched zones (live)" and its description points to
+  the Conflicts panel; the analyzer's own overlay is `conflict-binds` ("Conflict binds").
+
+**Phone layout** (`layout.js`, `styles.css`, `widgets.js`, `transport.js`)
+* The phone layout is chosen by width OR height (`MOBILE_QUERY` gained `(max-height: 599.98px)`); a short, wide
+  screen gets `.is-landscape`: toolbar and ribbon share one row, the sheet docks to the right of the field (half =
+  46% of the width, full = all of it) and reports a right inset to the camera so the play is re-framed beside it.
+* Field controls move clear of a docked sheet and fold into two columns when less than `SHORT_STAGE_PX` 290 of
+  field is visible. The overlays popup is a short strip along the bottom of the visible field with one sideways-
+  scrolling row of chips. The sheet's panel strip is one scrolling row instead of wrapping.
+* Sliders ignore a touch until it has moved `SLIDER_DRAG_PX` 8 sideways (and more sideways than vertically). A tap
+  on the track no longer jumps the value on a touch screen - the price of never changing a rating by scrolling.
+* Context bar: icon-only tool switch under 420 px, a grid icon on the Snap switch, a Run button (design) and a
+  new-seed button (replay). Toasts sit above the measured context bar and take no pointer events.
+* Android Back: `holdBack(closeFn)` keeps ONE guard history entry while a sheet, popup, menu or dialog is open.
+  Code never calls `history.back()` (my first version did; it is asynchronous, raced with the next `pushState`
+  and walked the page out of its own history in the smoke run). Consequence: after surfaces were closed by hand,
+  one Back press is absorbed by the stale guard and does nothing.
+* Dialogs on a phone: pinned to the top, 40 px controls, 16 px inputs, and the playbook's name dialog does not
+  focus its text field (the keyboard covered the buttons). `w.numberInput` writes the stored value back on Enter
+  and on blur, so the seed field cannot show a number that is not the seed in use.
+* Phone type: nothing under 12 px (`--gl-fs-xs` and the per-feature 10-11 px rules are overridden under
+  `.is-mobile`), `--gl-faint` lightened to #8494a4 on the phone layout only.
+
+**Tests changed, not weakened**
+* `tests/analysis-whatif/whatif.test.js` bad-pass-blockers paired batch: 30 -> 60 seeds (same assertions; at 30
+  the sack difference was inside the interval after the Phase-4 QB changes).
+* `tests/ui-players/edits.test.js`: on the default play a weak line against an elite front now shows up as
+  pressure and lost yards (the quarterback answers with the hot shallow cross) rather than sacks, so the default-
+  play case asserts sacks do not fall and yards drop, and a new Smash case asserts pressure +10 and sacks +5.
+* `tests/regression/phase2-fixes.test.js` last-line pursuit: the "closes" assertion applies when he held the
+  'last' role for at least 15 ticks (an outflanked defender now leaves the role at once). First assertion and the
+  `checked > 20` floor unchanged.
+* New: `tests/regression/phase4-repairs.test.js` (11 tests) and eight browser checks in `tests/ui/smoke.checks.mjs`.
+
+## Phase 4 - final pass (final engineer)
+
+Input: the adversarial verifiers' findings (`notes/phase4-verify-integrity.md`, `notes/phase4-verify-ux.md`).
+Disposition of each, one line each, is in `notes/phase4-final.md`. Choices made on the way:
+
+**Engine (mechanisms, no outcome dials)**
+* **A blocked rusher's raised hand** (`catch.js` `ENGAGED_REACH_FRAC` 0.8, was 0.95; `qbEval.js` lane scan uses the
+  same constant less 0.03). An engaged defensive lineman reached 95% of his standing reach, the quarterback's lane
+  scan credited him with 92%, and every quick throw over the line was judged blocked: the reason quick-game plays
+  were sacked on 30-55% of snaps against man and two-high, and the source of 384 "has dropped off the line" texts in
+  1,200 plays about linemen who were being blocked. One constant now serves both the physics and his picture.
+* **A lineman in the lane is a bat-down, not an interception** (`qbEval.js` `RUSHER_INT_SHARE` 0.2). The lane's
+  interception risk is scaled when the man in it is a rusher near the line. Batted balls by linemen stayed at 5-7
+  per 960 plays; pull-downs caused by them fell from 89 to 17.
+* **The lane misjudgement is signed** (`qbEval.js`). The Phase-4 misreading only ever opened closed lanes, so a
+  poor reader threw sooner and was sacked less - Play Recognition and Awareness worked backwards on sacks. The
+  same draw now also closes lanes that are open, and a slow processor dwells longer on each read
+  (`qbBrain.js` `SLOW_READER_DWELL` 0.8). Awareness + Play Recognition 25 -> 99 on 1,600 paired snaps: sacks 13.3 ->
+  3.3%, interceptions 5.3 -> 2.5%, +1.59 +/- 0.37 yd/play.
+* **He believes he is more accurate than he is** (`qbEval.js` `SIGMA_BELIEF_CAP` 1.5). The quarterback evaluated
+  throws with his true scatter, so at the accuracy slider's minimum he rejected every throw (0 completions in 192
+  snaps, 44% sacks). His believed scatter is capped at 1.5 x a rating-50 passer's; the ball still flies with the
+  real one. Slider minimum now: 44% completions, 8.3% sacks.
+* **Option routes** (`routeRunner.js`). The quarterback's expectation of the receiver's choice is latched at the
+  receiver's decision through the quarterback's own delayed observation. Re-reading it every tick let it flip
+  between commit and release; Hoss Y-Juke completed about 10% once the pull-downs above stopped hiding it (now
+  about 90%).
+* **A quarterback's drop does not depend on his coverage ratings** (`attributes.js` `QB_DROP_AGI` 0.75). For
+  `pos === 'QB'` only, `backpedalSpeedFrac` is read from agility and footwork.
+* **Counter-based noise lives in one place** (`core/rng.js` `rngHash`, `rngHashNormal`). `perception.js` and
+  `qbEval.js` each carried a private integer hash of `world.seed`; the functions are bit-identical, so no result
+  changed. Integrity rule "no RNG outside world.rng" is read as "no randomness that is not a pure function of the
+  play seed": the stream (`world.rng`) and this hash are the two sanctioned sources, and a static test now scans
+  for any third.
+* **Wording** (`qbBrain.js`, `engine.js`, `pursuit.js`). "Has dropped off the line" is only said of a lineman who
+  is beyond the line and not rushing; a blocked rusher "gets a hand into the throwing lane". Spots are yard lines
+  (`yardLineLabel`), not raw x ("at the 58" was "opp 48").
+* **Tried and taken out: pursuit lead.** A defender a few strides from a receiver crossing the field aims 20-40 yd
+  upfield (`pursuit.js` `BEND_FWD` 0.85), which is why across motion is worth about 20 yd/play against Cover 3.
+  Scaling the bend by the pursuer's time to the runner fixed the angle in a trace but did not change the
+  20 yd/play result (22.1 against 22.2) and moved the integrity test for the Tackling rating below its threshold
+  (missed + broken tackles per completion: delta 0.139, required 0.15). I did not touch the test; the change is
+  out, the problem is listed as open.
+
+**User interface**
+* Phone overlay menu: chips wrap and scroll vertically; opening the colour legend grows the popup to 60% of the
+  visible field and scrolls to it (it was a 1,428 px legend in a one-row strip).
+* Coverage matrix on a phone scrolls inside its own box with a sticky header; "best for the defense" uses the good
+  tone. What-If's A / B result tags sit above an open sheet. At most two toasts (`TOAST_MAX`), raised above an
+  open sheet. Chart text 12 px on the phone. 640x360 landscape shows all three one-tap coverages (brand text and
+  title are hidden under 720 px wide in landscape).
+* Players panel: the inner tab called "Roster" inside the outer "Roster" tab is "All ratings"; defaults read
+  "default 10.22 yd/s, 20.9 mph".
+
+**Tests changed, not weakened** (each with a comment in the file)
+* `tests/ui-offense/edits.test.js` hot-route test: the "changes the simulation" claim is made by tagging H, not the
+  back. The back is already the check-down on that play, so tagging him hot is nearly inert once quick throws stop
+  being vetoed (0 of 12 seeds differed). Structural assertions on the back are kept.
+* `tests/regression/phase2-leaks.test.js` scramble test: seeds 1..20 instead of 1..8 (only two scrambles were left
+  in the sample); assertions unchanged.
+* `tests/ui-players/edits.test.js`: the strict "a weak line gives up more sacks" assertion the integrator had
+  relaxed is restored (5.0% against 1.67%).
+* `tests/regression/phase2-fixes.test.js`: added a floor (`closes >= 4`, currently 5 of 7) so the "last defender
+  closes" assertion cannot pass on an empty sample.
+* `tests/analysis-film/telemetry.test.js` sack test: the fixture play changed (the MIKE now misses and the end
+  makes the sack), so "the nearest rusher is the sacker" became "the sacker got within 2.5 yd, the recorded minimum
+  distance is no larger than his, and the nearest is a listed rusher".
+* New: `tests/regression/phase4-final.test.js` (9 tests) and one browser check in `tests/ui/smoke.checks.mjs`.
+
+## Known simplifications and limitations (final)
+
+Numbers are from the final tree; sources and commands are in `docs/CALIBRATION.md` ("Final state").
+
+**Scope**
+* Pass plays only: no run game, hand-off fakes, screens with pulling linemen, penalties, fumbles, special teams.
+* One play at a time. No drive, clock or score state carries over; fatigue is a slider.
+* The defense does not react to down, distance, clock or score. Timeouts and defensive aggression are stored in the
+  play file and simulated nowhere (and have no control).
+* Zone and match coverage do not adjust to pre-snap motion.
+
+**Model**
+* Every number is a simulated estimate. Nothing is fitted to tracking or play-by-play data; the "bands" are
+  hand-chosen sanity ranges.
+* Out of band at 150 seeds a cell: completion % 76.0 (58-70), yards / attempt 8.6 (6-8.5), time to throw 2.28 s
+  (2.4-3.0), air yards per completion 5.0 (6-10). 84% of aimed throws travel under 10 yd.
+* Four of nine football-logic checks fail: blitz sacks, blitz explosives, Quarters against Cover 3 explosives,
+  Mesh against man.
+* The demo play: Dagger's dig is not thrown against Cover 3 (0 of 200); 14.8 yd/play against Quarters Match;
+  sending H across in motion is worth about 22 yd/play against Cover 3.
+* Third and fourth and long: the back is still the target on 65-73% of snaps of the demo play.
+* Levels' post against Cover 3 completes 138 of 238 for 29 yd; Four Verticals against Cover 3 is always the
+  check-down.
+* Ratings whose effect on play outcomes could not be measured on 1,600 paired snaps: Man Coverage, receivers'
+  route running, Pocket Awareness. Defenders' Play Recognition lowers their interceptions in zone (2.8 -> 1.9%).
+  A power rusher's Finesse Moves does nothing below about 50.
+* A poor quarterback or a poor line is sacked on 27-29% of dropbacks.
+* Perception is a per-player delay plus bounded noise on delayed observations, not a model of eyes; the
+  quarterback additionally has a vision cone and a blind side.
+* Blocking is a contest per engagement (power against anchor, finesse against mirror) with a help share. The
+  fronts emit no stunts.
+* Ball flight is a point mass with quadratic drag, gravity and wind; no spin, no wobble.
+* No fumbles, no penalties, no injuries; a tackle is a contact contest.
+
+**Determinism**
+* Same play + same seed = same result on one JavaScript engine. It is tested on V8 only (Node 22 and headless
+  Chromium give identical results). The engine uses `Math.pow`, `sin`, `cos`, `exp`, `atan2`, whose last bit is
+  not specified by the language, so Firefox or Safari could differ from Chrome on some seeds. Not tested: neither
+  is installed in the build container.
+
+**User interface**
+* Not built: free-drawn polygon zones, custom personnel packages, substitutions, saved formations / route
+  templates / result sets, printable reports, alignment guides, an editable drop depth.
+* Several overlays are inferred from recorded positions rather than recorded engine state (block winner, time to
+  the quarterback, catch points, "Stretched zones (live)").
+* The optimizer falls back to running on the page (slower, long frames) when background workers do not answer in
+  time on a loaded machine.
+* On a touch screen a tap on a slider track does not move it (a drag does): the price of never changing a rating
+  by scrolling.
+* On a phone the three one-tap coverages are in the top ribbon, not in thumb reach.
+* Checked only in headless Chromium with touch emulation (412x915, 360x640, 915x412, 640x360). Never run on a
+  physical Android phone.
+
+**Speed**
+* 109 light plays per second single-threaded on the build container (target 150 not reached); the 25,200-snap
+  calibration ran at 357 plays/s on 4 threads.

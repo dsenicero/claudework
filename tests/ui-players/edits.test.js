@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ATTR_KEYS, ARCHETYPES, derive, makeAttrs, makeBody } from '../../src/core/attributes.js';
-import { defaultPlay, clonePlay, validatePlay } from '../../src/offense/playbuilder.js';
+import { defaultPlay, buildPlay, clonePlay, validatePlay } from '../../src/offense/playbuilder.js';
 import { runBatchSync } from '../../src/analysis/montecarlo.js';
 import { createStore } from '../../src/ui/store.js';
 import {
@@ -372,7 +372,19 @@ test('edits change a seeded simulation outcome distribution (same seeds, differe
   applyTier(line, groupIds(line, 'DL'), 'elite');
   const l = run(line).stats;
   assert.ok(l.pressurePct > baseRun.stats.pressurePct + 10, `pressure ${l.pressurePct} vs ${baseRun.stats.pressurePct}`);
+  // (Phase 4: the integration pass had relaxed this to >= because the Dagger quarterback answered that rush with a hot
+  //  throw; the final pass restored the strict > - it holds again (5.0% vs 1.7% on these seeds) - and kept the yards
+  //  assertion and the Smash case it added.)
   assert.ok(l.sackPct > baseRun.stats.sackPct, `sacks ${l.sackPct} vs ${baseRun.stats.sackPct}`);
+  assert.ok(l.yardsPerPlay < baseRun.stats.yardsPerPlay - 1, `yards ${l.yardsPerPlay} vs ${baseRun.stats.yardsPerPlay}`);
+  const slow = buildPlay({ conceptId: 'smash' });
+  const slowLine = clonePlay(slow);
+  applyTier(slowLine, groupIds(slowLine, 'OL'), 'backup');
+  applyTier(slowLine, groupIds(slowLine, 'DL'), 'elite');
+  const s0 = run(slow).stats;
+  const s1 = run(slowLine).stats;
+  assert.ok(s1.pressurePct > s0.pressurePct + 10, `smash pressure ${s1.pressurePct} vs ${s0.pressurePct}`);
+  assert.ok(s1.sackPct > s0.sackPct + 5, `smash sacks ${s1.sackPct} vs ${s0.sackPct}`);
 
   // 4. single-player slider edits: a quarterback who cannot throw accurately completes fewer passes
   const qb = clonePlay(base);

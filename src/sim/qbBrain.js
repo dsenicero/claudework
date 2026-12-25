@@ -85,6 +85,17 @@ export const RUSH_SEE_ANGLE = 1.3;
 /** ... but only this far (rad) on his BLIND side: he stands side-on to throw (right-handed: his back is to his left),
  * so a rusher coming round that edge is out of his picture much sooner than one off his front shoulder. */
 export const BLIND_SIDE_SEE_ANGLE = 0.85;
+/** The blind side starts this far (rad) to the left of straight downfield: a rusher coming up the middle is in
+ * front of him wherever his eyes are (inside RUSH_SEE_ANGLE of them). */
+export const BLIND_SIDE_FIELD_ANGLE = 0.3;
+
+// Does he SEE a defender `off` rad from his eyes (+ = to his left), who stands (dx, dy) from him in the field frame
+// (+x downfield, +y to his left)?
+function inSight(off, dx, dy) {
+  if (off < -RUSH_SEE_ANGLE || off > RUSH_SEE_ANGLE) return false;
+  if (off <= BLIND_SIDE_SEE_ANGLE) return true;
+  return Math.atan2(dy, dx) <= BLIND_SIDE_FIELD_ANGLE;
+}
 /** Felt pressure ramps from 0 at this distance (yd) to 1 at the near distance. */
 export const FEEL_FAR = 7;
 export const FEEL_NEAR = 1.5;
@@ -733,7 +744,7 @@ function feelPressure(world) {
     let off = Math.atan2(dy, dx) - look;
     while (off > Math.PI) off -= 2 * Math.PI;
     while (off < -Math.PI) off += 2 * Math.PI;
-    const visible = off <= BLIND_SIDE_SEE_ANGLE && off >= -RUSH_SEE_ANGLE; // (+off = to his left)
+    const visible = inSight(off, dx, dy);
     if (!visible && dist > feelRange) continue; // blind side: he does not know yet
     const dull = visible ? 1 : 0.6 + 0.4 * sense;
     if (flags & FLAG_ENGAGED) {
@@ -1014,6 +1025,10 @@ function startRead(world, pos, why) {
   });
 }
 
+/** A defender is "sitting on" a break point only inside this distance (yd) of it and below this speed (yd/s). */
+export const SITTING_YD = 3;
+export const SITTING_SPEED = 3;
+
 function rejectText(world, e, k) {
   const players = world.players;
   const who = recvLabel(world, e.receiverIdx, k);
@@ -1028,16 +1043,31 @@ function rejectText(world, e, k) {
     // not from his position label: a zone-blitz end who dropped into the hook is a coverage player
     const qp = players[world.qb.idx];
     seeDefender(world, e.laneDefenderIdx, KEY);
+    // (a man on the offence's side of the line is in the rush whether he is running free or stood up by a blocker;
+    // a blocked one has no velocity toward the passer, which used to get him described as having "dropped off")
+    const backfield = KEY.x < world.losX + 0.5;
+    const tiedUp = (observeFlags(world, qp.idx, e.laneDefenderIdx) & FLAG_ENGAGED) !== 0;
     const coming = KEY.x < world.losX + 1 && KEY.vx * (qp.x - KEY.x) + KEY.vy * (qp.y - KEY.y) > 0;
-    if (coming) return `Rusher ${b.id} is in the throwing lane to ${who} with his hands up`;
+    if (tiedUp && (backfield || coming)) return `Rusher ${b.id}, tied up with a blocker, gets a hand into the throwing lane to ${who}`;
+    if (coming || backfield) return `Rusher ${b.id} is in the throwing lane to ${who} with his hands up`;
     const under = KEY.x < e.catchX - 3 ? 'Underneath ' : '';
     const label = defLabel(b);
     const dropped = b.pos === 'DE' || b.pos === 'DT' ? ' has dropped off the line and' : '';
-    const off = typeof e.laneClearance === 'number' && e.laneClearance < 50 ? `, ${r1(e.laneClearance)} yd off the ball's path` : '';
+    const off = typeof e.laneClearance === 'number' && e.laneClearance < 50 ? `, projected ${r1(e.laneClearance)} yd off the ball's path when it comes by` : '';
     return `${under}${under ? label : label.charAt(0).toUpperCase() + label.slice(1)}${dropped} occupies the throwing lane to ${who}${off} (${r1(e.sep)} yd of separation is not enough)`;
   }
   if (has('pre_break')) {
-    const sitting = arr && e.projSep < e.needSep ? ` and ${defLabel(arr)} is sitting on the break point (${r1(e.projSep)} yd at arrival)` : '';
+    // Worded from what he sees NOW plus what he projects: "sitting on the break point" only for a defender who is
+    // within SITTING_YD of it and nearly still; anybody further away "can get there" (with his present distance).
+    let sitting = '';
+    if (arr && e.projSep < e.needSep) {
+      seeDefender(world, e.arrivalDefenderIdx, KEY);
+      const away = Math.hypot(KEY.x - e.catchX, KEY.y - e.catchY);
+      const slow = KEY.vx * KEY.vx + KEY.vy * KEY.vy < SITTING_SPEED * SITTING_SPEED;
+      sitting = away <= SITTING_YD && slow
+        ? ` and ${defLabel(arr)} is sitting on the break point (${r1(away)} yd from it now, ${r1(e.projSep)} yd projected at arrival)`
+        : ` and ${defLabel(arr)}, ${r1(away)} yd from the break point now, can get there before the ball (projected ${r1(e.projSep)} yd of window at arrival)`;
+    }
     return `${who} has not broken yet (${r1(Math.max(0, e.breakIn))}s to the break)${sitting}`;
   }
   if (has('closing_defender') && arr) return `${defLabel(arr)} is driving on ${who} at ${r1(e.closingSpeed)} yd/s: ${r1(e.projSep)} yd of window at arrival`;
@@ -1160,8 +1190,17 @@ function commit(world, e, how) {
 export const THROWAWAY_TIME_FRAC = 1.05;
 /** Early in the motion he pulls the ball down when his own interception estimate has grown past this multiple of what he accepts. */
 export const PUMP_RISK_MUL = 2;
+/** Extra time on every read for a quarterback who reads coverage poorly: x (1 + this x (1 - optionReadSkill)^1.5). */
+export const SLOW_READER_DWELL = 0.8;
 /** ... while at least this share of the throwing motion is still to come (after that the arm is coming through). */
 export const PUMP_LATEST_FRAC = 0.35;
+/** ... both at a 0.55 reader (d.optionReadSkill); per unit of skill above that he can hold it this much later in the motion ... */
+export const PUMP_LATEST_SKILL = 0.5;
+/** ... and reacts at a multiple this much lower. */
+export const PUMP_RISK_SKILL = 1.0;
+/** As the ball comes out he wastes it when his estimate is past this absolute risk AND past (pump multiple + RELEASE_BAIL_EXTRA) x what he accepts. */
+export const RELEASE_BAIL_MIN = 0.4;
+export const RELEASE_BAIL_EXTRA = 1.6;
 export const THROWAWAY_MAX_DIST = 27;
 /** How far out of bounds he aims (yd). */
 export const THROWAWAY_OUT_YD = 2.5;
@@ -1315,6 +1354,30 @@ function release(world) {
     data.atRelease = true;
     q.lastEval = data;
     if (q.reads.length > 0) q.reads[q.reads.length - 1].atRelease = { compProb: data.compProb, intRisk: data.intRisk, projSep: data.projSep, throwType: data.throwType };
+    // Too late to pull it down, not too late to waste it: when the picture he sees as the ball comes out says the
+    // throw has gone bad (his own estimate past RELEASE_BAIL_MIN and past the multiple of what he accepts that
+    // makes him pump earlier in the motion, + RELEASE_BAIL_EXTRA), he puts it in the dirt / out of play instead of
+    // delivering it. How sharply he sees that is the same processing skill as the pump.
+    const proc = clamp01(num(p.d.optionReadSkill, 0.5));
+    const bailAt = Math.max(RELEASE_BAIL_MIN, (PUMP_RISK_MUL + PUMP_RISK_SKILL * (0.55 - proc) + RELEASE_BAIL_EXTRA) * e.maxInt);
+    if (e.intRisk > bailAt && planThrowaway(world, TA)) {
+      emit(world, 'window_closed', {
+        actor: p,
+        target: world.players[e.receiverIdx],
+        text: `${p.id} will not deliver it: the throw to ${recvLabel(world, e.receiverIdx, q.readIdx)} has gone bad as his arm comes through (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%) - he wastes the ball.`,
+        data,
+      });
+      q.throwaway = true;
+      world.stats.estCompletionProb = 0;
+      world.stats.estInterceptionProb = 0;
+      throwBall(world, { targetIdx: -1, aimX: TA.x, aimY: TA.y, aimZ: TA.z, type: 'bullet', throwaway: true, ground: TA.ground, nearIdx: TA.nearIdx });
+      q.windup = 0;
+      q.committed = false;
+      q.thrown = true;
+      q.mode = 'done';
+      p.state = 'qb_set';
+      return;
+    }
     // The aim point (catch point + placement), type and clearance are his; the execution ERROR is ball.js's
     // (derived sigmas x pressure x platform, which it measures from his own motion at the release).
     SPEC.targetIdx = q.targetIdx;
@@ -1382,7 +1445,10 @@ function workRead(world) {
   const e = evaluateTarget(world, idx, EV, OPTS);
   const dwell = (world.tick - q.readReadyTick) * DT;
   const kindMul = entry.kind === 'alert' ? 0.6 : entry.kind === 'checkdown' ? 0.7 : 1;
-  const need = p.d.readTime * kindMul * cm * (q.cycle >= 1 ? 0.7 : 1);
+  // (a quarterback who reads coverage poorly needs longer on each receiver before he trusts what he sees: the same
+  // (1 - optionReadSkill)^1.5 that sizes his misjudgements stretches the look by up to SLOW_READER_DWELL)
+  const slowRead = 1 - clamp01(num(p.d.optionReadSkill, 0.5));
+  const need = p.d.readTime * kindMul * cm * (q.cycle >= 1 ? 0.7 : 1) * (1 + SLOW_READER_DWELL * slowRead * Math.sqrt(slowRead));
   if (!e.preBreak && q.postBreakTick < 0) q.postBreakTick = world.tick;
 
   // Window transitions on the read he is looking at.
@@ -1674,7 +1740,7 @@ function loadEscapePicture(world) {
     let off = Math.atan2(dy, dx) - look;
     while (off > Math.PI) off -= 2 * Math.PI;
     while (off < -Math.PI) off += 2 * Math.PI;
-    if ((off > BLIND_SIDE_SEE_ANGLE || off < -RUSH_SEE_ANGLE) && d2 > feelRange * feelRange) continue;
+    if (!inSight(off, dx, dy) && d2 > feelRange * feelRange) continue;
     const k = ESC_N++;
     ESC_X[k] = KEY.x;
     ESC_Y[k] = KEY.y;
@@ -1978,7 +2044,12 @@ export function update(world) {
       q.lookX = OBS.x;
       q.lookY = OBS.y;
       // Pump / pull-down: the lane he committed to got jumped early in the motion. Once per play.
-      if (!q.hot && !q.scramble && q.aborts < 1 && q.windup > PUMP_LATEST_FRAC * q.windupTotal && !q.commitBlocked && world.tick % 3 === 0) {
+      // (how late in the motion he can still hold it, and how sharply he sees the danger grow, is processing:
+      // d.optionReadSkill - a poor reader is committed to the throw almost as soon as his arm starts)
+      const proc = clamp01(num(p.d.optionReadSkill, 0.5));
+      const latest = PUMP_LATEST_FRAC + PUMP_LATEST_SKILL * (0.55 - proc);
+      const riskMul = PUMP_RISK_MUL + PUMP_RISK_SKILL * (0.55 - proc);
+      if (!q.hot && !q.scramble && q.aborts < 1 && q.windup > latest * q.windupTotal && !q.commitBlocked && world.tick % 3 === 0) {
         OPTS.windup = q.windup;
         OPTS.hurry = 0;
         const e = evaluateTarget(world, q.targetIdx, EV, OPTS);
@@ -1987,7 +2058,7 @@ export function update(world) {
         const jumped = e.laneBlocked && e.laneDefenderIdx >= 0;
         const floated = !jumped && e.clearDist > 0;
         // ... or a defender he can see is driving on the throw (they read the wind-up too): the same estimate
-        if (e.intRisk > PUMP_RISK_MUL * e.maxInt) {
+        if (e.intRisk > riskMul * e.maxInt) {
           q.aborts++;
           q.committed = false;
           q.windup = 0;
@@ -2001,7 +2072,9 @@ export function update(world) {
             actor: p,
             target: world.players[e.receiverIdx],
             text: jumped
-              ? `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world, e.receiverIdx, k)}.`
+              ? (observeFlags(world, p.idx, e.laneDefenderIdx) & FLAG_ENGAGED) !== 0
+                ? `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])}, tied up with a blocker, has a hand up in the lane to ${recvLabel(world, e.receiverIdx, k)}.`
+                : `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world, e.receiverIdx, k)}.`
               : floated
                 ? `${p.id} pulls the ball down: a defender has stepped into the lane to ${recvLabel(world, e.receiverIdx, k)} and the ball over him would hang too long.`
                 : `${p.id} pulls the ball down: the throw to ${recvLabel(world, e.receiverIdx, k)} is being driven on (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%).`,

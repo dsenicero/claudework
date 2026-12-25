@@ -105,7 +105,13 @@ const PEDAL_MIN_GAP = 3.0; // ... down to this much (yd)
 const JAM_BASE = 0.3;
 const JAM_SKILL = 0.55;
 const OVER_TOP = 3.0; // deep zone cushion over the deepest threat (plus up to 2.5 yd for a poor zone defender)
-const DEEP_LOOK = 0.4; // s of projection of a vertical threat
+const DEEP_LOOK = 0.9; // s of projection of a vertical threat (about what a backpedalling deep defender needs to turn and run with him)
+/** Yards past the edge of his deep zone a defender stays on top of the vertical route he was carrying when nobody else threatens the zone. */
+export const DEEP_CARRY_YD = 9;
+/** ... once that route is at least this deep (yd). */
+export const DEEP_CARRY_MIN_DEPTH = 8;
+/** Lateral speed (yd/s) toward his zone at which a deep route just outside it counts as coming into it. */
+export const DEEP_INCOMING_VY = 2.5;
 const UNDER_MARGIN = 2.5; // an underneath defender relates to threats this far outside his rectangle
 const MAX_SINK = 2.5; // yd past his landmark an underneath defender will sink under a route behind him
 const PASS_MIN_TICKS = 15; // he must have related to a receiver this long before "passing" him is an exchange
@@ -413,7 +419,7 @@ function zoneReadSec(p, z) {
 }
 
 // Deep zone: stay over the top of the deepest threat; split two verticals; cushion to the nearest when empty.
-function deepTarget(world, p, z, lmX, lmY, zs) {
+function deepTarget(world, p, z, lmX, lmY, zs, carryIdx) {
   const losX = world.losX;
   const y0 = world.ballY + z.y0;
   const y1 = world.ballY + z.y1;
@@ -423,6 +429,7 @@ function deepTarget(world, p, z, lmX, lmY, zs) {
   let secondX = -Infinity;
   let near = -1;
   let nearD = Infinity;
+  let carry = -1;
   for (let k = 0; k < TH.n; k++) {
     const bx = TH.x[k];
     const by = TH.y[k];
@@ -430,7 +437,12 @@ function deepTarget(world, p, z, lmX, lmY, zs) {
     const depth = bx - losX;
     const proj = bx + vx * DEEP_LOOK;
     const inLat = by >= y0 - 2 && by <= y1 + 2;
-    if (inLat && depth >= 3 && (vx > 1.5 || depth >= z.x0 - 3)) {
+    // the man he has been staying on top of, breaking out of his zone while still going deep (a post from his third)
+    if (!inLat && TH.idx[k] === carryIdx && depth >= DEEP_CARRY_MIN_DEPTH && vx > 1.5 && by >= y0 - DEEP_CARRY_YD && by <= y1 + DEEP_CARRY_YD) carry = k;
+    // a deep route bending TOWARD his zone from just outside it (a post coming into the middle of the field): he can
+    // see where it is going, so it already counts as a threat to the zone and he starts to midpoint it
+    const incoming = !inLat && depth >= DEEP_CARRY_MIN_DEPTH && vx > 2 && ((by < y0 && TH.vy[k] > DEEP_INCOMING_VY && y0 - by < DEEP_CARRY_YD) || (by > y1 && TH.vy[k] < -DEEP_INCOMING_VY && by - y1 < DEEP_CARRY_YD));
+    if ((inLat || incoming) && depth >= 3 && (vx > 1.5 || depth >= z.x0 - 3)) {
       if (proj > bestX) {
         second = best;
         secondX = bestX;
@@ -453,12 +465,20 @@ function deepTarget(world, p, z, lmX, lmY, zs) {
   TG.tvy = 0;
   TG.prim = -1;
   TG.run = false;
+  // Nobody else threatens his zone: he stays on top of the deep route he was carrying as it bends out of the zone
+  // (a Cover 3 corner squeezing #1's post) until it is DEEP_CARRY_YD past his boundary or stops going deep.
+  let lat = 1;
+  if (best < 0 && carry >= 0) {
+    best = carry;
+    bestX = TH.x[carry] + TH.vx[carry] * DEEP_LOOK;
+    lat = DEEP_CARRY_YD;
+  }
   if (best >= 0) {
     let ty = lmY + (TH.y[best] - lmY) * 0.75;
     if (second >= 0 && bestX - secondX < 5) ty = lmY + (0.6 * TH.y[best] + 0.4 * TH.y[second] - lmY) * 0.85; // split two verticals, shade the deeper
     const want = bestX + over;
     TG.tx = want > lmX ? want : lmX;
-    TG.ty = clamp(ty, y0 - 1, y1 + 1);
+    TG.ty = clamp(ty, y0 - lat, y1 + lat);
     TG.prim = TH.idx[best];
     if (want > lmX) {
       TG.tvx = TH.vx[best] > 0 ? TH.vx[best] : 0;
@@ -493,6 +513,7 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
   let shD = Infinity;
   let near = -1;
   let nearD = Infinity;
+  let carry = -1;
   for (let k = 0; k < TH.n; k++) {
     const bx = TH.x[k];
     const by = TH.y[k];
@@ -698,7 +719,7 @@ function playZone(world, p, cov, i, z, kind) {
     return;
   }
   gatherThreats(world, p, i, qx, qy);
-  if (z.deep) deepTarget(world, p, z, lmX, lmY, zs);
+  if (z.deep) deepTarget(world, p, z, lmX, lmY, zs, cov.prim >= 0 && tick - cov.primSince >= PASS_MIN_TICKS ? cov.prim : -1);
   else underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr);
   // zone exchange bookkeeping
   const prim = TG.prim;

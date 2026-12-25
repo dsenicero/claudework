@@ -24,3 +24,7 @@
 .gl-help-hint__steps b { color: var(--gl-fg); }
 .gl-help-hint__note { color: var(--gl-muted); margin-bottom: 10px; }
 .gl-help-hint__actions { display: flex; gap: 8px; flex-wrap: wrap; position: sticky; bottom: -12px; margin: 0 -14px -12px; padding: 8px 14px 12px; background: var(--gl-raise); }
+
+/* phase 4: the first-run card never runs off a short field - it scrolls inside and its two buttons stay in view */
+.gl-app.is-mobile .gl-help-hint { max-height: calc(100% - 54px); overflow-y: auto; overscroll-behavior: contain; }
+.gl-app.is-mobile.is-short-stage .gl-help-hint { top: 6px; max-height: calc(100% - 12px); width: calc(100% - 118px - var(--gl-stage-cover-r, 0px)); }

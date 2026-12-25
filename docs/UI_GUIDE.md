@@ -1,5 +1,3 @@
-> **RESUME NOTICE (phase 4):** if you are the optimizer, sim-realism, perf-bundle or repair engineer, read notes/RESUME-phase4.md first.
-
 # GRIDIRON LAB - UI guide
 
 The contract for everybody who adds to the user interface. Read sections 2-4 before writing a panel or an overlay.
@@ -519,7 +517,38 @@ How it works, exactly:
 Need a different heavy job (an optimizer sweep, a what-if matrix)? Prefer composing `startBatch` calls. If you truly
 need another worker, add `src/ui/<name>.worker.js` (it is embedded automatically as `#gl-worker-<name>`), model it on
 `batch.worker.js` (export the handler for unit tests, install it only when `self.importScripts` exists) and keep the
-same fallback. Each embedded worker carries its own copy of the engine (about 1 MB of HTML), so think twice.
+same fallback.
+
+**Phase 4 correction to the build description above.** Worker entries are no longer bundled as separate copies of the
+engine. They are part of the app's one module registry (`bundle({ sharedEntries })` in `scripts/build.mjs`); the
+`<script type="text/plain" id="gl-worker-<name>" data-gl-shared>` elements in the built page are empty and their
+`textContent` is provided by a getter that assembles the worker source from the main script. `createBatchWorker()`
+is unchanged (it still reads `textContent` and starts a Blob worker), a new worker entry costs a few kB instead of
+about 1 MB, and the default build is minified (`--no-minify` for a readable one). Details: `notes/phase4-perf.md`.
+
+### 9.7b Phase 4 panels and phone rules
+
+- **Conflicts** (`src/ui/features/conflict/`, analysis in `src/analysis/conflict.js`): bottom region / phone tab
+  Analyze. Names the defender a route combination puts in a bind, a severity, and who comes open for each choice;
+  "Measure with the engine" re-simulates each choice in a worker. Its overlay is `conflict-binds` ("Conflict
+  binds"). The older positional highlight from the overlays feature keeps its id `conflict` but is now labelled
+  "Stretched zones (live)" and says in its description that the panel is the analysis.
+- **Optimizer** (`src/ui/features/optimizer/`, analysis in `src/analysis/optimizer.js` and `counterplay.js`):
+  bottom region / phone tab Analyze. Every legal single change to the play, scored on training seeds, leaders
+  re-tested on held-out seeds; Apply is one undoable edit. Also the defense's best answers.
+- **Phone layout** is chosen by `MOBILE_QUERY` = narrow OR short (`(max-width: 899.98px), (max-height: 599.98px)`).
+  `.is-landscape` (short and wider than tall) docks the sheet to the right of the field; `.is-short-stage` folds the
+  field controls into two columns. `<html class="gl-mobile">` lets dialogs, menus and toasts (which live outside
+  `.gl-app`) size for touch.
+- The sheet's panel strip is one row that scrolls sideways; keep panel titles short.
+- **Sliders** ignore a touch until it has moved `SLIDER_DRAG_PX` sideways, so a vertical scroll that starts on a
+  slider changes nothing. Do not add your own touch handlers to a `w.slider`.
+- **Back**: anything transient you open yourself should call `holdBack(closeFn)` from `widgets.js` and call the
+  returned release function when it closes; `w.modal`, `w.menu`, the sheet and the overlays popup already do.
+- **Toasts** never take taps and sit above the context bar (`--gl-toast-bottom`).
+- `w.numberInput` writes the stored value back into the field on Enter / blur; give it the value your reducer
+  actually kept via `set(v)`.
+- Do not autofocus a text input in a dialog on a phone (`w.isTouchLayout()`): the keyboard covers the buttons.
 
 ### 9.8 Checklist before you report
 

@@ -1338,6 +1338,22 @@ function mixStats(job, id) {
   return { n, variant: a, baseline: b };
 }
 
+/**
+ * Numbers no real pass play sustains. A variation whose simulated production is beyond them has more likely found a
+ * weakness of the SIMULATED defense than a great design; the result says so instead of selling it as a discovery.
+ * This is a label on the report only - nothing is filtered, re-ranked or changed.
+ */
+export const IMPLAUSIBLE = Object.freeze({ minPlays: 20, yardsPerPlay: 15, explosivePct: 40 });
+
+/** The warning for a variation's measured stats ({ n, variant, baseline } of mixStats), or null. */
+export function plausibilityWarning(stats) {
+  if (!stats || !(stats.n >= IMPLAUSIBLE.minPlays)) return null;
+  const v = stats.variant;
+  if (!(v.yardsPerPlay >= IMPLAUSIBLE.yardsPerPlay) && !(v.explosivePct >= IMPLAUSIBLE.explosivePct)) return null;
+  return `Too good to be true: ${v.yardsPerPlay.toFixed(1)} yards per play with ${Math.round(v.explosivePct)}% explosive plays over ${stats.n} simulated dropbacks is more than a real pass play sustains. `
+    + 'Read it as a weakness of the simulated defense against this look (watch a few seeds in the film room), not as a great play.';
+}
+
 /** The caveat every optimizer / counterplay result carries. */
 export const ESTIMATE_CAVEAT = 'Simulated estimates from this engine on a limited number of seeds - not NFL statistics. "+/-" is a 95% confidence interval of the difference on identical seeds. Training seeds chose the winners; held-out seeds were never used to choose, so the held-out number is the honest one.';
 
@@ -1351,7 +1367,8 @@ export const ESTIMATE_CAVEAT = 'Simulated estimates from this engine on a limite
  *        variations (single changes generated), tested (candidates simulated, combinations included),
  *        ranked: [{ id, rank, kind, label, changes: [text], ops, play (the variation as a PlayConfig, the play's own
  *                   defense), round, reached, eliminated, finalist, train: { n, diff, ci, lo, hi, value, base },
- *                   heldOut: same | null, verdict, sentence, stats: { n, variant: {...}, baseline: {...} } }],
+ *                   heldOut: same | null, verdict, sentence, stats: { n, variant: {...}, baseline: {...} },
+ *                   warning: text | null (see IMPLAUSIBLE) }],
  *        recommended: id | null  (best re-tested variation whose held-out interval is above zero),
  *        headline, caveat }
  */
@@ -1361,12 +1378,13 @@ export function optimizerResult(job) {
   const ranked = res.ranked.map((e) => {
     const v = job.variations[e.id];
     const verdict = verdictOf(e.train, e.heldOut);
+    const stats = mixStats(job, e.id);
     return {
       id: e.id, rank: e.rank, kind: v.kind, label: v.label, changes: v.changes.slice(), ops: v.ops, play: v.play,
       round: e.round, reached: e.reached, eliminated: e.eliminated, finalist: e.finalist,
       train: e.train, heldOut: e.heldOut, verdict,
       sentence: overfitSentence(e.train, e.heldOut, { unit: obj.deltaUnit, digits: obj.digits }),
-      stats: mixStats(job, e.id),
+      stats, warning: plausibilityWarning(stats),
     };
   });
   let recommended = null;
@@ -1380,7 +1398,7 @@ export function optimizerResult(job) {
   let headline;
   if (res.status === 'running') headline = `Searching: ${tested} of ${ranked.length} variations simulated so far.`;
   else if (ranked.length === 0) headline = 'No legal variation of this play could be generated with the chosen kinds of change.';
-  else if (recommended) headline = `Best change that held up: ${recommended.label}. ${recommended.sentence}`;
+  else if (recommended) headline = `Best change that held up: ${recommended.label}. ${recommended.sentence}${recommended.warning ? ` ${recommended.warning}` : ''}`;
   else if (retested > 0) headline = `No variation clearly beat the current play on held-out seeds (${retested} re-tested). The training winners were within the noise - keep the play, or search deeper.`;
   else headline = `Stopped before the held-out re-test: the ranking below is from training seeds only and is not validated.`;
   if (res.cancelled) headline = `Cancelled after ${res.plays} simulations. ${headline}`;

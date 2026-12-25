@@ -85,7 +85,12 @@ test('a sack has no throw section, a sack rusher and a pressure timeline up to t
   assert.equal(rusher.result, 'sack');
   assert.equal(t.pressure.ticks[t.pressure.ticks.length - 1], sack.tick);
   assert.ok(t.pressure.minDist < 2.5);
-  assert.equal(t.pressure.minDistId, sack.actor);
+  // (final pass, phase 4: the fixture is now a play in which MIKE gets to 0.7 yd, misses the sack, and LE finishes
+  // it - the defender who came closest is not always the sacker. What must hold: the sacker himself got to tackling
+  // distance, and the overall closest approach is no further than his.)
+  assert.ok(rusher.minDist < 2.5, `the sacker's closest approach: ${rusher.minDist}`);
+  assert.ok(t.pressure.minDist <= rusher.minDist + 1e-9);
+  assert.ok(t.protection.some((r) => r.id === t.pressure.minDistId), 'the closest defender is one of the rushers listed');
 });
 
 test('protection lists exactly the defenders who rushed, with their recorded blockers', () => {

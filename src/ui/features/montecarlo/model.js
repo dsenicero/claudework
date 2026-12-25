@@ -23,6 +23,7 @@
 import { batchFromRows, batchIntervals, yardsHistogram, SMALL_SAMPLE_N } from '../../../analysis/montecarlo.js';
 import { buildHeatLayer, getHeatLayer } from '../../../analysis/heatmap.js';
 import { startLabBatch } from './runner.js';
+import { validatePlay } from '../../../offense/playbuilder.js';
 
 export const BATCH_SIZES = Object.freeze([10, 100, 1000, 10000]);
 /** Per coverage. 10,000 x 15 coverages is left out on purpose: about 150,000 plays is more than a phone can hold. */
@@ -287,6 +288,14 @@ export function createLabModel(deps) {
     const base = { ...emptyRun(), status: 'running', total: meta.requested, sig: signature(play, slot), n: o.n, seedBase: o.seedBase,
       coverageIds: o.coverageIds, coverageId: play.defense ? play.defense.coverageId : null,
       losX: play.situation ? play.situation.losX : 35, ballY: play.situation ? play.situation.ballY : 26.667, version: state[slot].version + 1 };
+    // The same gate the single-play Run uses: a play the engine cannot set up never reaches a batch (every seed would
+    // fail the same way and the lab would report an empty result as if it were a finding).
+    const problems = validatePlay(play);
+    if (problems.length > 0) {
+      state[slot] = { ...base, status: 'error', total: 0, error: `This play cannot be simulated: ${problems[0]}${problems.length > 1 ? ` (+${problems.length - 1} more)` : ''}. Fix it in the designer, then run again.` };
+      emit();
+      return null;
+    }
     state[slot] = base;
     const recount = (final) => {
       const cur = state[slot];

@@ -11,6 +11,9 @@
 // Cached layers (offscreen canvases, all at the backing-store resolution)
 //   field layer            turf, lines, numbers, LOS: repainted only when the camera, the size or the ball spot change
 //                          (stats.staticDraws)
+//   camera in motion       while the camera moves in consecutive frames nothing is cached: field and static parts
+//                          are drawn straight to the screen (stats.directDraws) and the layers are rebuilt on the
+//                          first frame after it stops
 //   scene layer            the field layer + the STATIC part of every enabled 'under' overlay that declares one
 //                          (overlays.js: staticKey / drawStatic - zone shapes, route paths). Rebuilt when the field
 //                          layer or one of those keys changes (stats.sceneDraws); with no static overlay on, the
@@ -165,7 +168,7 @@ export function createRenderer(opts) {
   const frame = createFrame();
   const tracker = createAssignmentTracker();
   const governor = createQualityGovernor();
-  const stats = { frames: 0, staticDraws: 0, sceneDraws: 0, markers: 0, lastMs: 0, overlayErrors: 0, quality: 1, qualityChanges: 0, skipped: 0 };
+  const stats = { frames: 0, staticDraws: 0, sceneDraws: 0, markers: 0, lastMs: 0, overlayErrors: 0, quality: 1, qualityChanges: 0, skipped: 0, directDraws: 0 };
 
   let width = 0;
   let height = 0;
@@ -182,6 +185,9 @@ export function createRenderer(opts) {
   let lastState = null;    // store state of the last drawn frame
   let lastCamVersion = -1;
   let forced = true;       // something other than the store asked for a frame
+  let lastFieldKey = '';   // field key (camera, size, ball spot) of the previous frame
+  let movedLast = false;   // that key differed from the frame before it
+  let lastDrawT = -1e9;    // timestamp of the previous frame
   let autoFit = true; // the camera follows fit requests until the user pans / zooms by hand
   let fitMode = 'play';
   let orientation = 'right';
@@ -434,40 +440,58 @@ export function createRenderer(opts) {
     view.dpr = dpr;
 
     const key = `${camera.version}|${width}|${height}|${dpr}|${view.losX}|${view.firstDownX}`;
-    let fieldChanged = false;
-    if (key !== staticKey) {
-      staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawField(staticCtx, camera, { width, height, losX: view.losX, firstDownX: view.firstDownX });
-      staticKey = key;
-      stats.staticDraws++;
-      fieldChanged = true;
-    }
-    // Scene layer: the field plus the static part of the enabled 'under' overlays (zone shapes, route paths ...).
     const parts = staticOverlayParts(view, 'under', scratchParts);
-    let base = staticCanvas;
-    if (parts.length > 0) {
-      let same = sceneValid && !fieldChanged && sceneKeys.length === parts.length;
-      for (let i = 0; same && i < parts.length; i++) if (sceneKeys[i] !== parts[i]) same = false;
-      if (!same) {
-        if (!sceneCanvas) {
-          sceneCanvas = document.createElement('canvas');
-          sceneCtx = sceneCanvas.getContext('2d', { alpha: false });
-          sceneCanvas.width = canvas.width;
-          sceneCanvas.height = canvas.height;
-        }
-        sceneCtx.setTransform(1, 0, 0, 1, 0, 0);
-        sceneCtx.drawImage(staticCanvas, 0, 0);
-        sceneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawStaticOverlays(sceneCtx, view, parts, onOverlayError);
-        sceneKeys = parts.slice();
-        sceneValid = true;
-        stats.sceneDraws++;
+    const changedNow = key !== lastFieldKey; // the camera (or the size / ball spot) moved since the previous frame
+    const moved = key !== staticKey;
+    if (changedNow && movedLast && t - lastDrawT < ANIMATION_GAP_MS) {
+      // The camera is in motion (a pan, a pinch, a fit animation): a cached layer would be thrown away by the next
+      // frame, so the field and the static overlay parts go straight to the screen - no offscreen pass, no blits.
+      // The caches are rebuilt by the first frame after the camera has come to rest.
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawField(ctx, camera, { width, height, losX: view.losX, firstDownX: view.firstDownX });
+      if (parts.length > 0) drawStaticOverlays(ctx, view, parts, onOverlayError);
+      staticKey = '';
+      sceneValid = false;
+      stats.staticDraws++;
+      stats.directDraws++;
+    } else {
+      let fieldChanged = false;
+      if (moved) {
+        staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawField(staticCtx, camera, { width, height, losX: view.losX, firstDownX: view.firstDownX });
+        staticKey = key;
+        stats.staticDraws++;
+        fieldChanged = true;
       }
-      base = sceneCanvas;
-    } else sceneValid = false;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(base, 0, 0);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      // Scene layer: the field plus the static part of the enabled 'under' overlays (zone shapes, route paths ...).
+      let base = staticCanvas;
+      if (parts.length > 0) {
+        let same = sceneValid && !fieldChanged && sceneKeys.length === parts.length;
+        for (let i = 0; same && i < parts.length; i++) if (sceneKeys[i] !== parts[i]) same = false;
+        if (!same) {
+          if (!sceneCanvas) {
+            sceneCanvas = document.createElement('canvas');
+            sceneCtx = sceneCanvas.getContext('2d', { alpha: false });
+            sceneCanvas.width = canvas.width;
+            sceneCanvas.height = canvas.height;
+          }
+          sceneCtx.setTransform(1, 0, 0, 1, 0, 0);
+          sceneCtx.drawImage(staticCanvas, 0, 0);
+          sceneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          drawStaticOverlays(sceneCtx, view, parts, onOverlayError);
+          sceneKeys = parts.slice();
+          sceneValid = true;
+          stats.sceneDraws++;
+        }
+        base = sceneCanvas;
+      } else sceneValid = false;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(base, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    movedLast = changedNow;
+    lastFieldKey = key;
+    lastDrawT = t;
     drawOverlays(ctx, view, 'under', onOverlayError, SKIP_STATIC);
     stats.markers = drawPlayers(ctx, view);
     drawBall(ctx, view);

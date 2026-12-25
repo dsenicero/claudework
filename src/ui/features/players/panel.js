@@ -14,7 +14,7 @@ import {
 
 const VIEWS = [
   { value: 'edit', label: 'Edit', dataset: { gl: 'players-tab-edit' } },
-  { value: 'roster', label: 'Roster', dataset: { gl: 'players-tab-roster' } },
+  { value: 'roster', label: 'All ratings', dataset: { gl: 'players-tab-roster' } },
   { value: 'compare', label: 'Match-up', dataset: { gl: 'players-tab-compare' } },
 ];
 
@@ -81,7 +81,7 @@ export function mountPlayersPanel(el, ctx) {
     label: 'Player', options: [], dataset: { gl: 'players-pick' },
     onChange: (id) => dispatch(actions.select(id)),
   });
-  const editEmpty = w.emptyState('No player selected', 'Pick a player above, tap one on the field, or tap a row in the Roster view.');
+  const editEmpty = w.emptyState('No player selected', 'Pick a player above, tap one on the field, or tap a row in the All ratings view.');
   const editBody = h('div', { class: 'gl-players__body' });
   const nameEl = h('div', { class: 'gl-players__name' });
   const subEl = h('div', { class: 'gl-players__sub' });
@@ -236,7 +236,7 @@ export function mountPlayersPanel(el, ctx) {
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (i > 0) out.push(h('span', { class: 'gl-players__sep', text: ' \u00b7 ' }));
-      out.push(h('span', { class: 'gl-players__fxitem' }, `${e.label} `, h('b', { class: e.changed ? `is-${e.tone}` : '', text: e.text }), e.changed ? h('span', { class: 'gl-players__was', text: ` (default ${e.baseText})` }) : null));
+      out.push(h('span', { class: 'gl-players__fxitem' }, `${e.label} `, h('b', { class: e.changed ? `is-${e.tone}` : '', text: e.text }), e.changed ? h('span', { class: 'gl-players__was', text: ` (default ${String(e.baseText).replace(/\s*\(([^)]*)\)/g, ', $1')})` }) : null));
     }
     if (defaultText) out.push(h('span', { class: 'gl-players__was', text: defaultText }));
     return out;

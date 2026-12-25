@@ -259,20 +259,28 @@ export function candidateScoresAt(recording, tick) {
   const recv = recording.meta.receiverIdx || [];
   const m = frame.m;
   const rows = [];
+  // Once the ball is out (or the play is over without a throw) the quarterback is no longer judging anybody: the
+  // recorded window values are frozen at their last evaluation, so they are blanked instead of shown as "this tick".
+  let released = false;
+  const evs = recording.events || [];
+  for (let e = 0; e < evs.length; e++) {
+    const ty = evs[e].type;
+    if ((ty === 'throw_release' || ty === 'sack' || ty === 'play_end') && evs[e].tick <= frame.tick) { released = true; break; }
+  }
   for (let k = 0; k < recv.length; k++) {
     const id = ids[recv[k]];
     const sep = m.sep ? m.sep[k] : -1;
     const nd = m.nd ? m.nd[k] : -1;
     rows.push({
       id,
-      isRead: frame.qb ? frame.qb.readId === id : false,
+      isRead: !released && frame.qb ? frame.qb.readId === id : false,
       separation: typeof sep === 'number' && sep >= 0 ? sep : null,
       nearestDefender: nd >= 0 && ids[nd] ? ids[nd] : '',
       laneBlocked: !!(m.lane && m.lane[k]),
-      windowScore: m.win ? numOrNull(m.win[k]) : null,
+      windowScore: !released && m.win ? numOrNull(m.win[k]) : null,
     });
   }
-  return { t: frame.t, readId: frame.qb ? frame.qb.readId : null, pressure: frame.qb ? frame.qb.pressure : 0, rows };
+  return { t: frame.t, readId: !released && frame.qb ? frame.qb.readId : null, pressure: frame.qb ? frame.qb.pressure : 0, rows, released };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

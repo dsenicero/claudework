@@ -14,8 +14,8 @@ const region = (name) => {
   return m[1].split('\n').map((l) => l.trim()).filter(Boolean);
 };
 
-test('nine features, one reserved line each in the imports and the calls region', () => {
-  assert.deepEqual([...FEATURE_IDS], ['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'playbook', 'help']);
+test('twelve features, one reserved line each in the imports and the calls region', () => {
+  assert.deepEqual([...FEATURE_IDS], ['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'optimizer', 'conflict', 'playbook', 'help']);
   const imports = region('imports');
   const calls = region('calls');
   for (const id of FEATURE_IDS) {

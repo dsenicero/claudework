@@ -14,7 +14,7 @@
 
 import { assignmentsAt } from '../sim/recording.js';
 import {
-  PRESSURE_DIST_YD, isNum, round, txtTime, txtYd, txtPct, routeLabel, hasFrames, playerIndex, eligibleIds, tickTime, clampTick,
+  PRESSURE_DIST_YD, PRESSURE_LEVEL, isNum, round, txtTime, txtYd, txtPct, routeLabel, hasFrames, playerIndex, eligibleIds, tickTime, clampTick,
   distAt, distToPoint, defenderIndices, keyTicks, assignmentText, nearestDefenderAt, firstEvent, lastEvent,
 } from './telemetry.js';
 import { buildReceiverReports, reasonPhrases } from './receiverReport.js';
@@ -27,6 +27,8 @@ export const LATE_BREAK_S = 0.35;
 export const GRASS_YD = 10;
 /** A deep / off defender this far from the receiver at the catch gave up the completion with his cushion. */
 export const CUSHION_YD = 3.5;
+/** ... and he must be at least this much deeper than the receiver to be called "over the top". */
+export const CUSHION_DEPTH_YD = 3;
 /** An open window the quarterback never looked at is reported when it lasted at least this long. */
 export const MISSED_WINDOW_S = 0.3;
 /** A throw that lands this far from the aim point is called off target. */
@@ -174,7 +176,8 @@ function addEventItems(items, recording, events, kt) {
         const pre = Array.isArray(d.reasons) && d.reasons.indexOf('pre_break') >= 0 && !d.laneBlocked && !(d.intRisk > 0.2);
         push(items, {
           ...ev2(e), side: 'defense', tone: pre ? 'neutral' : 'good', category: 'coverage',
-          title: laneId ? `${laneId} took away the lane to ${e.target}` : defId ? `${e.target} covered: ${defId}` : `${e.target} not open`,
+          // a route given up on before its break is not "covered": nobody had to cover it yet
+          title: laneId ? `${laneId} took away the lane to ${e.target}` : pre ? `${e.target} left before his break` : defId ? `${e.target} covered: ${defId}` : `${e.target} not open`,
           text: `${e.text}${why.length ? ` (${why.join('; ')}.)` : ''}`, players: [defId, e.target],
         });
         break;
@@ -305,7 +308,7 @@ function addOutcomeItems(items, recording, result, events, kt, tel) {
     if (nd && hasFrames(recording) && nd.dist >= CUSHION_YD) {
       const f = recording.frames[clampTick(recording, caught.tick)];
       const s = recording.meta.stride;
-      const defDeeper = f.p[nd.idx * s] > f.p[playerIndex(recording, caught.actor) * s] + 1;
+      const defDeeper = f.p[nd.idx * s] > f.p[playerIndex(recording, caught.actor) * s] + CUSHION_DEPTH_YD; // really over the top, not a trailer a step deeper
       const asg = assignmentsAt(recording, clampTick(recording, caught.tick))[nd.id];
       if (defDeeper && asg && !isRushAssignment(asg)) {
         push(items, {
@@ -355,7 +358,11 @@ function addOutcomeItems(items, recording, result, events, kt, tel) {
   }
 
   // clean pocket
-  if (tel && tel.pressure && !firstEvent(ev, 'pressure') && !sack && kt.throwTick !== null && isNum(tel.pressure.minDist) && tel.pressure.minDist > PRESSURE_DIST_YD) {
+  // (not when a rusher had already beaten his block before the ball came out, or the quarterback's own pressure
+  //  reading at the release was at the level telemetry calls pressure: that pocket was not clean)
+  const shedEarly = kt.throwTick !== null && !!firstEvent(ev, 'rush_win', (e) => e.tick <= kt.throwTick);
+  const feltAtRelease = tel && tel.throw && isNum(tel.throw.pressureAtRelease) && tel.throw.pressureAtRelease >= PRESSURE_LEVEL;
+  if (tel && tel.pressure && !firstEvent(ev, 'pressure') && !shedEarly && !feltAtRelease && !sack && kt.throwTick !== null && isNum(tel.pressure.minDist) && tel.pressure.minDist > PRESSURE_DIST_YD) {
     push(items, {
       t: tickTime(recording, kt.throwTick), tick: kt.throwTick, side: 'offense', tone: 'good', category: 'pressure', title: 'Clean pocket',
       text: `No rusher got closer than ${txtYd(tel.pressure.minDist)} (${tel.pressure.minDistId} at ${txtTime(tel.pressure.minDistT)}) before the ball came out at ${txtTime(tickTime(recording, kt.throwTick))}.`,
@@ -416,10 +423,14 @@ function addMissedWindows(items, recording, receivers, targetId, completed) {
     const q = recording.frames[clampTick(recording, best.tick0)].qb;
     const eyes = q && q.readId && q.readId !== r.id ? q.readId : null;
     const nd = nearestDefenderAt(recording, r.id, best.tick0);
+    // a back still behind the line (just out of protection) is an outlet that was available, not a missed read
+    const fr = recording.frames[clampTick(recording, best.tick0)];
+    const ri = playerIndex(recording, r.id);
+    const behind = ri >= 0 && fr && fr.p[ri * recording.meta.stride] < recording.meta.losX;
     push(items, {
       // a missed opportunity only counts against the offense when the play did not end in a completion anyway
-      t: best.t0, tick: best.tick0, side: 'offense', tone: completed ? 'neutral' : 'bad', category: 'window', title: `${r.id} was open and not seen`,
-      text: `${named(recording, r.id)} had an open window from ${txtTime(best.t0)} to ${txtTime(best.t1)}${nd ? ` (nearest defender ${nd.id}, ${txtYd(nd.dist)} away when it opened)` : ''}`
+      t: best.t0, tick: best.tick0, side: 'offense', tone: completed || behind ? 'neutral' : 'bad', category: 'window', title: behind ? `${r.id} was available as an outlet` : `${r.id} was open and not seen`,
+      text: `${named(recording, r.id)} ${behind ? 'was uncovered behind the line' : 'had an open window'} from ${txtTime(best.t0)} to ${txtTime(best.t1)}${nd ? ` (nearest defender ${nd.id}, ${txtYd(nd.dist)} away when it opened)` : ''}`
         + `, but the quarterback's eyes were ${eyes ? `on ${eyes}` : 'elsewhere'}.`,
       players: [r.id, eyes, nd ? nd.id : null],
     });

@@ -56,14 +56,18 @@
 .gl-montecarlo__calls { display: flex; flex-direction: column; gap: 4px; }
 .gl-montecarlo__call { margin: 0; padding: 6px 10px; font-size: var(--gl-fs-sm); line-height: 1.4; color: var(--gl-fg-2); background: var(--gl-surface-2); border-radius: var(--gl-radius-sm); border-left: 3px solid var(--gl-border-strong); }
 .gl-montecarlo__call strong { color: var(--gl-fg); }
-.gl-montecarlo__call.is-best { border-left-color: var(--gl-def); }
-.gl-montecarlo__call.is-worst { border-left-color: var(--gl-off); }
+.gl-montecarlo__call.is-best { border-left-color: var(--gl-good); }
+.gl-montecarlo__call.is-worst { border-left-color: var(--gl-warn); }
 .gl-montecarlo__matrix-wrap { max-width: 100%; }
 .gl-montecarlo__matrix { min-width: 560px; }
 .gl-montecarlo__matrix th, .gl-montecarlo__matrix td { padding: 2px; vertical-align: middle; }
 .gl-montecarlo__matrix thead th { padding: 0; }
 .gl-montecarlo__matrix tbody th { position: sticky; left: 0; z-index: 1; padding: 2px; text-align: left; background: var(--gl-surface); border-bottom: 1px solid var(--gl-border); }
 .gl-montecarlo__matrix tr.is-active th { box-shadow: inset 3px 0 0 var(--gl-accent); }
+/* (final pass) on a phone the matrix scrolls inside its own box so the column headers stay in view */
+.gl-app.is-mobile .gl-montecarlo__matrix-wrap { max-height: 58vh; overflow-y: auto; overscroll-behavior: contain; }
+.gl-app.is-mobile .gl-montecarlo__matrix thead th { position: sticky; top: 0; z-index: 2; background: var(--gl-surface-2); }
+.gl-app.is-mobile .gl-montecarlo__matrix thead th:first-child { left: 0; z-index: 3; }
 .gl-montecarlo__sort { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; width: 100%; min-height: var(--gl-ctl); padding: 0 8px; font: inherit; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; color: var(--gl-muted); background: none; border: 0; cursor: pointer; }
 .gl-montecarlo__matrix thead th:first-child .gl-montecarlo__sort { justify-content: flex-start; }
 .gl-montecarlo__sort:hover, .gl-montecarlo__sort.is-active { color: var(--gl-fg); }
@@ -71,8 +75,8 @@
 .gl-montecarlo__cov { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; width: 100%; min-width: 118px; min-height: var(--gl-hit); padding: 2px 8px; font: inherit; font-weight: 600; text-align: left; color: var(--gl-fg); background: none; border: 0; border-radius: var(--gl-radius-sm); cursor: pointer; }
 .gl-montecarlo__cov:hover { background: var(--gl-surface-3); }
 .gl-montecarlo__tag { font-size: 10px; font-weight: 600; color: var(--gl-muted); }
-.gl-montecarlo__tag.is-best { color: var(--gl-def); }
-.gl-montecarlo__tag.is-worst { color: var(--gl-off); }
+.gl-montecarlo__tag.is-best { color: var(--gl-good); }
+.gl-montecarlo__tag.is-worst { color: var(--gl-warn); }
 .gl-montecarlo__cell { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; width: 100%; min-width: 64px; min-height: var(--gl-hit); padding: 2px 8px; font: inherit; border: 0; border-radius: var(--gl-radius-sm); cursor: pointer; font-variant-numeric: tabular-nums; }
 .gl-montecarlo__cell:hover { outline: 2px solid var(--gl-fg); outline-offset: -2px; }
 .gl-montecarlo__cell-v { font-weight: 700; font-size: var(--gl-fs); }

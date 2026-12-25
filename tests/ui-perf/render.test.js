@@ -522,3 +522,40 @@ test('trails: standing players and off-screen runs add no vertices; one stroke p
     t.done();
   }
 });
+
+test('renderer: while the camera moves nothing is cached (field drawn straight to the screen); the layers come back when it rests', () => {
+  const t = setup();
+  try {
+    const { dom, store, canvas, renderer } = t;
+    store.dispatch(actions.runSim({ seed: 7, autoplay: false }));
+    renderer.renderNow();
+    while (dom.pending()) dom.frame();
+    dom.wait(1000); // the fit animation of the new play is over and long past
+    renderer.renderNow();
+    const s0 = { ...renderer.stats };
+    const blits0 = canvas.calls.drawImage;
+    const fieldFills0 = canvas.calls.fillRect || 0;
+    const pan = () => { renderer.camera.panBy(3, 2); renderer.userMoved(); dom.frame(); };
+    pan();
+    assert.equal(renderer.stats.directDraws, s0.directDraws, 'a single camera change still goes through the cache');
+    assert.equal(canvas.calls.drawImage, blits0 + 1);
+    for (let i = 0; i < 10; i++) pan();
+    assert.equal(renderer.stats.directDraws - s0.directDraws, 10);
+    assert.equal(canvas.calls.drawImage, blits0 + 1, 'no layer blit while the camera is moving');
+    assert.ok((canvas.calls.fillRect || 0) - fieldFills0 >= 10 * 20, 'the turf is painted on the visible canvas itself');
+    assert.equal(renderer.stats.frames - s0.frames, 11);
+    // The camera rests: the next frame (any reason) rebuilds the layers once, later frames re-use them.
+    store.dispatch(actions.setReplayTick(5));
+    dom.frame();
+    const s1 = { ...renderer.stats };
+    assert.equal(s1.directDraws - s0.directDraws, 10);
+    assert.equal(canvas.calls.drawImage, blits0 + 2);
+    store.dispatch(actions.setReplayTick(6));
+    dom.frame();
+    assert.equal(renderer.stats.staticDraws, s1.staticDraws);
+    assert.equal(renderer.stats.sceneDraws, s1.sceneDraws);
+    assert.equal(canvas.calls.drawImage, blits0 + 3);
+  } finally {
+    t.done();
+  }
+});

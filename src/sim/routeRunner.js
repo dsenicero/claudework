@@ -144,6 +144,8 @@ export const OPTION_DELAY_FRAC = 0.5;
 export const SETTLE_RADIUS = 6;
 /** ... at most this far (yd) from where the route ended. */
 export const SETTLE_MAX_DRIFT = 3.5;
+/** ... and never more than this (yd) back toward the line of scrimmage from the depth the route ended at. */
+export const SETTLE_BACK_MAX = 0.5;
 /** Scramble drill: receivers deeper than this (yd past the line) come back to the quarterback ... */
 export const SCRAMBLE_DEEP = 14;
 /** ... those shallower than this run with him; the ones in between slide with him at their depth. */
@@ -427,6 +429,7 @@ export function routeWaypoints(world, idx, altIdx) {
 }
 
 const QB_ALT = {};
+const QB_LATCH = {};
 
 /**
  * The alternative the QUARTERBACK believes an option runner is on (expectedOption: his own read of the picture until
@@ -752,6 +755,19 @@ export function projectRoutePosition(world, receiverIdx, secondsAhead, out, altI
   return o;
 }
 
+/**
+ * True when this receiver's designed route is finished and ends by sitting down (settle / stop): the quarterback knows
+ * his own play, so he throws to where the man IS instead of leading him along whatever small movement he still has.
+ * (Not while the receiver is tracking a thrown ball or working the scramble drill.)
+ */
+export function settledAtEnd(world, receiverIdx) {
+  const p = world.players[receiverIdx];
+  const rr = p && p.brain ? p.brain.rr : null;
+  if (!rr || !rr.done || rr.tracking || rr.scr === 2) return false;
+  const a = afterEndOf(p);
+  return a === 'settle' || a === 'stop';
+}
+
 /** Contract name of projectRoutePosition: out = { x, y, done, leg, speed } or null for a non-runner. */
 export function expectedPosition(world, idx, seconds, out) {
   return projectRoutePosition(world, idx, seconds, out);
@@ -982,6 +998,7 @@ export function expectedOption(world, receiverIdx, out) {
   readOption(world, qi, receiverIdx, o, 0);
   o.kind = p.route.option.kind;
   o.seen = false;
+  if (rr.opt && typeof rr.opt.qbAlt === 'number') o.alt = rr.opt.qbAlt; // his read at the moment the receiver declared
   if (rr.opt && rr.i >= 1 && rr.breaks.length > 0) {
     const seenAt = rr.breaks[0].tick + reactionTicks(world.players[qi]);
     if (world.tick >= seenAt) {
@@ -1024,6 +1041,16 @@ function decideOption(world, p, rr) {
   };
   rr.alt = choice;
   rr.wps = rr.alts[choice];
+  // The quarterback reads the same key at the same moment (he knows where on the stem the receiver declares): what
+  // HE makes of it, through his own perception, is latched here. Until he has seen the break this is what he
+  // expects - it used to be re-read every tick, so a defender who moved after the receiver had declared flipped
+  // the quarterback's expectation between his commit and his release and the ball went to the other break.
+  const qi = world.qb && world.qb.idx >= 0 ? world.qb.idx : -1;
+  if (qi >= 0) {
+    readOption(world, qi, p.idx, QB_LATCH, secondsToTicks(delay)); // (as old a picture as the receiver acts on)
+    rr.opt.qbAlt = QB_LATCH.alt >= 0 && QB_LATCH.alt < n ? QB_LATCH.alt : 0;
+    readOption(world, p.idx, p.idx, READ, secondsToTicks(delay)); // (restore the receiver's own read for the text below)
+  }
   const words = OPTION_WORDS[kind];
   const what = words && words[choice] ? words[choice] : `takes alternative ${choice + 1}`;
   const dfn = READ.defIdx >= 0 ? world.players[READ.defIdx] : null;
@@ -1555,6 +1582,9 @@ function findGrass(world, p, ax, ay, maxDrift) {
     gx = ax + (ex / el) * maxDrift;
     gy = ay + (ey / el) * maxDrift;
   }
+  // ... and never back toward the line: a receiver who has sat down slides along his depth into the window (or a step
+  // deeper); he does not give the yards of his route back by retreating from a defender who is dropping over him
+  if (gx < ax - SETTLE_BACK_MAX) gx = ax - SETTLE_BACK_MAX;
   GRASS.x = clamp(gx, 1.5, FIELD.LENGTH - 1.5);
   GRASS.y = clamp(gy, 1.5, FIELD.WIDTH - 1.5);
   GRASS.push = push > 0.12 ? push : 0;
@@ -1571,6 +1601,13 @@ function settle(world, p, rr, q, maxDrift) {
     rr.gp = GRASS.push;
   }
   p.state = 'settle';
+  // The quarterback has started his throwing motion at him (he is facing the passer and sees the arm come up): a
+  // receiver who has sat down stops sliding and gives him a still target instead of drifting out from under the ball.
+  const qs = world.qb;
+  if (qs && qs.committed && qs.targetIdx === p.idx && !qs.throwaway) {
+    stopIntent(p, faceX, faceY);
+    return;
+  }
   const dx = rr.gx - p.x;
   const dy = rr.gy - p.y;
   if (rr.gp <= 0 || dx * dx + dy * dy < 0.04) {

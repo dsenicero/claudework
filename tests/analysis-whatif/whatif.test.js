@@ -270,8 +270,8 @@ test('paired batch: identical plays give zero difference on every metric and an 
 test('paired batch: a known attribute change gives the expected sign (bad pass blockers -> more sacks, fewer completions)', () => {
   const b = clonePlay(base);
   for (const p of b.offense.players) if (p.pos === 'OL') Object.assign(p.attrs, { pbk: 5, anc: 5, ftw: 5, str: 20 });
-  const rep = runPairedBatchSync(base, b, { n: 30, seedBase: 2024 });
-  assert.equal(rep.n, 30);
+  const rep = runPairedBatchSync(base, b, { n: 60, seedBase: 2024 });
+  assert.equal(rep.n, 60); // 60 pairs: with 30 the completion difference is real but sits inside its own interval
   const sack = rep.metrics.sack;
   const comp = rep.metrics.complete;
   const press = rep.metrics.pressured;
@@ -282,8 +282,8 @@ test('paired batch: a known attribute change gives the expected sign (bad pass b
   assert.ok(sack.bHigher > sack.aHigher);
   const v = verdictLines(rep);
   assert.equal(v.tone, 'A');
-  assert.ok(v.lines.some((l) => /^B is sacked [\d.]+ \+\/- [\d.]+ points more often than A over 30 paired seeds\.$/.test(l)), v.lines.join('\n'));
-  assert.ok(v.lines.some((l) => /^B completes [\d.]+ \+\/- [\d.]+ points less often than A over 30 paired seeds\.$/.test(l)));
+  assert.ok(v.lines.some((l) => /^B is sacked [\d.]+ \+\/- [\d.]+ points more often than A over 60 paired seeds\.$/.test(l)), v.lines.join('\n'));
+  assert.ok(v.lines.some((l) => /^B completes [\d.]+ \+\/- [\d.]+ points less often than A over 60 paired seeds\.$/.test(l)));
   assert.match(v.caveat, /not NFL statistics/);
   assert.ok(rep.config.length >= 20);
 });

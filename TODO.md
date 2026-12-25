@@ -15,7 +15,7 @@ Legend: `- [ ]` open · `- [x]` done and verified by automated tests. Contract: 
 - [x] `defaultPlay()` = 11p Shotgun Trips Dagger vs Nickel Cover 3
 - [x] Zero-dependency bundler `scripts/build.mjs` → self-contained `index.html`; `serve.mjs`; build tests
 - [x] Engine skeleton: world creation, tick loop, kinematics (accel/decel/turn limits), perception history, recorder
-- [ ] Gate: all Phase-1 tests green; commit + push  (verified green by the Phase-1 gate: `npm test` 394/394, build + smoke OK, `tests/integration/` matrix / determinism / bundle / contract lint / football sanity; commit + push still to do by the integrator)
+- [x] Gate: all Phase-1 tests green; commit + push  (verified green by the Phase-1 gate: `npm test` 394/394, build + smoke OK, `tests/integration/` matrix / determinism / bundle / contract lint / football sanity; committed and pushed)
 
 ## Phase 2 — Simulation systems
 - [x] Route runner: stems, sharp/round/speed cuts with decel-plant-redirect by COD/route running, release delay, press release, option routes
@@ -55,9 +55,25 @@ Verified by the Phase-3 integration gate (`notes/phase3-integration.md`): full `
 - [ ] Follow-ups found in integration: two embedded engine copies for workers (batch + montecarlo, ~1.06 MB each); recording lacks per-tick block progress / rusherTime / projected catch points (overlays approximate); the defense ignores down, distance, clock and score; some sliders move few seeds (anticipationScale, tackleDifficulty); real-device Android test
 
 ## Phase 4 — Audit, expansion, handoff
-- [ ] Adversarial audits: sim integrity/no-omniscience, determinism, football realism calibration, dead-control sweep, mobile touch ergonomics, canvas performance
-- [ ] Defensive Conflict Analyzer (high-low / horizontal binds, who becomes open by defender choice)
-- [ ] Automated play-variation tester / optimizer with held-out seeds
-- [ ] Defensive counterplay suggestions (stretch)
-- [ ] `DECISIONS.md` (design choices, simplifications, limitations), `README.md`, `OVERNIGHT_LOG.md`
-- [ ] Final gate: full test suite + smoke green, built `index.html` committed; push
+- [x] Adversarial audits: three auditors (edge cases, mobile, spec), 32 findings dispositioned one per line in `notes/phase4-repairs.md`
+- [x] Defensive Conflict Analyzer (high-low / horizontal binds, who becomes open by defender choice) - panel `conflict`, overlay `conflict-binds`
+- [x] Automated play-variation tester / optimizer with held-out seeds - panel `optimizer`
+- [x] Defensive counterplay suggestions - "Best defensive answers" in the Optimizer panel
+- [x] `DECISIONS.md` (index, design choices, final "Known simplifications and limitations"), `README.md`, `OVERNIGHT_LOG.md`
+- [x] Adversarial verification (integrity, UX) and final pass: findings dispositioned one per line in `notes/phase4-final.md`
+- [x] Final pass fixes, each pinned in `tests/regression/phase4-final.test.js`: blocked rusher's hand no longer vetoes quick throws (quick-game sacks), "dropped off the line" wording, option-route latch, QB awareness / recognition direction on sacks, accuracy cliff, QB drop independent of coverage ratings, one counter-hash source in `core/rng.js`, yard-line spots, demo play vs Tampa 2
+- [x] Final pass UI: phone overlay legend, matrix sticky header and tones, split-view tags above the sheet, two-toast cap, 640x360 landscape one-tap coverages (browser check in `tests/ui/smoke.checks.mjs`)
+- [x] Final gate: `npm test` 1368/1368, `node scripts/build.mjs && node scripts/smoke.mjs` OK (2 viewports, 117 checks each), no Node globals under `src/`, built page makes no network request (see `OVERNIGHT_LOG.md`); commit + push left to the orchestrator
+- [ ] Dagger's dig thrown against Cover 3  (0 of 200 seeds; the QB's projection has the hook defender undercutting it; two mechanisms tried and reverted by the integrator)
+- [ ] Third / fourth-and-long check-downs  (same root: nothing deeper is open in his picture)
+- [ ] Demo play vs Quarters Match (14.8 yd/play) and the H-across-motion exploit (~22 yd/play vs Cover 3)  (pursuit-lead fix broke integrity rule 11 "tak" and was taken out; zone does not adjust to motion)
+- [ ] Levels post vs Cover 3, Four Verticals vs zone, Scissors  (not reworked)
+- [ ] Calibration inside every band  (completion 76.0, Y/A 8.6, time to throw 2.28, air yards 5.0 are out; 4 of 9 football-logic checks fail)
+- [ ] Ratings that do not move outcomes: Man Coverage, route running, Pocket Awareness; defenders' Play Recognition backwards on interceptions in zone  (measured, not worked on)
+- [ ] Blitz pickup: blitz sack rate below base calls, rare 7-8 s holds  (not worked on)
+- [ ] Runaway sack rates for a poor QB / poor line (27-29%)  (improved from 41% for the line, not solved)
+- [ ] Optimizer falls back to the page when workers are slow to answer  (only seen on a loaded machine; not reproduced alone)
+- [ ] One-tap coverages in thumb reach on a phone  (still in the top ribbon)
+- [ ] Physical Android device test  (no device; headless Chromium touch emulation only)
+- [ ] Determinism on Firefox / Safari  (neither installed in the build container)
+- [ ] Single-thread speed target 150 plays/s  (109 measured; no optimisation attempted)

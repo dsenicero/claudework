@@ -14,6 +14,7 @@
 // draws from world.rng and is identical on every replay.
 
 import { DT, TICK_HZ } from '../core/constants.js';
+import { rngHash, rngHashNormal } from '../core/rng.js';
 
 const PI = Math.PI;
 
@@ -255,20 +256,9 @@ export function observeFlags(world, observerIdx, targetIdx, extraDelayTicks) {
   return h.pflag[slot * h.np + targetIdx];
 }
 
-function hash3(seed, a, b) {
-  let x = (seed ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 1, 0x85ebca6b)) >>> 0;
-  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
-  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
-  x = (x ^ (x >>> 16)) >>> 0;
-  return x;
-}
-
-// Roughly unit-variance value in about [-2.45, 2.45] from a hash (sum of two uniforms).
-function hashNormal(hv) {
-  const u1 = (hv & 0xffff) / 65536;
-  const u2 = (hv >>> 16) / 65536;
-  return (u1 + u2 - 1) * 2.449489742783178;
-}
+// (hash3 / hashNormal: the counter-based noise of core/rng.js - no world.rng draw; see rngHash there)
+const hash3 = rngHash;
+const hashNormal = rngHashNormal;
 
 // The two hash values a (observer, target, axis) triple interpolates between change only once per bucket: they are
 // memoised per triple (keyed on the seed and the bucket), so the hot path is one smoothstep. Same values, bit for bit.

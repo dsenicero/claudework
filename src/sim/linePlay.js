@@ -1081,6 +1081,8 @@ function COST_OK(world, line, b, lp, t, q) {
 
 // Step into the rusher -> quarterback line: the blocker's spot is his own projection on that line (so he slides
 // laterally rather than chasing), a step toward the rusher, never closer to the quarterback than 1.3 yd.
+const QOBS = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+
 function moveToBlock(world, p, t, q) {
   const e = estimate(world, p.idx, t);
   const rx = e.x;
@@ -1090,8 +1092,18 @@ function moveToBlock(world, p, t, q) {
   // tackle who sets on the line from the end to THAT spot turns inside and lets the end run the arc untouched.
   const qs = world.qb;
   const dropping = q.state === 'qb_drop' && qs && typeof qs.setX === 'number' && q.x > qs.setX;
-  const qx = dropping ? qs.setX : q.x;
-  const qy = dropping && typeof qs.setY === 'number' ? qs.setY : q.y;
+  // After the drop it is where the blocker BELIEVES the quarterback is: he is behind him, and a slide or a step up
+  // reaches a blocker one reaction time late like everything else (no instant knowledge of a team-mate's feet).
+  let qx = q.x;
+  let qy = q.y;
+  if (dropping) {
+    qx = qs.setX;
+    if (typeof qs.setY === 'number') qy = qs.setY;
+  } else {
+    observe(world, p.idx, q.idx, QOBS);
+    qx = QOBS.x + QOBS.vx * QOBS.age;
+    qy = QOBS.y + QOBS.vy * QOBS.age;
+  }
   let ux = qx - rx;
   let uy = qy - ry;
   const len = Math.sqrt(ux * ux + uy * uy);
@@ -1258,10 +1270,21 @@ export function updateRushers(world) {
 
 /** A rusher never aims further ahead of a moving quarterback than this (s). */
 export const RUSH_LEAD_MAX_SEC = 1.0;
+/** ... than this (s) while the quarterback is not running (seen slower than RUSH_LEAD_RUN_SPEED yd/s). */
+export const RUSH_LEAD_POCKET_SEC = 0.6;
+export const RUSH_LEAD_RUN_SPEED = 5;
 
 // Seconds until a chaser at `speed` meets a target at relative position (rx, ry) moving with (vx, vy): the smallest
 // positive root of |r + v t| = speed t, capped at RUSH_LEAD_MAX_SEC (also when the target cannot be caught).
 function interceptTime(rx, ry, vx, vy, speed) {
+  // (a quarterback seen below RUSH_LEAD_RUN_SPEED is dropping or shuffling in the pocket, about to stop: the full
+  // lead is for one who is running)
+  const cap = vx * vx + vy * vy >= RUSH_LEAD_RUN_SPEED * RUSH_LEAD_RUN_SPEED ? RUSH_LEAD_MAX_SEC : RUSH_LEAD_POCKET_SEC;
+  const t = interceptRoot(rx, ry, vx, vy, speed);
+  return t > cap ? cap : t;
+}
+
+function interceptRoot(rx, ry, vx, vy, speed) {
   const a = vx * vx + vy * vy - speed * speed;
   const b = 2 * (rx * vx + ry * vy);
   const c = rx * rx + ry * ry;
@@ -1533,8 +1556,11 @@ function contest(world, r, b, q, frozen) {
   b.vx = 0;
   b.vy = 0;
   b.speed = 0;
-  let ux = q.x - r.x;
-  let uy = q.y - r.y;
+  // the fight is steered at the quarterback the rusher SEES (a reaction time old, like the loose rushers' picture):
+  // a slide or a step up behind the pile does not move the pile on the same tick
+  observe(world, r.idx, q.idx, QOBS);
+  let ux = QOBS.x + QOBS.vx * QOBS.age - r.x;
+  let uy = QOBS.y + QOBS.vy * QOBS.age - r.y;
   const dq = Math.sqrt(ux * ux + uy * uy);
   if (dq < 1e-6) {
     ux = -1;
@@ -1708,8 +1734,9 @@ function splitGaps(world, q) {
     const r = players[i];
     const lp = r.brain.lp;
     if (!lp || !lp.rush || r.engagedWith >= 0 || r.state !== 'rush' || r.stun > 0 || lp.phase !== 1) continue;
-    let ux = q.x - r.x;
-    let uy = q.y - r.y;
+    observe(world, i, q.idx, QOBS); // the quarterback he sees, not the one behind the pile right now
+    let ux = QOBS.x + QOBS.vx * QOBS.age - r.x;
+    let uy = QOBS.y + QOBS.vy * QOBS.age - r.y;
     const ul = Math.sqrt(ux * ux + uy * uy);
     if (ul < 1e-6) continue;
     ux /= ul;

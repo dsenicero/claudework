@@ -90,7 +90,7 @@ Body measurements (`heightIn`, `weightLb`, `armIn`) feed `reach`, `standingReach
 | `decel` | yd/s^2 | 0.5·agi + 0.3·cod + 0.2·str | 6 | 8.5 | 12 | x decelScale x fatigueAccelMul | kinematics, routeRunner (braking into breaks) | Maximum braking deceleration. |
 | `lateralAccel` | yd/s^2 | 0.6·agi + 0.4·cod | 4.5 | 6.5 | 10 | x turnScale x fatigueAccelMul | kinematics | Centripetal acceleration available for turning: turn rate = lateralAccel / speed. |
 | `maxTurnRate` | rad/s | 0.7·agi + 0.3·cod | 5 | 8 | 13 | none | kinematics | Cap on turn rate at very low speed (pivoting in place). |
-| `backpedalSpeedFrac` | frac of maxSpeed | 0.6·agi + 0.2·ftw + 0.1·mcv + 0.1·zcv | 0.45 | 0.58 | 0.72 | none | kinematics (intent.mode = backpedal) | Backpedal speed as a fraction of maxSpeed. |
+| `backpedalSpeedFrac` | frac of maxSpeed | 0.6·agi + 0.2·ftw + 0.1·mcv + 0.1·zcv | 0.45 | 0.58 | 0.72 | none | kinematics (intent.mode = backpedal) | Backpedal speed as a fraction of maxSpeed. For a QB the input is 0.75·agi + 0.25·ftw (`QB_DROP_AGI`, section 11). |
 | `shuffleSpeedFrac` | frac of maxSpeed | 0.5·agi + 0.5·ftw | 0.38 | 0.5 | 0.64 | none | kinematics (intent.mode = shuffle), linePlay | Lateral shuffle / kick-slide speed fraction. |
 | `plantTime` | s | 0.6·cod + 0.4·agi | 0.36 | 0.22 | 0.1 | x routeBreakPenalty | routeRunner, coverageBrain | Plant-and-redirect time for a sharp 90-degree cut (scale by angle with plantTimeForCut). |
 | `cutSkillBase` | 0..1 | 0.7·cod + 0.3·agi | 0 | 0.505 | 1 | none | cutSpeedRetention(angle) with no depth class (defenders, carriers) | Generic cutting skill. (linear 0..1) |
@@ -393,3 +393,54 @@ Fresh (fatigue 0), default params, no variance.
 - Fatigue is a single 0..1 scalar; there is no separate aerobic/anaerobic model.
 - Mass affects strength contests through a square-root factor rather than a full momentum simulation here; momentum (`mass × velocity`) is available to the contact resolvers.
 - `rbk` (run blocking) matters in a pass-only simulator through `runBlockPower` - how long a blocker stays on his man once the ball is thrown (linePlay: let-go time = his reaction + clamp(SUSTAIN_BASE + SUSTAIN_POWER x runBlockPower x fatigue - SUSTAIN_SHED x the rusher's shedRate, 0, SUSTAIN_MAX) s), which keeps rushers out of the pursuit - and a 15% share of `push`. There are no drive blocks, screens or downfield blocks in this simulator; the measured effect on yards after the catch is close to zero (see `notes/phase2-audit.md`, finding 30).
+
+## 10. Phase 4 additions (quarterback perception, escape, rush angle)
+
+| constant | file | value | meaning |
+|---|---|---|---|
+| `MISREAD_WINDOW_YD` | qbEval | 3.0 | sigma (yd) of his error on a window's projected separation, x `(1 - optionReadSkill)^1.5`; one draw per look |
+| `MISREAD_LANE_YD` | qbEval | 2.4 | a lane closed by less than this x `(1 - skill)^1.5` x \|N(0,1)\| is judged open |
+| `WAIT_CARRY_TAU` | qbEval | 0.6 s | how much of the wait for a route's break a defender is assumed to keep moving for |
+| `PUMP_LATEST_FRAC` / `PUMP_LATEST_SKILL` | qbBrain | 0.35 / 0.5 | he can pull the ball down while at least 0.35 + 0.5 x (0.55 - skill) of the motion is still to come (stock QB 0.19: later for better readers) |
+| `PUMP_RISK_MUL` / `PUMP_RISK_SKILL` | qbBrain | 2 / 1.0 | he pulls it down when his estimate passes (2 + (0.55 - skill)) x the risk he accepts |
+| `RELEASE_BAIL_MIN` / `RELEASE_BAIL_EXTRA` | qbBrain | 0.4 / 1.6 | at the release he wastes the ball when his estimate is above 0.4 and above (pump multiple + 1.6) x accepted |
+| `ESCAPE_LOOK_SEC`, `ESCAPE_ACCEL_TAU`, `ESCAPE_PURSUIT_SPEED`, `ESCAPE_REACH_YD` | qbBrain | 1.25 s, 0.45 s, 8 yd/s, 1.1 yd | the race he runs in his head: his distance after t (exponential acceleration to his top speed) against each perceived defender's (speed x t + reach) |
+| `ESCAPE_MARGIN_SEC` | qbBrain | 0.4 s | he looks to escape when the free rusher's ETA is inside release time + this, after recognition time |
+| `SCRAMBLE_MAX_DEPTH`, `SCRAMBLE_MAX_SEC` | qbBrain | 12 yd, 4 s | no lane deeper than this behind the line; after this long behind the line he throws it away or turns upfield |
+| `BLIND_SIDE_SEE_ANGLE`, `BLIND_SIDE_FIELD_ANGLE` | qbBrain | 0.85, 0.3 rad | left of his eyes by more than the first AND left of straight downfield by more than the second = not seen |
+| `BLIND_FEEL_BASE`, `BLIND_FEEL_GAIN` | qbBrain | 1.0, 2.5 yd | unseen rusher is felt inside base + gain x pocketSense |
+| `RUSH_LEAD_MAX_SEC`, `RUSH_LEAD_POCKET_SEC`, `RUSH_LEAD_RUN_SPEED` | linePlay | 1.0 s, 0.6 s, 5 yd/s | free rusher aims pursuitAngleSkill x min(intercept time, cap) ahead of the QB he observes; the smaller cap while the QB moves slower than 5 yd/s |
+| `BAT_POP_FULL_SPEED` | catch | 14 yd/s | a batted ball pops up 2 yd/s x min(1, ball speed / 14) |
+
+Scramble decision: lane score = `min(margin, 3) + 0.9 x cos(lane) - 0.08 x |lane angle|`; he goes when the best
+lane's margin is at least `0.25 + clamp01((9 - maxSpeed) / 2)` s (a slow quarterback needs a full extra second).
+
+## 11. Final-pass additions (end of Phase 4)
+
+| constant | file | value | meaning |
+|---|---|---|---|
+| `ENGAGED_REACH_FRAC` | catch | 0.8 | a defender locked in a block gets a hand up to 0.8 x his standing reach (a free pass rusher with his hands up: all of it). Was 0.95 |
+| (lane scan, locked defender) | qbEval | `ENGAGED_REACH_FRAC - 0.03` | the height the quarterback credits a blocked rusher with when he checks the lane: just under what the catch model gives him, so the two agree |
+| `RUSHER_INT_SHARE` | qbEval | 0.2 | share of the lane interception risk the quarterback keeps when the man in the lane is a rusher within `RUSHER_DEPTH_YD` of the line: a lineman bats a ball down far more often than he catches it |
+| `MISREAD_LANE_YD` (changed) | qbEval | 2.4 | the lane error is now signed: one draw x 2.4 x `(1 - skill)^1.5` yd is added to the lane margin, so a poor reader both throws into lanes that are closed and holds the ball on lanes that are open. Before, the error could only open a lane |
+| `SIGMA_BELIEF_CAP` | qbEval | 1.5 | the scatter the quarterback believes he has is at most 1.5 x the scatter of a rating-50 passer at that distance (with the same pressure, platform and throw-type multipliers). The ball still flies with his real scatter (`accuracySigmaAt`); only his estimate is capped, so an inaccurate quarterback throws and misses instead of refusing every throw |
+| `SLOW_READER_DWELL` | qbBrain | 0.8 | time on a read is multiplied by `1 + 0.8 x s x sqrt(s)`, `s = 1 - optionReadSkill`. A slow processor stays on each read longer |
+| `QB_DROP_AGI` | attributes | 0.75 | a quarterback's `backpedalSpeedFrac` (his drop) is read from `0.75 agi + 0.25 ftw` on the same curve; man / zone coverage ratings no longer enter it. Everyone else is unchanged |
+
+Other final-pass rules, in words:
+
+* **Option routes** (`routeRunner.js`). When the receiver picks his option, the quarterback's read of the same
+  leverage is taken once, through the quarterback's own delayed observation, and kept (`rr.opt.qbAlt`). Before, his
+  expectation was re-read every tick and could flip between the decision to throw and the release.
+* **Counter-based noise** (`core/rng.js`). `rngHash(seed, a, b)` and `rngHashNormal(h)` are the one sanctioned
+  source of noise that is not a stream draw: a hash of the play seed and two integers (player, tick or look).
+  `perception.js` and `qbEval.js` use them where a value must be the same whether or not some other code drew from
+  a stream first. A static test scans `src/sim`, `src/core`, `src/offense` and `src/defense` for `Math.random` and
+  home-made integer hashes anywhere else.
+* **Pass rush: one rusher, two moves** (`linePlay.js`). Power and finesse are separate shed rates against the same
+  blocker (`rateP` from `powerRush` against anchor, `rateF` from `finesseRush` against `mirrorSkill`) and the
+  rusher works whichever is winning. A power rusher's Finesse Moves rating therefore changes nothing until it is
+  high enough for the finesse rate to pass his power rate: for the stock defensive line, Finesse Moves 25 and 50
+  give identical results. The rating is live at the top of its range (the verifier's 5-against-95 sweep changed telemetry for every rating); its lower half is dead for a power rusher.
+* **Yard lines in text** (`constants.js` `yardLineLabel`). Spots in the play-by-play are written as yard lines
+  ("own 42", "opp 23"), never as raw field coordinates.

@@ -84,6 +84,11 @@ export function mountLabPanel(el, ctx, lab) {
     const before = getState().play;
     if (coverageId && before.defense.coverageId !== coverageId) dispatch(actions.setCoverage(coverageId, { rerun: false }));
     dispatch(actions.runSim({ seed: row.seed, autoplay: true }));
+    const simErr = getState().sim.error;
+    if (simErr) {
+      toast(`That play could not be replayed. ${simErr}`, { kind: 'bad', ms: 5200 });
+      return;
+    }
     const r = getState().sim.result;
     const same = !!r && r.outcome === row.outcome && Math.abs(r.yards - row.yards) < 0.011;
     const vs = coverageId ? ` vs ${COVERAGE_LABELS[coverageId] || coverageId}` : '';
@@ -351,8 +356,11 @@ export function mountLabPanel(el, ctx, lab) {
     return `Out of date: the play has changed since ${what} ran. These numbers describe the play as it was then. Run it again to update them.`;
   }
 
+  const seenStatus = {};
   function paintRun(run, els, slot, play) {
     const running = run.status === 'running';
+    const was = seenStatus[slot];
+    seenStatus[slot] = run.status;
     els.run.setDisabled(running);
     els.cancel.el.hidden = !running;
     els.progress.el.hidden = run.status === 'idle';
@@ -363,6 +371,12 @@ export function mountLabPanel(el, ctx, lab) {
     const stale = model.isStale(slot, play);
     els.stale.hidden = !stale;
     if (stale) els.stale.textContent = staleText(slot === 'matrix' ? 'this comparison' : 'this batch');
+    // Feedback where the eye is: on a phone the progress line starts below the fold of the half sheet, so it is
+    // brought into view when a run starts or fails, and the first results are when it finishes.
+    if (was !== undefined && was !== run.status && typeof els.status.scrollIntoView === 'function') {
+      if (running || run.status === 'error') els.status.scrollIntoView({ block: 'nearest' });
+      else if (was === 'running' && run.status === 'done' && w.isTouchLayout()) els.progress.el.scrollIntoView({ block: 'start' });
+    }
     return stale;
   }
 

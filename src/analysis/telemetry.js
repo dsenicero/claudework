@@ -646,14 +646,18 @@ function buildSections(recording, rep) {
 
   const qb = [
     row('ttt', 'Time to throw', isNum(r.timeToThrow) ? txtTime(r.timeToThrow) : 'No throw', { tick: kt.throwTick, hint: 'Snap to ball release.' }),
-    row('ttp', 'Time to pressure', isNum(r.timeToPressure) ? txtTime(r.timeToPressure) : 'Never pressured', { tick: rep.pressure.firstTick, hint: 'Snap to the first meaningful pressure.' }),
+    row('ttp', 'Time to pressure', isNum(r.timeToPressure) ? txtTime(r.timeToPressure)
+      : th && isNum(th.pressureAtRelease) && th.pressureAtRelease >= PRESSURE_LEVEL ? `No free rusher, but he felt the rush (${txtPct(th.pressureAtRelease)} at release)` : 'Never pressured',
+    { tick: rep.pressure.firstTick, hint: 'Snap to the first pressure event: a rusher loose and closing on the quarterback. Rushers still being blocked can be felt without one (see Pressure at release).' }),
     row('pocket', 'Pocket duration', isNum(r.pocketDuration) ? txtTime(r.pocketDuration) : '-', { hint: 'How long viable protection existed.' }),
     row('target', 'Targeted receiver', th && th.targetId ? `${who(recording, th.targetId)}${rep.targetRoute ? ` - ${routeLabel(rep.targetRoute)}` : ''}` : 'None', { tick: kt.commitTick, players: th && th.targetId ? [th.targetId] : null }),
     row('reads', 'Read progression', rep.readSequence.length ? rep.readSequence.join(' > ') : '-', { hint: 'The receivers the quarterback actually looked at, in order.' }),
   ];
   if (th && !th.throwaway) {
-    qb.push(row('comp', 'Est. completion chance', txtPct(th.estCompletionProb), { tick: kt.commitTick, hint: 'The quarterback model\'s estimate when he decided to throw.' }));
-    qb.push(row('int', 'Est. interception risk', txtPct(th.estInterceptionProb), { tick: kt.commitTick }));
+    qb.push(row('comp', 'Est. completion, at the decision', txtPct(th.estCompletionProb), { tick: kt.commitTick, hint: 'The quarterback model\'s estimate when he decided to throw.' }));
+    qb.push(row('int', 'Est. interception, at the decision', txtPct(th.estInterceptionProb), { tick: kt.commitTick }));
+    if (r && isNum(r.estCompletionProb)) qb.push(row('comp-rel', 'Est. completion, at release', txtPct(r.estCompletionProb), { tick: kt.throwTick, hint: 'His estimate again as the ball left his hand, after the windup: the picture has usually moved.' }));
+    if (r && isNum(r.estInterceptionProb)) qb.push(row('int-rel', 'Est. interception, at release', txtPct(r.estInterceptionProb), { tick: kt.throwTick }));
   }
   out.push({ id: 'qb', title: 'Quarterback', rows: qb });
 
@@ -666,8 +670,8 @@ function buildSections(recording, rep) {
       t.push(row('sep-commit', 'Separation at the decision', txtYd(th.sepAtCommit), { tick: th.commitTick }));
       t.push(row('sep-release', 'Separation at release', txtYd(th.sepAtRelease), { tick: th.releaseTick, players: th.closestAtRelease ? [th.targetId, th.closestAtRelease.id] : null }));
       t.push(row('sep-arrival', 'Separation at ball arrival', txtYd(th.sepAtArrival), { tick: th.arrivalTick, players: th.closestAtArrival ? [th.targetId, th.closestAtArrival.id] : null }));
-      t.push(row('window', 'Throwing window', isNum(th.windowYards) ? `${txtYd(th.windowYards)} at arrival${th.window ? `, open ${txtTime(th.window.t0)} to ${txtTime(th.window.t1)}` : ''}` : '-',
-        { tick: th.window ? th.window.tick0 : th.commitTick, hint: 'Projected gap to the nearest defender when the ball gets there, and how long the quarterback judged the window open.' }));
+      t.push(row('window', 'Throwing window', isNum(th.windowYards) ? `${txtYd(th.windowYards)} at arrival${th.window ? `, open ${txtTime(th.window.t0)} to ${txtTime(isNum(th.commitT) && th.window.t1 > th.commitT ? th.commitT : th.window.t1)}${th.window.openAtDecision ? ' (still open at the decision)' : ''}` : ''}` : '-',
+        { tick: th.window ? th.window.tick0 : th.commitTick, hint: 'Projected gap to the nearest defender when the ball gets there. The open interval is the evaluator\'s window for this receiver on every tick up to the decision - computed whether or not the quarterback was looking at him.' }));
       if (th.closestAtRelease) {
         t.push(row('closest', 'Closest defender at release', `${th.closestAtRelease.id} at ${txtYd(th.closestAtRelease.dist)} - ${assignmentText(recording, th.closestAtRelease.id, th.releaseTick) || 'no assignment'}`,
           { tick: th.releaseTick, players: [th.closestAtRelease.id] }));

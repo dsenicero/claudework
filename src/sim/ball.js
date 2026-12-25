@@ -932,6 +932,7 @@ export function throwBall(world, spec) {
     st.targetIdx = targetIdx;
     st.throwType = type;
     st.throwaway = throwaway;
+    st.throwawayNearIdx = throwaway && typeof s.nearIdx === 'number' ? s.nearIdx : -1;
   }
   const target = targetIdx >= 0 ? world.players[targetIdx] : null;
   const depth = intendedX - num(world.losX, fromX);
@@ -947,7 +948,7 @@ export function throwBall(world, spec) {
     emit(world, 'throwaway', {
       actor: passer,
       text: s.ground
-        ? `${passer.id} throws the ball into the ground${typeof s.nearIdx === 'number' && s.nearIdx >= 0 ? ` near ${world.players[s.nearIdx].id}` : ''} (${data.speed} yd/s, ${data.eta} s).`
+        ? `${passer.id} throws the ball away, low at the ground${typeof s.nearIdx === 'number' && s.nearIdx >= 0 ? ` near ${world.players[s.nearIdx].id}` : ''} (${data.speed} yd/s, ${data.eta} s).`
         : `${passer.id} throws the ball away toward the ${wantY < FIELD.WIDTH / 2 ? 'right' : 'left'} sideline (${data.speed} yd/s, ${data.eta} s).`,
       data,
     });

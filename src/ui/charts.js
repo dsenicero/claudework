@@ -346,7 +346,8 @@ function createChartBase(opts, impl) {
       hideTip();
       return;
     }
-    ctx.font = `11px ${theme.font}`;
+    // (12 px on the phone layout - html.gl-mobile - where 11 px canvas text was under the readable minimum)
+    ctx.font = `${typeof document !== 'undefined' && document.documentElement.classList.contains('gl-mobile') ? 12 : 11}px ${theme.font}`;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     impl.draw({ ctx, width, height, theme, active });

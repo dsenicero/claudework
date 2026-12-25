@@ -347,7 +347,8 @@ export function mountOptimizerPanel(el, ctx, feature) {
     if (!res) return;
     const obj = res.objective;
     off.headline.textContent = res.headline;
-    off.headline.dataset.tone = res.recommended ? 'good' : 'neutral';
+    const best = res.recommended ? res.ranked.find((r) => r.id === res.recommended) : null;
+    off.headline.dataset.tone = best ? (best.warning ? 'warn' : 'good') : 'neutral';
     caveat.textContent = res.caveat;
     if (res.baseline.train.n > 0) {
       const unit = obj.unit === '%' ? '%' : ` ${obj.unit}`;
@@ -375,6 +376,7 @@ export function mountOptimizerPanel(el, ctx, feature) {
           h('div', { class: 'gl-optimizer__title' }, r.changes.length > 1 ? h('span', { class: 'gl-optimizer__kind', text: KIND_LABEL.combo }) : null, r.changes.length > 1 ? h('ul', { class: 'gl-optimizer__changes' }, r.changes.map((c) => h('li', { text: c }))) : h('span', { text: r.label })),
           h('div', { class: 'gl-optimizer__sentence', text: r.sentence }),
           r.stats.n > 0 ? h('div', { class: 'gl-optimizer__stats', text: statsLine(r.stats) }) : null,
+          r.warning ? h('div', { class: 'gl-optimizer__flag', dataset: { gl: `optimizer-warning-${r.rank}` }, text: r.warning }) : null,
           h('div', { class: 'gl-optimizer__row-actions' }, applyBtn.el, wiBtn ? wiBtn.el : null)),
         h('td', { class: 'is-num gl-optimizer__num', dataset: { tone: tone(r.train) } }, deltaCell(r.train, obj.digits, false), h('small', { text: r.train.n > 0 ? `${r.train.n} seeds` : '' })),
         h('td', { class: 'is-num gl-optimizer__num', dataset: { tone: tone(r.heldOut) } }, deltaCell(r.heldOut, obj.digits, true), h('small', { text: r.heldOut ? `${r.heldOut.n} seeds` : '' })),

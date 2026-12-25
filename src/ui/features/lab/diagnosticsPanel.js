@@ -279,7 +279,9 @@ export function mountDiagnosticsPanel(el, ctx) {
         candTable.setRows(c ? c.rows : []);
         candTable.el.hidden = !c;
         w.setText(qbNote, c
-          ? `At ${fmt.time(c.t)}: eyes on ${c.readId || 'nobody yet'}, pocket pressure ${Math.round((c.pressure || 0) * 100)}%. Window is how open the model judges each receiver (100% = throw it).`
+          ? (c.released
+            ? `At ${fmt.time(c.t)} the ball is already out (or the play is over): the quarterback is no longer judging anybody, so Window is blank. Separation and the nearest defender are still the recorded positions.`
+            : `At ${fmt.time(c.t)}: eyes on ${c.readId || 'nobody yet'}, pocket pressure ${Math.round((c.pressure || 0) * 100)}%. Window is how open the model judges each receiver (100% = throw it).`)
           : 'Run the play and scrub the replay: this shows how open the quarterback model judges every receiver on each tick, and every scored decision he made.');
       }
       const ek = `r${state.sim.runId}|${rec ? 1 : 0}`;

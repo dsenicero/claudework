@@ -12,6 +12,7 @@
 // Route points are relative to the player's SNAP SPOT: his alignment, or the end of his motion when he has one.
 
 import { FIELD } from '../../../core/constants.js';
+import { ROUTE_MAX_POINTS } from '../../../offense/playbuilder.js';
 import { resolveRoute, getRouteTemplate, mirrorRoute, isBackfieldAlign } from '../../../offense/routes.js';
 import { buildMotion, getMotionType, motionEndAlign } from '../../../offense/motion.js';
 import { mirrorFormation, buildAlignment, getFormation, FORMATIONS, clampAlignmentToField, formationSupports } from '../../../offense/formations.js';
@@ -287,6 +288,7 @@ export function addRoutePoint(draft, id) {
     ux /= l;
     uy /= l;
   }
+  if (pts.length >= ROUTE_MAX_POINTS) return -1;
   const q = clampPoint(draft, p, last.dx + ux * 4, last.dy + uy * 4);
   if (q.dx === last.dx && q.dy === last.dy) return -1;
   pts.push({ dx: q.dx, dy: q.dy, cut: 'sharp', speed: 1 });

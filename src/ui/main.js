@@ -148,6 +148,8 @@ export function boot(root) {
     },
     registerPanel,
     registerOverlay,
+    /** Show a toast (automation and features outside the registry). */
+    toast: (message, opts) => toast(message, opts),
     listPanels,
     listOverlays,
     /** Phase 3 features that registered, and the ones that threw while registering ([] when all is well). */
