@@ -269,6 +269,15 @@ tab bar. A tab opens the **bottom sheet** with that tab's panels:
   (`__GL.playerClient('Z')` gives client coordinates for pointer gestures). Screenshots go to `test-results/`
   (`ui-<device>-design.png`, `-replay.png`, `-sheet.png`): look at them before you call a UI change done.
 - A check must not depend on the outcome of a particular seed: the simulation is tuned continuously.
+- **How `scripts/smoke.mjs` runs the files.** The built-in checks plus `tests/ui/smoke.checks.mjs` (foundation checks,
+  then the "phase 3:" integration checks) run in order on ONE page per device. Every feature file
+  `tests/<area>/smoke.checks.mjs` is discovered automatically and runs on its OWN fresh page and browser context, so a
+  feature's leftovers cannot break another feature. `--checks <file>` runs only the named feature files,
+  `--skip-features` none, `--skip-core` skips `tests/ui/smoke.checks.mjs`. The first-run hint is dismissed with its
+  own button right after each load (do not use an init script that writes `localStorage`: on `file://` it races the
+  storage load on reload and loses keys).
+- `tests/analysis-mc/browser.mjs --file <built.html>` is the long Monte Carlo browser exercise (workers on / off,
+  10,000 plays); it is not part of the smoke run.
 
 ## 9. Phase 3 feature guide
 
@@ -278,15 +287,15 @@ Nine features are built in parallel in one tree. Everything below exists so that
 
 | feature | scope | source directory | CSS file | tests | suggested home (desktop region / mobile tab) |
 | --- | --- | --- | --- | --- | --- |
-| `film` | telemetry, receiver table, diagnostics, event log | `src/ui/features/film/` | `styles/film.css` | `tests/film/` | bottom / `replay` |
-| `overlays` | analysis overlays on the field | `src/ui/features/overlays/` | `styles/overlays.css` | `tests/overlays/` | overlays only (chips appear automatically); a legend panel, if any: right / `more` |
-| `players` | attributes + archetypes | `src/ui/features/players/` | `styles/players.css` | `tests/players/` | left / `players` |
-| `lab` | coaching params, situation, dev diagnostics | `src/ui/features/lab/` | `styles/lab.css` | `tests/lab/` | right / `more` |
-| `defense` | defensive rules editor | `src/ui/features/defense/` | `styles/defense.css` | `tests/defense-ui/` (`tests/defense/` is the engine's) | right / `defense` |
-| `offense` | protection, QB progression, route editing, motion | `src/ui/features/offense/` | `styles/offense.css` | `tests/offense-ui/` (`tests/offense/` is the engine's) | left / `design` |
-| `montecarlo` | batch runs, distributions, coverage matrix | `src/ui/features/montecarlo/` | `styles/montecarlo.css` | `tests/montecarlo/` | bottom / `analyze` |
-| `whatif` | A/B comparison + side-by-side | `src/ui/features/whatif/` | `styles/whatif.css` | `tests/whatif/` | bottom / `analyze` |
-| `playbook` | storage, import / export, PNG | `src/ui/features/playbook/` | `styles/playbook.css` | `tests/playbook/` | left / `more` |
+| `film` | telemetry, receiver table, diagnostics, event log | `src/ui/features/film/` | `styles/film.css` | `tests/analysis-film/` | bottom / `replay` |
+| `overlays` | analysis overlays on the field | `src/ui/features/overlays/` | `styles/overlays.css` | `tests/ui-overlays/` | overlays only (chips appear automatically); a legend panel, if any: right / `more` |
+| `players` | attributes + archetypes | `src/ui/features/players/` | `styles/players.css` | `tests/ui-players/` | left / `players` |
+| `lab` | coaching params, situation, dev diagnostics | `src/ui/features/lab/` | `styles/lab.css` | `tests/ui-lab/` | right / `more` |
+| `defense` | defensive rules editor | `src/ui/features/defense/` | `styles/defense.css` | `tests/ui-defense/` (`tests/defense/` is the engine's) | right / `defense` |
+| `offense` | protection, QB progression, route editing, motion | `src/ui/features/offense/` | `styles/offense.css` | `tests/ui-offense/` (`tests/offense/` is the engine's) | left / `design` |
+| `montecarlo` | batch runs, distributions, coverage matrix | `src/ui/features/montecarlo/` | `styles/montecarlo.css` | `tests/analysis-mc/` | bottom / `analyze` |
+| `whatif` | A/B comparison + side-by-side | `src/ui/features/whatif/` | `styles/whatif.css` | `tests/analysis-whatif/` | bottom / `analyze` |
+| `playbook` | storage, import / export, PNG | `src/ui/features/playbook/` | `styles/playbook.css` | `tests/ui-playbook/` | left / `more` |
 
 Pure, DOM-free logic goes in `src/analysis/<feature>*.js` (unit-tested with `node --test`); DOM code stays under
 `src/ui/features/<feature>/`. Namespaces, all prefixed with your feature id:
@@ -518,3 +527,45 @@ same fallback. Each embedded worker carries its own copy of the engine (about 1 
   a desktop sidebar; nothing scrolls sideways.
 - You edited only your own files plus your two lines in `features/index.js`; `DECISIONS.md` (append) and
   `notes/ui-<feature>.md` are written.
+
+## 10. Phase 3 as integrated
+
+Ten features are registered in `features/index.js` (the nine of section 9.1 plus `help`). Where everything lives:
+
+| panel id | title | desktop region | phone tab | feature |
+| --- | --- | --- | --- | --- |
+| `play-setup` | Play | left | Design | core |
+| `roster` | Roster | left | Players | core |
+| `offense` | Designer | left | Design | offense |
+| `playbook` | Playbook | left | More | playbook |
+| `inspector` | Player | right | Players | core |
+| `defense-setup` | Defense | right | Defense | defense (replaces the core panel of the same id) |
+| `view` | View | right | More | core (overlay menu from `overlayMenu.js`) |
+| `players` | Attributes | right | Players | players |
+| `lab` | Coaching Lab | right | More | lab |
+| `help` | Help | right | More | help |
+| `decision-log` | Decision Log | bottom | Replay | core |
+| `summary` | Summary | bottom | Analyze | core |
+| `film` | Film Study | bottom | Analyze | film |
+| `film-events` | Event Log | bottom | Replay | film |
+| `lab-diagnostics` | Dev Diagnostics | bottom | More | lab |
+| `montecarlo` | Monte Carlo | bottom | Analyze | montecarlo |
+| `whatif` | What-If | bottom | Analyze | whatif |
+
+- **Tab strips wrap.** The sidebars and the phone sheet hold more panels than fit on one line, so their strips wrap
+  onto a second row instead of scrolling (sidebar tabs show the name only, the bottom strip keeps icons). Every panel
+  is one tap away on desktop and at most two taps on a phone (bottom tab, then the panel name); the smoke check
+  "phase 3: every feature registered..." fails if a tab is clipped. Keep titles short when you add a panel.
+- **Help** (`features/help/`): the Help panel (lab loop, about the numbers, where things are, shortcuts from
+  `SHORTCUT_HELP`, touch gestures) and the first-run hint, a dismissible card over the field remembered under the
+  storage key `help/seen`. It closes by itself on the first Run. Open Help with the toolbar `data-gl="help"` button
+  (desktop), the overflow menu (phone) or `openHelp(store)`. `data-gl`: `help-panel`, `help-estimates`,
+  `help-show-hint`, `help-hint`, `help-hint-dismiss`, `help-hint-open`.
+- **Narrow phones.** Below 400 px the one-tap coverage ribbon tightens so Cover 3 / Tampa 2 / Quarters Match all stay
+  on screen.
+- **Control inventory.** `notes/phase3-controls.md` lists every control with the state it writes. When you add a
+  control, it must appear there with a real target (a PlayConfig field the engine consumes, a view setting, or an
+  action).
+- **Per-feature hand-off notes** with the full `data-gl` lists: `notes/ui-<feature>.md`; integration results and
+  measured performance: `notes/phase3-integration.md`.
+

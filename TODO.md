@@ -35,21 +35,24 @@ Legend: `- [ ]` open · `- [x]` done and verified by automated tests. Contract: 
 - [ ] Deferred from the audit: coverage adjustment to motion; Cover 3 FS vs four verticals; Cover 0 one-on-one shot; long throws evaluated as lobs; QB leaving the first read early; jet-motion route re-basing; check-release back vs free edge in unbalanced formations; red-zone safety depth; blitz sack rate below base calls; interception % 4.1 and Y/A 9.0 above band
 
 ## Phase 3 — Laboratory UI & analysis
-- [ ] Canvas field renderer (proportional field, hashes, numbers, end zones), camera zoom/pan/follow/overview, portrait rotation
-- [ ] Player markers (position label, number, heading), selection, drag-drop alignment with snapping
-- [ ] Route editor: draw/edit control points, cut types, release delay, preset routes/concepts, mirror
-- [ ] Toolbar: play/formation/personnel/coverage selectors, sim controls, situation editor, one-tap Cover 3 / Tampa 2 / Quarters
-- [ ] Panels: attributes editor + archetypes, defensive rules editor (per-defender assignment, zones, cushion, leverage), protection + QB progression editor, Coaching-Lab params
-- [ ] Replay: play/pause/restart/step/loop/scrub, 0.1×–4×, follow player, side-by-side synchronized compare
-- [ ] Overlays (15 toggles): routes, trails, zones, man lines, leverage, velocity, QB vision/progression, catch points, lanes, windows, separation, pressure, engagements, pursuit, conflicts
-- [ ] Decision log + event log + post-play telemetry report; per-receiver report + separation/window time-series chart
-- [ ] Defensive diagnostics (plain-English, both offensive and defensive successes)
-- [ ] Monte Carlo 10/100/1k/10k chunked async + progress + cancel; coverage comparison matrix; heatmaps
-- [ ] What-If A/B identical-seed comparison with diff report
-- [ ] Playbook: localStorage, JSON import/export, duplicate/branch, undo/redo, mirror; PNG export
-- [ ] Mobile layout: bottom tab bar + sheets, touch editing, pinch zoom
-- [ ] Developer diagnostics panel (assignments, state transitions, decision scores, frame timing, sim perf)
-- [ ] Gate: Playwright headless smoke tests on built `index.html` (desktop + mobile viewport, file://); commit + push
+Verified by the Phase-3 integration gate (`notes/phase3-integration.md`): full `npm test`, `node scripts/build.mjs && node scripts/smoke.mjs` (core + 8 feature check files, desktop 1440x900 and mobile 412x915 touch), and a scripted sweep of every control (`notes/phase3-controls.md`).
+- [x] Canvas field renderer (proportional field, hashes, numbers, end zones), camera zoom/pan/follow/overview, portrait rotation
+- [x] Player markers (position label, number, heading), selection, drag-drop alignment with snapping
+- [x] Route editor: draw/edit control points, cut types, release delay, preset routes/concepts, mirror
+- [x] Toolbar: play/formation/personnel/coverage selectors, sim controls, situation editor, one-tap Cover 3 / Tampa 2 / Quarters  (situation editor lives in the Play panel and Coaching Lab > Situation; timeouts and defensive aggression are stored but not simulated, so they have no control)
+- [x] Panels: attributes editor + archetypes, defensive rules editor (per-defender assignment, zones, cushion, leverage), protection + QB progression editor, Coaching-Lab params  (not built: free-drawn polygon zones, custom personnel packages, substitutions, an editable drop depth - the engine has no field for it)
+- [x] Replay: play/pause/restart/step/loop/scrub, 0.1×–4×, follow player, side-by-side synchronized compare  (side by side = What-If "Side by side"; the A pane is view-only)
+- [x] Overlays (15 toggles): routes, trails, zones, man lines, leverage, velocity, QB vision/progression, catch points, lanes, windows, separation, pressure, engagements, pursuit, conflicts  (block winner, time-to-QB, catch points and conflicts are inferred from recorded positions / sparse QB events, see DECISIONS.md)
+- [x] Decision log + event log + post-play telemetry report; per-receiver report + separation/window time-series chart
+- [x] Defensive diagnostics (plain-English, both offensive and defensive successes)  (rule-based on logged events; "leverage error" and "excessive depth" are covered only by the cushion and covering-grass rules)
+- [x] Monte Carlo 10/100/1k/10k chunked async + progress + cancel; coverage comparison matrix; heatmaps  (matrix tops out at 1,000 per coverage)
+- [x] What-If A/B identical-seed comparison with diff report
+- [x] Playbook: localStorage, JSON import/export, duplicate/branch, undo/redo, mirror; PNG export
+- [x] Mobile layout: bottom tab bar + sheets, touch editing, pinch zoom  (headless Chromium touch emulation at 412x915 and 360x640 only; not yet tried on a physical Android phone)
+- [x] Developer diagnostics panel (assignments, state transitions, decision scores, frame timing, sim perf)
+- [x] First-run hint + Help / About panel (lab loop, shortcuts, "simulated estimates")
+- [x] Gate: Playwright headless smoke tests on built `index.html` (desktop + mobile viewport, file://); commit + push  (smoke gate green, see notes/phase3-integration.md; commit + push and writing the root `index.html` are left to the orchestrator)
+- [ ] Follow-ups found in integration: two embedded engine copies for workers (batch + montecarlo, ~1.06 MB each); recording lacks per-tick block progress / rusherTime / projected catch points (overlays approximate); the defense ignores down, distance, clock and score; some sliders move few seeds (anticipationScale, tackleDifficulty); real-device Android test
 
 ## Phase 4 — Audit, expansion, handoff
 - [ ] Adversarial audits: sim integrity/no-omniscience, determinism, football realism calibration, dead-control sweep, mobile touch ergonomics, canvas performance

@@ -29,19 +29,20 @@
 //     "calls" region below, on the line reserved for the feature. Do not reorder or reformat other lines.
 
 // ---- imports (one line per feature; keep this order) -----------------------------------------------------------
-// film:       import { registerFilmFeature } from './film/index.js';
-// overlays:   import { registerOverlaysFeature } from './overlays/index.js';
-// players:    import { registerPlayersFeature } from './players/index.js';
-// lab:        import { registerLabFeature } from './lab/index.js';
-// defense:    import { registerDefenseFeature } from './defense/index.js';
-// offense:    import { registerOffenseFeature } from './offense/index.js';
-// montecarlo: import { registerMonteCarloFeature } from './montecarlo/index.js';
-// whatif:     import { registerWhatIfFeature } from './whatif/index.js';
-// playbook:   import { registerPlaybookFeature } from './playbook/index.js';
+import { registerFilmFeature } from './film/index.js';
+import { registerOverlaysFeature } from './overlays/index.js';
+import { registerPlayersFeature } from './players/index.js';
+import { registerLabFeature } from './lab/index.js';
+import { registerDefenseFeature } from './defense/index.js';
+import { registerOffenseFeature } from './offense/index.js';
+import { registerMonteCarloFeature } from './montecarlo/index.js';
+import { registerWhatIfFeature } from './whatif/index.js';
+import { registerPlaybookFeature } from './playbook/index.js';
+import { registerHelpFeature } from './help/index.js';
 // ---- end imports -----------------------------------------------------------------------------------------------
 
 /** Feature ids in registration order (also the directory names under src/ui/features/). */
-export const FEATURE_IDS = Object.freeze(['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'playbook']);
+export const FEATURE_IDS = Object.freeze(['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'playbook', 'help']);
 
 /**
  * Register every Phase 3 feature. Returns { registered: [featureId], errors: [{ feature, message, stack }] }.
@@ -61,15 +62,16 @@ export function registerFeatures(ctx) {
   };
 
   // ---- calls (one line per feature; keep this order) -----------------------------------------------------------
-  // film:       add('film', registerFilmFeature);
-  // overlays:   add('overlays', registerOverlaysFeature);
-  // players:    add('players', registerPlayersFeature);
-  // lab:        add('lab', registerLabFeature);
-  // defense:    add('defense', registerDefenseFeature);
-  // offense:    add('offense', registerOffenseFeature);
-  // montecarlo: add('montecarlo', registerMonteCarloFeature);
-  // whatif:     add('whatif', registerWhatIfFeature);
-  // playbook:   add('playbook', registerPlaybookFeature);
+  add('film', registerFilmFeature);
+  add('overlays', registerOverlaysFeature);
+  add('players', registerPlayersFeature);
+  add('lab', registerLabFeature);
+  add('defense', registerDefenseFeature);
+  add('offense', registerOffenseFeature);
+  add('montecarlo', registerMonteCarloFeature);
+  add('whatif', registerWhatIfFeature);
+  add('playbook', registerPlaybookFeature);
+  add('help', registerHelpFeature);
   // ---- end calls -----------------------------------------------------------------------------------------------
 
   return { registered, errors };

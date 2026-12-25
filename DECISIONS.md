@@ -595,3 +595,454 @@ air is put on the ground in one tick; blitzes now sack less often than base call
   storage is blocked or full the value is kept in memory and the call says `persisted: false` so the UI can be honest.
   `openFile` detects "cancel" with the `cancel` event plus a window-focus fallback (1 s grace); on a browser with
   neither signal the promise would stay pending, which is harmless (nothing waits on it but the caller).
+
+## Phase 3: film-study overlays (src/ui/features/overlays, src/ui/overlayMenu.js, tests/ui-overlays)
+
+- **Ten overlays, all read-only.** `separation`, `leverage`, `conflict`, `qb-vision`, `lanes`, `windows`, `catch-point`,
+  `pressure`, `blocking`, `pursuit` are registered through `registerOverlay` and draw only from the display frame at the
+  replay cursor, the recording's events and (design mode) the PlayConfig line-up. Nothing imports the engine, calls
+  `step`, or writes to a recording; `src/sim/recording.js` was NOT changed.
+- **Recorded vs inferred, stated honestly.** Recorded and shown as-is: separation and nearest defender (`m.sep`, `m.nd`),
+  the QB's lane judgement (`m.lane`), window score (`m.win`), pressure (`qb.pressure`), look point and vision
+  half-angle (`qb.lookX/lookY/cone`), current read (`qb.readId`), rusher flags (`m.rush`), engagements (`engagedWith`),
+  ball x/y/z per frame, and the QB's evaluation / release / catch events (`catchX/catchY/projSep/compProb`,
+  `aimX/aimY/landX/landY`). Inferred by simple geometry in `geometry.js`, because the recording has no such field:
+  - *Leverage* is the defender's position relative to the receiver (inside = ball side, over = deeper), 0.75 yd tolerance.
+  - *Lane "tight"* (amber) is a defender within 2.2 yd of the QB-receiver line; "blocked" (red) is the QB's recorded
+    judgement, or in design mode a defender within 1.1 yd (qbEval's lane half-width; 0.35 yd for an engaged rusher).
+  - *Time to QB* is distance / current closing speed from recorded velocities (the engine's `metrics.rusherTime` is
+    not recorded). A rusher is "free" when his recorded `engagedWith` is -1.
+  - *Who is winning a block* is read from the engaged rusher's recorded velocity toward the QB (>= 1.2 yd/s = rusher
+    winning, <= 0.35 = blocker holding). The engine's internal contest progress is not recorded; `rush_win` /
+    `block_win` / `sack` / `qb_hit` events are flagged for 0.9 s as the authoritative result.
+  - *Pocket shape* is the blockers ordered across the field, closed behind them by the QB ("cup"), tinted by recorded pressure.
+  - *Pursuit angle* is the constant-velocity intercept of the carrier at the defender's recorded speed (floor 7 yd/s for
+    a defender who has not got going), graded against his recorded direction (20 / 45 degrees). No intercept inside
+    the field within 3.5 s is drawn as a chase.
+  - *Conflicts* are zone / match defenders with one receiver >= 2.5 yd deeper and one >= 1.5 yd shallower (high-low), or
+    one >= 2.5 yd to each side at similar depth (horizontal), both within 10 yd. Evaluated per frame with no
+    hysteresis, so a bind can flicker at the thresholds. A deeper analyzer is a separate feature.
+- **Design mode.** `separation`, `leverage`, `lanes`, `pressure` work from the line-up (geometry only, no time-to-QB);
+  the other six need a recording and are replay-only (their chips are dimmed while designing).
+- **QB evaluations are sparse.** The projected catch points and window circles come from QB decision events (window
+  open / closed, reject, lane blocked, commit), not from every tick; each is shown for 1.5 s and fades. The per-tick
+  window gauge around the receiver is the recorded `m.win`.
+- **Ball height** is shown by lifting the recorded flight path up the screen by z (1 yd of height = 1 yd on screen),
+  with the ground track dashed underneath. It is a 2D convention, not a perspective view.
+- **Overlay menu.** Presets (Default, Coverage study, Protection study, QB study, Clean) only dispatch
+  `toggleOverlay` for catalogue overlays whose value differs; overlays of other features are never touched. Groups are
+  ordered Offense / Defense / Quarterback / Protection / Movement. The legend's colours come from the same `PALETTE`
+  constant the canvas uses. All new overlays default OFF so the boot view is unchanged.
+- **Tests directory** is `tests/ui-overlays/` (per the work order), not `tests/overlays/` as UI_GUIDE 9.1 lists.
+
+## Phase 3 - Player attributes editor (feature `players`)
+
+- **One panel, three views.** Panel `players` ("Attributes", right region / `players` mobile tab, order 300) holds
+  Edit, Roster and Match-up behind a segmented control instead of three panels: nine features share three regions.
+  The core `inspector` and `roster` panels are untouched.
+- **Every control is a PlayConfig edit or a view setting.** Sliders, archetype, tier, group edit, profiles and reset
+  write `player.attrs`, `player.body` and `player.archetype` through `actions.updatePlay` (undo / redo, stale flag).
+  Edits pass `applyDefense: false`: ratings cannot change an alignment. View-only settings (which view, sort column,
+  side filter, ticked rows, "show off-position ratings", player B) live in the panel and are not saved.
+- **A slider drag is one undo step** (`coalesce` key per player + rating, `endGesture` on release). Keyboard arrows on
+  a slider commit on every key press, so each press is its own undo step.
+- **"Relevant" ratings per position** are the engine's attribute groups a position's formulas use (QB: Physical,
+  Quarterback, Mental; WR / TE / RB: + Receiving, Blocking; OL: Blocking; DL: Pass Rush, Tackling; LB: Coverage,
+  Pass Rush, Tackling; DB: Coverage, Tackling) plus Catching for LB / DB and Pursuit for DB. The other ratings are
+  still live in the engine and appear with "Show off-position ratings". Headings: Athletic = engine group Physical,
+  Mental = Mental, Technique = everything else (sub-headed by engine group).
+- **"What this changes" numbers come from `derive()`**, called with the play's resolved Coaching-Lab params and its
+  situation fatigue, without per-play variance (variance is sampled per seed at world creation). "Default" is the
+  same call on the roster spot's shipped archetype. Two read-outs are computed from derive() output rather than read
+  from it: "speed kept through a 90-degree cut" (`cutSpeedRetention(pi/2, depth)`) and the 10 / 40-yard sprint times,
+  which integrate the engine's acceleration law at 1/60 s from a standing start in a straight line. They are
+  read-outs, not engine inputs, and no stopwatch-style 40 time is claimed beyond that.
+- **Archetype presets are the engine's own `ARCHETYPES`** (ratings + body), offered only within a position family
+  (RB and FB share, NB takes corner presets). Nothing new was invented, so "burner" is `wr_deep` (Deep Threat),
+  "slot quick" is `wr_slot`, "ball-hawk safety" is `s_free`, and so on under the engine's labels.
+- **Tiers are a fixed shift of the archetype, not a separate rating scale.** Elite = archetype +5, Starter =
+  archetype as shipped (the calibration baseline), Backup = archetype -10, applied to the position's relevant
+  ratings only and clamped to 0..99. Applying a tier replaces hand-tuned ratings and keeps the body. The +5 / -10
+  sizes are a judgement call, not derived from data.
+- **"Avg" in the roster table** is the plain mean of the position's relevant ratings. It exists for sorting only; the
+  engine never reads it.
+- **Reset to default** restores the archetype, ratings and body of the roster spot (offense: `ROSTER_BOOK`; defense:
+  the personnel package slot; otherwise the position default). Resetting all 22 after edits returns the shipped play
+  byte for byte (tested).
+- **Match-up card** picks player B from the PlayConfig only: the man / double / spy assignment if there is one,
+  otherwise the nearest opponent by pre-snap alignment (blockers: nearest rusher; rushers: nearest lineman; zone
+  defenders: nearest eligible receiver). In zone coverage that is a proximity guess, and the card says so
+  ("nearest defender at the snap"). Rows pair numbers on the same scale (release vs jam, anchor vs power rush) and
+  mark the better one; the headline counts rows and explicitly says it is not a prediction.
+- **Custom profiles** (`players/profiles` in browser storage, at most 60) snapshot one player's ratings + body and can
+  be applied to players of the same position family. Stored data is sanitised on load. They are not part of the
+  PlayConfig or of playbook export.
+- **Not built:** position substitutions / roster creation (SPEC section 04) and per-player fatigue. Fatigue is a
+  play-level situation field owned by the lab feature; there is no per-player fatigue field in the PlayConfig.
+- **Tests directory** is `tests/ui-players/` (per the work order), not `tests/players/` as UI_GUIDE 9.1 lists.
+
+## Phase 3 - film study (telemetry, receiver reports, diagnostics, event log)
+
+- **Read-only by construction.** `src/analysis/telemetry.js`, `receiverReport.js` and `diagnostics.js` only read the
+  recording (frames, per-tick `m` metrics, statics), the Result and the event log. Nothing is re-simulated or
+  estimated: each number is copied from the Result / an event's `data`, or measured from recorded positions at a
+  stated tick. The UI writes only view state (replay cursor, selection, its own `state.film.focus`).
+- **"Window open" is a report threshold, not an engine rule.** A receiver's passing window counts as open when the
+  quarterback's own openness score (`Frame.m.win`, projected separation at arrival / 3 yd, halved when the lane is
+  blocked) is at least 0.6 and the lane is not judged blocked (`WINDOW_OPEN_SCORE`). The engine's own trigger uses
+  per-play thresholds with hysteresis, so the report's windows can differ slightly from the `window_open` events;
+  the events are still shown verbatim. The window is only tracked while the quarterback holds the ball (the engine
+  stops evaluating at the release), and never before the receiver is 2 yd off his snap spot.
+- **Physical separation vs. passing window are reported separately** (the spec asks for it): "time separated"
+  (2+ yd from the nearest defender, `SEPARATED_YD`) next to "time with a passing window", two charts, one axis each.
+- **Max / average separation start when the receiver is off the line**, not at the snap, so the pre-snap cushion is
+  not counted as separation. Against off coverage the maximum can still be the early cushion: it is literally the
+  "maximum separation before the throw" the spec lists.
+- **The frame metric and frame positions are one tick apart.** `m.sep` is sampled inside the tick before that tick's
+  movement is integrated; the reports quote the engine's metric and do not recompute it (difference < 0.4 yd).
+- **A throw commit that is pulled down is not a throw.** `keyTicks` only accepts a `throw_commit` that is followed by
+  a release; the read it belonged to is labelled "started to throw, pulled it down".
+- **Protection result per rusher** comes from the recorded engagement flag, the recorded rusher distance and the line
+  events, ranked sack > hit > pressure > beat his block > came free > blocked. "Came free" means never engaged and
+  within 5 yd of the quarterback.
+- **Diagnostics are rule-based and conservative.** Each item is one logged event (its own sentence is quoted) or one
+  measurement at a tick; thresholds are named constants (late recognition 0.40 s, late break on the ball 0.35 s,
+  cushion 3.5 yd, covering grass 10 yd, missed window 0.3 s, off-target throw 1 yd). The "why this window was there"
+  explanation names the two coverage defenders closest to the catch point at the decision tick and the other route
+  each was closer to. It does not claim intent ("he bit on the fake"): only positions and logged events.
+- **A missed open receiver only counts against the offense when the play was not completed**; after a completion
+  it is a neutral note. A rejected read whose only problem was "he has not broken yet" is a note, not a defensive win.
+- **Rejected reads credit a coverage defender only** (the lane blocker, or the nearest defender when he is in
+  coverage). A pass rusher who merely stood closest is not named as the cover man.
+- **One "Film Study" panel with three tabs + a separate "Event Log" panel**, instead of four panels: nine features
+  share the bottom region. Film Study is on the phone's Analyze tab, the Event Log on the Replay tab next to the
+  core Decision Log, which it complements (topic / player / text filters, the logged numbers, export) rather than
+  replaces.
+- **Highlighting several players** needed state the store does not have (selection is one player), so the feature
+  adds `state.film.focus` through `registerReducer('film/focus')` and an overlay `film-focus` that rings them in
+  replay mode. The focus is stamped with the run id and ignored after a new run.
+- **Chart cursor and scrubbing** are built on the shared `lineChart` without changing it: the cursor is a reference
+  marker re-set on whole-tick changes, and a click uses the sample the chart already resolved for its tooltip.
+  Captions of markers closer than 9% of the axis are merged ("Break / Throw").
+- **Tests directory** is `tests/analysis-film/` (per the work order), not `tests/film/` as UI_GUIDE 9.1 lists.
+
+## Defensive coordinator editor (Phase 3 feature `defense`)
+
+- **The feature replaces the core Defense panel instead of sitting next to it.** It registers a panel with the same
+  id (`defense-setup`), so the right region and the phone's Defense tab hold one defense panel, not two with
+  duplicate pickers. The old `data-gl` names `panel-def-personnel`, `panel-front` and `panel-coverage` are kept on
+  the new pickers. `src/ui/panels/defenseSetup.js` is no longer shown while the feature is registered (it is the
+  fallback if the feature fails to load).
+- **A custom job is always stored complete.** `normalizePlay` drops an override that fails `validateAssignment`, so
+  the editor writes the full assignment (a zone with landmark, width, depth and bounds; a man with technique,
+  leverage and cushion) rather than a patch. A job equal to what the call already gives the defender is not stored
+  at all, so "custom" always means "different from the call".
+- **Every control maps to a field the engine reads.** Per defender: `defense.overrides[id]` (man target / technique
+  / leverage / cushion, zone id / landmark / width / depth, rush lane / delay / move, simulated pressure, spy
+  depth, double-team side, MOD / MEG for a quarters corner) and `defense.alignOverrides[id]`. Whole defense:
+  `cushion`, `cornerLeverage`, `safetyDepth`, `pressLevel`, `disguiseId`, `zoneParams`, `matchParams`.
+  `tests/ui-defense/behaviour.test.js` simulates each one and fails if the recorded motion does not change.
+  Rush `contain` and the call-level `rushers` / `blitzers` lists are not exposed: their effect was not measured
+  here, and a control is only added once a test shows it changes the recording.
+- **Zones are adjusted with sliders, as rectangles.** Landmark depth, landmark side-to-side, width and depth; the
+  rectangle the defender owns moves and resizes with them (a deep zone keeps its front edge). Drawing a free
+  polygon on the field is not built; the engine supports `poly`, the editor does not write it.
+- **A standard zone given by hand follows the ball; a reshaped one stays put.** Stored zones carry absolute
+  ball-frame numbers, so after a hash / formation / zone-size change an untouched standard zone would be stale.
+  The feature refreshes those (no extra undo step). Zones the user reshaped are marked `edited` and never moved.
+- **Picking a receiver by tapping him uses the normal selection.** While a pick is armed (`state.defense.pick`,
+  added with `registerReducer('defense/setPick')`), selecting an eligible receiver assigns him and re-selects the
+  defender; tapping grass keeps waiting; selecting another defender, leaving design mode or changing the call
+  cancels. On the phone the sheet drops to half height so the field is reachable. No change to the field input code.
+- **Drag-to-align is reused, not rewritten.** The alignment sliders and "Line him up by the call" call the same
+  `movePlayer` / `resetDefenderSpot` edits as dragging and write the same `alignOverrides`.
+- **The validity check reports, it does not forbid.** Problems (red): an eligible receiver nobody covers when no one
+  plays zone behind it, a deep zone of the call left empty, a man target who is not an eligible receiver on the
+  field. Warnings (amber): an uncovered receiver with zone help, two defenders in plain man on one receiver, an
+  empty underneath zone, two defenders in one zone or one rush lane, three or fewer rushers. Every stock call in
+  every package reports "Sound" (tested for all 15 coverages x 6 packages). Messages name defenders by id (CB1,
+  CB2), because the short field labels repeat.
+- **"Left open" is judged against the call**, not against football theory: a zone or man job of the call counts as
+  vacated when its owner now does something else and no other defender has that zone id (or a hand-made area over
+  its landmark) or that man.
+- **Blitz builder = two actions on the same override map**: "send" writes a `blitz` on the nearest lane no rusher
+  already has (or a chosen lane); "drop" writes a `fromLine` zone for a lineman. Both show what the change vacates
+  before and after it is made, and each change has its own undo button.
+- **Tests directory** is `tests/ui-defense/` (per the work order), not `tests/defense-ui/` as UI_GUIDE 9.1 lists.
+
+## Feature: lab (Coaching Lab sliders, Situation editor, seed controls, developer diagnostics)
+
+- **Two panels, not four.** `lab` ("Coaching Lab", right sidebar / phone More tab) holds the seed controls and two
+  tabs, "Engine sliders" and "Situation"; `lab-diagnostics` ("Diagnostics", bottom region / phone More tab) holds
+  everything a developer checks. Nine features share the regions, so the situation editor did not get its own panel.
+- **The slider list is generated from `PARAM_DEFS`**, never hand-listed: a new engine parameter shows up
+  automatically (in an "Other" group until it is given coaching metadata, which a test then flags). Range, step,
+  default and the engineer's doc come from the engine; group, unit and the plain-English sentence are
+  `src/analysis/labParams.js`.
+- **"Consumed" is proven, not assumed.** `tests/ui-lab/params.test.js` iterates every parameter: it must reach
+  `world.P` at both ends of its range AND change the recorded frames or the Result of at least one seeded run. Four
+  parameters cannot show an effect on the calm demo play and are tested in the situation that exercises them: wind
+  effect with wind, sack range against Cover 0 blitz, mental errors against Cover 1, coverage communication errors
+  against Cover 3 with low-awareness defenders. The same check is offered in the browser ("Check every slider on
+  this play"), where "No effect here" is an honest answer about the current play, not a failure.
+- **Wind effect is shown as inactive while the wind is calm** (it multiplies zero) with a link to the wind controls,
+  rather than hidden: the control is real, it just needs wind.
+- **Situation fields: a control only for what the engine reads.** Verified by grep and by test: down, distance,
+  yard line, hash, quarter, clock, score, offensive urgency, fatigue, wind X/Y and rain change recordings.
+  `defAggression`, `timeoutsOff` and `timeoutsDef` are stored in the play but read by nothing, so they get NO
+  control and are listed under "Stored, not simulated". The editor also states that the defense reacts to field
+  position and hash only (it does not change its call for down, distance, clock or score).
+- **Clock, quarter and score are explained by their effect**: the text under the controls is produced by
+  `lateGameEffects`, which mirrors the engine's thresholds (pressing when trailing late, protecting a lead,
+  working the sideline in the last two minutes of a half), so a coach sees when these fields do nothing.
+- **Wind is entered in mph along and across the field** (tailwind / headwind, toward the offense's left / right),
+  limited to 30 mph, converted to the engine's yd/s. A compass was rejected: the field has no north.
+- **Presets set field position and game state only** (never the play or the defense): backed up, midfield, red
+  zone, goal line, 3rd & long, two-minute drill. A preset reads as active when its fields match after the engine's
+  own clamping (3rd & long inside the 9 becomes 3rd & goal).
+- **Seed lock lives in the store's Run action.** `ui.seedLock` (default locked = today's behaviour). Only when it is
+  explicitly off does a plain Run draw a fresh seed first; explicit seeds, the coverage quick-switch and the lab's
+  own re-runs keep the seed. This needed a 5-line additive edit in `store.js` (`case 'runSim'`), because the
+  toolbar Run button and the Space shortcut dispatch `runSim` directly and a panel cannot intercept them.
+- **Editing on a replay re-runs the same seed when the control is released** ("Re-run after each change", on by
+  default, `state.lab.autoRerun`), so a slider is an A/B comparison against the play just watched. While dragging,
+  the replay is only marked stale; one simulation per gesture. With the option off, the edit returns to design
+  mode like every other editor.
+- **Diagnostics read, never write.** Player states, assignments, transitions and QB numbers come from the recording
+  and the event log at the replay tick. The self-checks and the benchmark run the real engine on private copies of
+  the play in small main-thread slices (no worker: a worker cannot be loaded from file:// in every browser), and
+  the test for the panel asserts the recording on screen is unchanged afterwards.
+- **Perception delays are the engine's own numbers**: `perceptionDelays` builds the world for this play and seed and
+  reads each player's reaction / read / recognition delays from it, instead of re-deriving the formulas in the UI.
+- **Wall-clock time is read only in the UI** (`performance.now` in the diagnostics panel for the benchmark and frame
+  timing); analysis modules take no clock, so they stay deterministic.
+- **Integrity quick-check is seven fast checks**, not the whole rule suite: same seed twice, different seed, replay
+  is read-only (on the recording on screen), a rating change, a slider change, batch statistics equal their rows,
+  Tampa 2 middle runner deeper than Cover 2. The panel says the full suite is `npm test`.
+
+## What-If A/B lab (feature `whatif`)
+
+- **Play B is always the play in the editor; play A is a frozen snapshot.** There is one editor, so "keep editing
+  as B" needs no second editing surface. "Swap A / B" and "Load A into editor" cover the other directions.
+- **Paired, not independent.** A and B always run on identical seeds (`playSeed(seedBase, i)` from the ordinary
+  Monte Carlo runner, seed base = play B's seed). Statistics are computed on the per-seed differences: mean
+  difference, a t-based 95% confidence interval of that difference, and B-higher / A-higher / tie counts. A
+  difference is called "clear" only when the interval excludes zero; otherwise the verdict says so in words.
+  Rows are paired by batch index AND seed; rows without a partner (cancelled run) are dropped and counted.
+- **Rates are per dropback.** Completion rate is completions over ALL plays (sacks and scrambles count as not
+  complete), because a change that gets the quarterback sacked must not look like a completion-rate improvement.
+  Time to throw is paired only over seeds where both plays threw.
+- **Verdict wording comes from the numbers only**: "B completes 8 +/- 5 points more often over 200 paired seeds",
+  "no clear difference ... the interval includes zero", and a closing caveat that these are estimates from this
+  engine, not NFL statistics. "Better" is judged from the offense's side and labelled as such.
+- **The timeline "why" is an inference and is labelled as one.** The first divergence (snap-aligned, 0.05 yd
+  threshold) and the first differing event are facts read from the two recordings; the reason is classified as
+  own change / event at that moment / reacting to a changed player nearby / a field-wide change / unknown, and
+  worded "probably" wherever it is not a direct consequence of the config diff.
+- **Config diff separates what you changed from what the defense did about it.** Changing the coverage moves and
+  re-assigns defenders; those entries are flagged as knock-on changes and folded behind a disclosure.
+- **Both compare views, ghost recommended on a phone.** The ghost overlay draws play A's players (violet, dashed,
+  linked to their play-B selves, only where they are more than about half a yard apart) on the one field, so
+  nothing shrinks at 412px. Side by side puts A in the left half and B in the right half on every layout (not
+  stacked on mobile): the field is drawn upfield-up there and two half-width portrait fields keep more yards
+  visible than two stacked landscape strips, and the left/right order matches the wording everywhere. Both views
+  share the one transport; A is aligned to B on the snap and holds its last frame if it is the shorter play.
+- **The A pane is a second `createRenderer`** fed by a read-only facade over the store that substitutes play A
+  and A's recording; no renderer, store or layout change was needed. Its camera mirrors the main camera (pan /
+  zoom the B field and A follows), so the two halves are always the same yards. The A pane is view-only.
+- **The compare slot is kept in step automatically**: whenever play B is simulated (by this panel, the toolbar,
+  or a re-run after an edit), play A is re-run on that same seed. A stale pairing is never shown as live.
+- **Experiments sweep one real config field** through `applyVariable` (validated with the engine's own
+  `validatePlay`; a coverage change goes through `applyDefense`, a split change re-applies the defense so it
+  re-aligns). Every value runs on the same seeds; the baseline is the current value when it is among the swept
+  values, else the first. "Route depth" shifts every waypoint from the break on, keeping the route's shape.
+- **Error bars are 95% intervals of each value's own mean; the table's "vs now" column is the paired
+  difference**, which is usually much tighter - the chart caption and the table header say which is which.
+- **A batch that no longer matches the plays is flagged, not silently re-run** (a 200-seed batch costs seconds).
+
+## Offense designer (src/ui/features/offense, tests/ui-offense)
+
+- **One panel (`offense`, "Designer", left / Design tab, order 600) with six collapsible sections** - formation
+  rules, route, concept and formation, motion, protection, quarterback reads - plus a sticky row of player chips.
+  The chips and the field share one selection (`actions.select`), so tapping a receiver on the field retargets
+  the route and motion editors.
+- **Pure edits live in `edits.js`, plain-English data in `catalog.js`, rule explanations in `legality.js`;
+  `panel.js` is only DOM.** Every control dispatches ONE `actions.updatePlay` with a pure helper, so each action
+  is one undo step (steppers and sliders coalesce). Helpers return false / null when nothing changed.
+- **No control without an engine field.** Drop DEPTH is not editable: qbBrain fixes the depth per drop type
+  (`DROP_DEPTH`), so the drop menu shows each depth read-only ("sets up 8.5 yd deep"); a test pins the shown
+  numbers to qbBrain's table. The key-defender menu is shown only in the High-low / Defender-key reading modes,
+  the only modes in which qbBrain consults `keyDefender`.
+- **Route shape vs. waypoints.** Depth / width / break angle re-resolve a LIBRARY route (`resolveRoute`), which
+  replaces hand-edited waypoints - the panel says so. Editing a waypoint's position turns the route into a
+  hand-shaped route (params dropped, name kept); cut, speed and hold edits keep it a library route.
+- **Option routes**: "as the library draws it" restores the template's own option; "break in or out" builds a
+  two-alternative `in_or_out` option by mirroring the final break. Offered only where the route has a sideways break.
+- **Copy route auto-mirrors across the ball** so an in-breaking route stays in-breaking for a receiver on the
+  other side; the toast says when it did. Mirror route renames the route `<name>_mirrored` and clamps it in bounds.
+- **Clear route = stay in and block** (role `block`, removed from the read order); picking a library route for a
+  blocker makes him a receiver again and appends him to the read order.
+- **Concept picker here keeps the alignment and motion** (`setConcept` on the players where they stand); the
+  Play panel's concept menu still rebuilds the formation. Concept "built to attack / harder against" notes are
+  coaching rules of thumb, labelled as such, never simulation output.
+- **Flip formation vs. mirror play**: flip mirrors alignments, routes and motion and keeps the protection call;
+  mirror play also swaps the slide side. Hand-placed defenders are not mirrored - the defense re-aligns by rule.
+- **Motion end point re-fits a library route to the new snap spot**; a hand-shaped route is left as drawn.
+- **Hot route is the progression entry of kind `hot`** (at most one); block assignments write `block.rule 'man'`.
+- **Legality panel explains the engine's own `checkFormation` output**; it never re-implements a rule. A fix
+  button is offered only where one edit is unambiguous (step up / back, move in bounds, make him a blocker, set
+  before the snap, remove motion, spread two stacked players); other violations get advice only. Sandbox writes
+  `offense.sandbox`, which the engine and `validatePlay` honour.
+- **Read order drag uses pointer capture on a `touch-action: none` handle** (works with mouse, touch and pen,
+  no HTML5 drag-and-drop, which does not work on touch); arrow buttons and arrow keys do the same edit.
+
+## Monte Carlo lab (Phase 3, `src/ui/features/montecarlo`, `src/analysis/heatmap.js`)
+
+- **Every number is counted from completed rows.** The panel computes nothing itself: statistics are
+  `aggregate(rows)`, intervals `batchIntervals(rows)`, the histogram `yardsHistogram(rows)`, heat cells
+  `buildHeatLayer(rows)`. Live numbers during a run are a recount of the rows received so far (at most every
+  300 ms); a cancelled batch reports exactly the plays that finished and says so.
+- **Own worker (`src/ui/montecarlo.worker.js`) instead of the shared `batchClient`.** The shared protocol returns
+  rows only at the end and has no slice start, so it cannot give live statistics, parallel workers or the
+  heatmap samples. Cost: a second embedded copy of the engine (+1.06 MB of HTML). `batchClient.js` /
+  `batch.worker.js` are untouched and still used by other features.
+- **Up to 4 workers, one core left for the page.** The play indices are cut into contiguous slices
+  (`opts.start`, new in `createBatch`). Rows are re-sorted into the canonical order by `batchFromRows` before
+  anything is summed, so the statistics are bit-identical to `runBatchSync` whichever worker produced which row
+  (tested in Node with fake workers and in Chromium with real ones).
+- **Fallback is per slice.** No Worker / Blob / embedded script, a constructor that throws, a load error, or no
+  `ready` within 4 s: that slice runs on the main thread in ~12 ms slices (one play is longer than that on a
+  phone, so effectively one play per turn), skipping rows the worker already delivered. Slower, but progress
+  paints and Cancel works; the status line says where the batch runs.
+- **Spatial samples are read-only captures.** `runPlaySpatial` runs the engine's own `createWorld` + `step` loop
+  and copies positions out at two moments (first pressure, ball release). A test compares its Result with
+  `runPlayLight` row by row. Default batches (no `spatial`) produce exactly the rows they did before, so
+  integrity rule 12's row check is unaffected.
+- **"Target location" = where the ball was coming down**, not where the receiver stood (also captured, used for
+  separation). Throwaways have no target point. "Separation at the throw" = intended receiver to the nearest
+  defender at release, from those samples.
+- **Intervals.** Percentages use the Wilson score interval (stays inside 0-100 and is honest at 0 % / 100 %);
+  means use mean +- 1.96 standard errors. Denominators follow `aggregate`: completion % per attempt, INT / sack /
+  pressure / explosive / first-down % per dropback. Below 100 plays (per coverage in the matrix) a small-sample
+  warning is shown.
+- **"Typical play" = median yards**, and among plays that gained exactly the median, one with the batch's most
+  common outcome (otherwise the "typical" snap of an incompletion-heavy batch could be its one interception).
+  "Best / worst" rank by yards with an interception below everything.
+- **Matrix cell tap replays a play of that column's kind** (Comp % a completion, INT % an interception, Sack % a
+  sack, Expl % an explosive gain, Yds/play and 1st dn % the median play); the coverage name replays the median.
+  If the batch has none of that kind a toast says so and the median play is shown. The replay goes through the
+  store's own `setCoverage` + `runSim({ seed })` and is checked against the batch row; a mismatch (stale play) is
+  reported, never hidden.
+- **Best / worst call = fewest / most yards per play allowed**, with a sentence on whether the two 95 % ranges
+  overlap (i.e. whether the gap could be chance).
+- **Matrix colour:** one blue hue per column, lighter = better for the offense (INT % and Sack % are inverted),
+  value and range printed in every cell. Heatmap on the field: amber (reads on green turf) for densities, the
+  chart helper's blue-grey-red diverging ramp for completion rate; cells with fewer than 3 throws show no rate.
+- **Heatmap smoothing is display only** (3 x 3 binomial blur, total conserved); every count and percentage in the
+  panel is read from the raw grid.
+- **Staleness.** A result remembers a signature of the play it was simulated from (everything except the play's
+  own seed, name, id and tags; the matrix also ignores the coverage id and the derived defender align /
+  assignment, which it replaces per coverage). Changed play -> results stay on screen under an "Out of date"
+  flag (also in the on-field caption); undoing the edit clears it.
+- **Results are kept in memory only**, never in storage: a stored number would look like a fresh simulation.
+- **Simplifications.** The matrix offers 10 / 100 / 1,000 plays per coverage (10,000 x 15 coverages is about
+  150,000 rows: too much memory and time for a phone) and carries no spatial samples, so heatmaps always come from
+  the single batch against the current coverage. The field has no tap-to-inspect: the "busiest areas" table in
+  the panel lists the cells and rings the chosen one on the field. Seeds: play i uses `playSeed(firstSeed, i)`
+  (a hash), not literally `firstSeed + i` - neighbouring integer seeds would be needlessly correlated-looking
+  and this is the derivation rule 12 already tests.
+
+## Playbook, storage, import / export (Phase 3 feature `playbook`)
+
+- **Two stores, two jobs.** `playbook/library` holds the named plays (`{ schema: 1, plays: [entry] }`, entry =
+  `{ id, name, folder, tags, createdAt, updatedAt, parentId, play }`); `playbook/autosave` holds the play on the
+  field (written 600 ms after the last edit, and on pagehide / tab hidden). Autosave never writes into a library
+  entry: only Save does. A reload restores the working play and, when it came from an entry, re-links it and
+  marks it "edited" if it differs. A restored session starts with an empty undo history.
+- **One folder per play plus free tags**, not nested folders: one select and a chip row fit a 252 px sidebar and
+  a phone sheet. Search covers name, folder, tags, formation, concept, coverage and package names.
+- **Duplicate = branch.** The copy records `parentId`; names are made unique with " (2)", " (3)".
+- **Opening a play is an undo step** (`setPlay(play, { keepHistory: true })`) so a mis-tap never loses work, and
+  the link to the library entry follows undo / redo (a WeakMap from the frozen play object to its entry), so Save
+  always overwrites the entry the play on the field actually came from.
+- **Storage full.** A failed write keeps the library in memory for the session, shows a red note in the panel
+  ("kept for this session only ... export the playbook file") and marks the count line; nothing is dropped
+  silently. Above about 3.5 million characters a warning asks to export and prune. A stored library that cannot
+  be read is reported, not deleted - but the next successful save does overwrite it (see open issues in the notes).
+- **File format.** `{ app: 'gridiron-lab', kind: 'play' | 'playbook', schema: 1, exportedAt, ... }`. `schema` is
+  the envelope version, separate from the play's own `version`. `MIGRATIONS[n]` upgrades schema n to n + 1 and
+  they are applied in a chain; schema 0 = a bare play object, a bare array of plays, or the stored library shape,
+  which are wrapped into the envelope. A file from a newer schema or a newer play version is refused with a
+  message that says to update.
+- **Import is strict before it is forgiving.** `normalizePlay` silently rebuilds an offense it cannot use (wrong
+  player count, duplicate ids, no single QB), which would turn a damaged file into a different play without
+  telling anyone. `checkPlayShape` therefore refuses those first, in plain English; only then does the play go
+  through `normalizePlay` + `validatePlay`. An illegal-formation finding is carried as a warning (the editor
+  allows such plays and shows the flag); every other validation problem refuses the play. A playbook file with
+  some bad plays imports the good ones and lists the skipped ones; a file with none imports nothing.
+- **Import always adds, never overwrites**, and is all-or-nothing against storage: the merged library is built
+  in memory and written once. Importing a single play also puts it on the field (as an undo step).
+- **Round-trip guarantee** (tested): export -> import gives a play that is deep-equal after normalize and that
+  simulates to the identical result and frame count for the same seed.
+- **Pictures.** "Field view" copies the live canvas as it is (camera, replay moment). "Without overlays" hides
+  the analysis overlays for the one captured frame and then puts `state.overlays` back as the very same object,
+  so the user's switches are untouched; routes stay because they are the play. "Diagram" and "Play card"
+  (1080 x 1350) are drawn from the PlayConfig only - a whiteboard drawing, offense attacking up the page - and the
+  card's "Last run" line appears only when a current (not stale) simulation result exists; it is read from the
+  result, never invented.
+- **History labels are derived, not recorded.** The store keeps snapshots without labels and other features own
+  the edit actions, so a label is computed by comparing each snapshot with the one before it ("Coverage: Tampa 2",
+  "Move X", "Seed: 12345 -> 777"). This labels every edit from every feature, including future ones, without
+  touching the store; the cost is that a label describes what changed, not which button was pressed. A change
+  nothing recognises falls back to "Edit play: <field>".
+- **Play link.** `#play=z1.<deflate-raw, base64url>` (about 5,000 characters for a typical play) with a plain
+  `j1.` fallback where CompressionStream is missing; refused above 16,000 characters. The link is only useful
+  where the recipient can reach the same app URL (a hosted copy, or the same file path); for a file sent around
+  by hand, the JSON file or pasted text is the dependable route. The hash is removed from the address bar after
+  it is read. A damaged link is refused and the play on the field stays.
+- **Starter playbook is built, not stored**: the demo play is `defaultPlay()`, the other sixteen are `buildPlay`
+  specs (one per concept, varied formations and coverages), so they can never drift from the engine's libraries.
+  Tapping one puts it on the field without adding it to the library; "Add all to my plays" copies them in.
+- **Toolbar entry without editing toolbar.js**: the book button (with an "unsaved" dot) is inserted into the
+  top bar's toggle group from this feature's `onReady`. Ctrl/Cmd+S saves.
+- **Link code is split in two.** `src/analysis/playHash.js` is the pure, synchronous half (JSON bytes, base64url,
+  fragment build / parse); the deflate step needs the asynchronous CompressionStream, which the src/analysis
+  contract lint (`tests/integration/contract.test.js`) forbids, so it lives in `src/ui/features/playbook/link.js`.
+
+## Phase 3 integration (integrator)
+
+- **Ten features, one registry.** `features/index.js` registers the nine Phase-3 features plus `help`. Nothing was
+  re-ordered; `tests/ui/features.test.js` pins the list.
+- **Navigation.** Desktop keeps the three regions (left = offense and playbook, right = defense, players, view, lab,
+  help, bottom = everything about a finished run). Phone tabs: Design (Play, Designer), Players (Player, Roster,
+  Attributes), Defense, Replay (Decision Log, Event Log), Analyze (Summary, Film Study, Monte Carlo, What-If), More
+  (View, Coaching Lab, Dev Diagnostics, Playbook, Help). No panel was moved between tabs: the split the feature
+  engineers chose already puts the decision log, diagnostics and Monte Carlo within two taps. What was wrong was that
+  the strips clipped (the fourth and fifth names were off screen), so **tab strips now wrap** in the sidebars and in
+  the phone sheet, and sidebar tabs drop their icon. A scrolling strip hides panels; a second row does not.
+- **"Diagnostics" was two things.** The lab's panel is now titled "Dev Diagnostics" (engine states, self-checks);
+  "Diagnostics" stays the plain-English tab inside Film Study.
+- **First-run hint is a card over the field, not a modal.** It does not block the app, closes on "Got it" or on the
+  first Run, and is remembered under `help/seen`. Help can show it again. Help states that every number is a
+  simulated estimate; it adds no control that touches the play.
+- **Smoke runs each feature's checks on a fresh page.** The feature check files were written against a clean app;
+  running all of them on one page would couple them through saved plays, edited ratings and open sheets.
+  `scripts/smoke.mjs` therefore discovers `tests/<area>/smoke.checks.mjs` and gives each file its own browser
+  context per device. The cross-feature journey (every panel from its tab, two-tap reachability on a phone, Monte
+  Carlo 100 + cancel at 1,000, What-If diff, export -> import, all overlays, hint + help) lives in
+  `tests/ui/smoke.checks.mjs` and runs on the shared page after the foundation checks.
+- **Contract lint, `browser API` rule.** The rule matched a data property named `window` (`report.window.t0`, a
+  passing window) in three analysis modules. The rule now ignores names that follow a dot; the bare globals
+  (`window.`, `document.`, `navigator.`, `localStorage.`, `globalThis.`) are still refused. No integrity test was
+  changed.
+- **Canvas pixel ratio is capped at 2** (was 3). With software rasterisation and a 4x CPU throttle the 412x915 @2.625
+  layout played back at 17 fps with the cap at 3 and 21-24 fps (two runs) at 2; JavaScript was never the cost (about 2 ms a frame
+  with every overlay on), the pixel count was. On a 2.6x phone the field is drawn at 2x and scaled by the browser.
+- **Narrow phones.** Below 400 px the one-tap coverage ribbon tightens so all three buttons stay on screen.
+- **Dead-control sweep.** Every control was activated by script and re-tested when it was already in its state;
+  none was dead, none was removed (`notes/phase3-controls.md`). The three-seed engine probe in that sweep is
+  deliberately cheap; where it saw no difference the control was probed on 40 seeds in the scenario that uses it.
+- **Not changed, on purpose.** The two worker bundles (`batch` for What-If, `montecarlo` for Monte Carlo) each embed
+  the engine (about 1.06 MB each of a 4.56 MB file). Merging them means one protocol for both clients; that is a
+  refactor with no user-visible gain tonight. `src/sim/recording.js` was not extended for the overlays that
+  approximate (block winner, time to QB, catch points); it would change the recording contract.

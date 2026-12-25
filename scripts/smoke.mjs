@@ -9,6 +9,14 @@
 //                     (`node scripts/build.mjs --out /tmp/gl-x/index.html`) never overwrite each other's pictures.
 //   --checks <file>   also load `export const checks = [...]` from that file (repeatable), after the core checks.
 //   --skip-core       do not load tests/ui/smoke.checks.mjs (the built-in boot checks still run) - for fast feature loops.
+//   --skip-features   do not auto-load the per-feature check files.
+//
+// Check files and pages: the core checks (built-in + tests/ui/smoke.checks.mjs) run in order on ONE page per device.
+// Every feature check file `tests/<area>/smoke.checks.mjs` (auto-discovered, sorted by path) then runs on its OWN fresh
+// page and browser context per device, so one feature's leftovers (saved plays, edited ratings, open sheets) can never
+// break another feature's checks. Passing --checks runs ONLY the named feature files (after the core checks).
+// The first-run help hint covers part of the field, so it is dismissed with its own button right after the load;
+// the hint's own check (tests/ui/smoke.checks.mjs) clears the remembered flag and reloads.
 //
 // Loads file://<repo>/index.html in headless Chromium (Playwright) at a desktop and a mobile viewport and
 // fails on any console error, uncaught page error, failed request, HTTP error response, or any request
@@ -26,7 +34,7 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -35,6 +43,32 @@ export const REPO_ROOT = path.resolve(HERE, '..');
 export const DEFAULT_URL = pathToFileURL(path.join(REPO_ROOT, 'index.html')).href;
 export const DEFAULT_OUT_DIR = path.join(REPO_ROOT, 'test-results');
 export const EXTRA_CHECKS_FILE = path.join(REPO_ROOT, 'tests', 'ui', 'smoke.checks.mjs');
+
+/** Feature check files: tests/<area>/smoke.checks.mjs for every area except tests/ui (the core file), sorted. */
+export function discoverFeatureCheckFiles(root = REPO_ROOT) {
+  const dir = path.join(root, 'tests');
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const name of readdirSync(dir).sort()) {
+    const f = path.join(dir, name, 'smoke.checks.mjs');
+    if (name !== 'ui' && existsSync(f)) out.push(f);
+  }
+  return out;
+}
+
+/**
+ * The first-run help hint covers part of the field: dismiss it the way a user does (its "Got it" button, which is
+ * remembered in localStorage for the rest of the context). tests/ui/smoke.checks.mjs has the hint's own check.
+ * (An init script that writes localStorage is NOT an option: on file:// it races the storage load on reload and
+ * drops the keys the page wrote before.)
+ */
+export async function dismissFirstRunHint(page) {
+  await page.waitForFunction(() => window.__GL_BOOT_OK !== undefined, null, { timeout: 10000 }).catch(() => {});
+  await page.evaluate(() => {
+    const b = document.querySelector('[data-gl="help-hint-dismiss"]');
+    if (b) b.click();
+  }).catch(() => {});
+}
 
 /** Devices exercised by the smoke test: `context` is passed to browser.newContext(). */
 export const VIEWPORTS = Object.freeze([
@@ -176,18 +210,19 @@ export async function runChecks(checks, ctx) {
  * Loads the page on one device, runs the checks and takes a screenshot.
  * @returns {Promise<{ name:string, ok:boolean, failures:string[], screenshot:string|null }>}
  */
-export async function smokeDevice(browser, { url = DEFAULT_URL, device, checks = DEFAULT_CHECKS, outDir = DEFAULT_OUT_DIR, settleMs = 300 } = {}) {
+export async function smokeDevice(browser, { url = DEFAULT_URL, device, checks = DEFAULT_CHECKS, outDir = DEFAULT_OUT_DIR, settleMs = 300, shotName = 'smoke' } = {}) {
   const context = await browser.newContext({ ...device.context });
   const page = await context.newPage();
   const failures = collectPageFailures(page, url);
   let screenshot = null;
   try {
     await page.goto(url, { waitUntil: 'load', timeout: 30000 });
+    await dismissFirstRunHint(page);
     failures.push(...await runChecks(checks, { page, context, device, url, outDir }));
     await page.waitForTimeout(settleMs); // let late console errors / rejected promises surface
     if (outDir) {
       await mkdir(outDir, { recursive: true });
-      screenshot = path.join(outDir, `smoke-${device.name}.png`);
+      screenshot = path.join(outDir, `${shotName}-${device.name}.png`);
       await page.screenshot({ path: screenshot, fullPage: false });
     }
   } catch (err) {
@@ -215,7 +250,7 @@ export async function loadExtraChecks(file = EXTRA_CHECKS_FILE) {
  * Full smoke run.
  * @returns {Promise<{ ok:boolean, skipped:boolean, reason?:string, results:object[] }>}
  */
-export async function runSmoke({ url = DEFAULT_URL, viewports = VIEWPORTS, checks = DEFAULT_CHECKS, outDir = DEFAULT_OUT_DIR, log = console.log } = {}) {
+export async function runSmoke({ url = DEFAULT_URL, viewports = VIEWPORTS, checks = DEFAULT_CHECKS, groups = [], outDir = DEFAULT_OUT_DIR, log = console.log } = {}) {
   if (/^file:/i.test(url) && !existsSync(fileURLToPath(url))) {
     return { ok: false, skipped: false, reason: `${fileURLToPath(url)} does not exist — run \`node scripts/build.mjs\` first`, results: [] };
   }
@@ -241,6 +276,15 @@ export async function runSmoke({ url = DEFAULT_URL, viewports = VIEWPORTS, check
       const size = `${device.context.viewport.width}x${device.context.viewport.height}`;
       log(`${r.ok ? 'PASS' : 'FAIL'}  ${device.name} ${size}${r.screenshot ? `  -> ${path.relative(REPO_ROOT, r.screenshot)}` : ''}`);
       for (const f of r.failures) log(`      - ${f}`);
+      // feature groups: each on a fresh page + context
+      for (const g of groups) {
+        const t0 = Date.now();
+        const gr = await smokeDevice(browser, { url, device, checks: g.checks, outDir, shotName: `smoke-${g.name}` });
+        gr.name = `${device.name}:${g.name}`;
+        results.push(gr);
+        log(`${gr.ok ? 'PASS' : 'FAIL'}  ${device.name} ${size}  [${g.name}] ${g.checks.length} checks, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        for (const f of gr.failures) log(`      - ${f}`);
+      }
     }
   } finally {
     await browser.close();
@@ -249,7 +293,7 @@ export async function runSmoke({ url = DEFAULT_URL, viewports = VIEWPORTS, check
 }
 
 export function parseArgs(argv) {
-  const opts = { url: DEFAULT_URL, outDir: DEFAULT_OUT_DIR, only: null, checkFiles: [], skipCore: false };
+  const opts = { url: DEFAULT_URL, outDir: DEFAULT_OUT_DIR, only: null, checkFiles: [], skipCore: false, skipFeatures: false };
   let file = null;
   let outGiven = false;
   for (let i = 0; i < argv.length; i++) {
@@ -263,6 +307,7 @@ export function parseArgs(argv) {
     else if (a === '--out') { opts.outDir = path.resolve(value()); outGiven = true; }
     else if (a === '--checks') opts.checkFiles.push(path.resolve(value()));
     else if (a === '--skip-core') opts.skipCore = true;
+    else if (a === '--skip-features') opts.skipFeatures = true;
     else if (a === '--only') opts.only = value();
     else throw new TypeError(`unknown argument '${a}'`);
   }
@@ -275,12 +320,13 @@ export async function main(argv = process.argv.slice(2)) {
   const viewports = opts.only ? VIEWPORTS.filter((v) => v.name === opts.only) : VIEWPORTS;
   if (!viewports.length) throw new TypeError(`--only: unknown viewport '${opts.only}' (have: ${VIEWPORTS.map((v) => v.name).join(', ')})`);
   const checks = [...DEFAULT_CHECKS, ...(opts.skipCore ? [] : await loadExtraChecks())];
-  for (const f of opts.checkFiles) {
-    if (!existsSync(f)) throw new TypeError(`--checks: ${f} does not exist`);
-    checks.push(...await loadExtraChecks(f));
-  }
+  for (const f of opts.checkFiles) if (!existsSync(f)) throw new TypeError(`--checks: ${f} does not exist`);
+  const files = opts.checkFiles.length ? opts.checkFiles : opts.skipFeatures ? [] : discoverFeatureCheckFiles();
+  const groups = [];
+  for (const f of files) groups.push({ name: path.basename(path.dirname(f)), checks: [...DEFAULT_CHECKS.slice(0, 1), ...await loadExtraChecks(f)] });
+  const total = checks.length + groups.reduce((n, g) => n + g.checks.length, 0);
   console.log(`smoke: ${opts.url}`);
-  const out = await runSmoke({ url: opts.url, viewports, checks, outDir: opts.outDir });
+  const out = await runSmoke({ url: opts.url, viewports, checks, groups, outDir: opts.outDir });
   if (out.skipped) {
     console.log(`smoke: SKIPPED — ${out.reason}`);
     return process.env.SMOKE_STRICT === '1' ? 1 : 0;
@@ -289,7 +335,7 @@ export async function main(argv = process.argv.slice(2)) {
     console.error(`smoke: FAILED${out.reason ? ` — ${out.reason}` : ''}`);
     return 1;
   }
-  console.log(`smoke: OK (${out.results.length} viewport${out.results.length === 1 ? '' : 's'}, ${checks.length} checks each)`);
+  console.log(`smoke: OK (${viewports.length} viewport${viewports.length === 1 ? '' : 's'}, ${total} checks each: ${checks.length} core + ${groups.length} feature file${groups.length === 1 ? '' : 's'})`);
   return 0;
 }
 

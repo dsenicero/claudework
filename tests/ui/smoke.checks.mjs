@@ -153,7 +153,8 @@ export const checks = [
       const bad = [];
       if (info.colours < 6) bad.push(`only ${info.colours} distinct colours sampled`);
       if (info.green < 0.4) bad.push(`only ${(info.green * 100).toFixed(0)}% of samples are turf`);
-      if (Math.abs(info.w - Math.round(info.cssW * Math.min(3, info.dpr))) > 2) bad.push(`backing store ${info.w}px is not cssWidth ${info.cssW} x dpr ${info.dpr}`);
+      // the renderer caps the canvas pixel ratio at 2 (DECISIONS.md, Phase 3 integration: raster cost on phones)
+      if (Math.abs(info.w - Math.round(info.cssW * Math.min(2, info.dpr))) > 2) bad.push(`backing store ${info.w}px is not cssWidth ${info.cssW} x min(2, dpr ${info.dpr})`);
       return bad;
     },
   },
@@ -586,7 +587,7 @@ export const checks = [
         const w1 = (await page.locator('[data-gl="field"]').boundingBox()).width;
         if (!(w1 > w0 + 100)) bad.push('collapsing the left sidebar did not widen the field');
         const cw = await gl(page, () => window.__GL.renderer.canvas.width);
-        if (Math.abs(cw - Math.round(w1 * Math.min(3, await gl(page, () => window.devicePixelRatio)))) > 2) bad.push('canvas backing store did not follow the resize');
+        if (Math.abs(cw - Math.round(w1 * Math.min(2, await gl(page, () => window.devicePixelRatio)))) > 2) bad.push('canvas backing store did not follow the resize');
         await press(page, device, '[title="Toggle left sidebar"]');
         const h0 = (await page.locator('[data-gl="host-bottom"]').boundingBox()).height;
         await press(page, device, '[data-gl="bottom-size"]');
@@ -711,6 +712,276 @@ export const checks = [
       await page.keyboard.press('y');
       if ((await state(page, '(s) => s.history.undo.length')) !== u) bad.push('y did not redo');
       await page.keyboard.press('f');
+      return bad;
+    },
+  },
+  // ---- Phase 3 integration: every feature, driven the way a user reaches it ---------------------------------------
+  // (The deep per-feature checks live in tests/<area>/smoke.checks.mjs; scripts/smoke.mjs runs each of those files on
+  //  its own fresh page. These checks prove the features work TOGETHER on one page, after everything above.)
+  {
+    name: 'phase 3: every feature registered; every panel opens from its tab without an error card (two taps on a phone)',
+    run: async ({ page, device }) => {
+      const bad = [];
+      const info = await gl(page, () => ({ features: window.__GL.features, errors: window.__GL.featureErrors, panels: window.__GL.listPanels().map((p) => ({ id: p.id, region: p.region, tab: p.mobileTab, title: p.title })) }));
+      if (info.errors.length) bad.push(`feature errors: ${JSON.stringify(info.errors)}`);
+      for (const f of ['film', 'overlays', 'players', 'lab', 'defense', 'offense', 'montecarlo', 'whatif', 'playbook', 'help']) if (!info.features.includes(f)) bad.push(`feature '${f}' is not registered`);
+      for (const id of ['play-setup', 'offense', 'roster', 'playbook', 'inspector', 'defense-setup', 'view', 'players', 'lab', 'help', 'decision-log', 'summary', 'film', 'film-events', 'lab-diagnostics', 'montecarlo', 'whatif']) {
+        if (!info.panels.some((p) => p.id === id)) bad.push(`panel '${id}' is missing`);
+      }
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.closeSheet()); for (const r of ['left', 'right', 'bottom']) g.dispatch(g.actions.togglePanel(r, true)); });
+      for (const p of info.panels) {
+        if (isMobile(device)) {
+          // tap 1: the bottom tab; tap 2: the panel's name in the sheet (not needed when it is the first panel of the tab)
+          if ((await state(page, '(s) => s.ui.activeSheet')) !== p.tab) await press(page, device, `[data-gl="tab-${p.tab}"]`);
+          const tabBtn = page.locator(`[data-gl="sheet"] .gl-sheet__tabs [data-tab="${p.id}"]`);
+          if (await tabBtn.count()) {
+            const box = await tabBtn.first().boundingBox();
+            if (!box || box.height < 39.5) bad.push(`${p.id}: sheet tab is ${box ? Math.round(box.height) : 0}px tall`);
+            await tabBtn.first().tap();
+          }
+        } else {
+          await page.locator(`[data-gl="host-${p.region}"] .gl-host__head [data-tab="${p.id}"]`).first().click();
+        }
+        await frames(page, 3);
+        const r = await gl(page, (id) => {
+          const el = document.querySelector(`[data-panel="${id}"]`);
+          if (!el || el.hidden) return { shown: false };
+          const host = el.parentElement;
+          return { shown: el.getBoundingClientRect().height > 0, error: !!el.querySelector('.gl-panel__error'), text: (el.textContent || '').trim().length, over: host.scrollWidth - host.clientWidth };
+        }, p.id);
+        if (!r.shown) bad.push(`${p.id}: did not open`);
+        else {
+          if (r.error) bad.push(`${p.id}: shows an error card`);
+          if (r.text < 10) bad.push(`${p.id}: is empty`);
+          if (r.over > 1) bad.push(`${p.id}: scrolls sideways by ${r.over}px`);
+        }
+      }
+      // every panel name is visible in its strip (the strips wrap instead of clipping)
+      const clipped = await gl(page, () => {
+        const out = [];
+        for (const strip of document.querySelectorAll('.gl-host__head .gl-tabs, .gl-sheet__tabs')) {
+          if (!strip.offsetParent) continue;
+          const sr = strip.parentElement.getBoundingClientRect();
+          for (const t of strip.querySelectorAll('.gl-tab')) { const r = t.getBoundingClientRect(); if (r.right > sr.right + 1 || r.left < sr.left - 1) out.push(t.textContent); }
+        }
+        return out;
+      });
+      if (clipped.length) bad.push(`panel tabs clipped: ${clipped.join(', ')}`);
+      if (isMobile(device)) await gl(page, () => window.__GL.dispatch(window.__GL.actions.closeSheet()));
+      return bad;
+    },
+  },
+  {
+    name: 'phase 3: phone reaches replay controls, decision log, diagnostics and Monte Carlo within two taps',
+    run: async ({ page, device }) => {
+      if (!isMobile(device)) return null;
+      const bad = [];
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.closeSheet()); g.dispatch(g.actions.setMode('design')); });
+      await frames(page);
+      // 1 tap: Run -> the transport is on screen
+      await press(page, device, '[data-gl="run"]');
+      await gl(page, () => window.__GL.dispatch(window.__GL.actions.togglePlay(false)));
+      for (const id of ['play-pause', 'scrubber', 'step-forward', 'restart']) if (!(await page.locator(`[data-gl="${id}"]`).first().isVisible())) bad.push(`replay control '${id}' is not visible after Run`);
+      const routes = [['decision-log', 'replay'], ['film', 'analyze'], ['lab-diagnostics', 'more'], ['montecarlo', 'analyze']];
+      for (const [id, tab] of routes) {
+        await gl(page, () => window.__GL.dispatch(window.__GL.actions.closeSheet()));
+        await frames(page);
+        let taps = 1;
+        await press(page, device, `[data-gl="tab-${tab}"]`);
+        const visible = await gl(page, (pid) => { const el = document.querySelector(`[data-panel="${pid}"]`); return !!el && !el.hidden; }, id);
+        if (!visible) { taps = 2; await page.locator(`[data-gl="sheet"] .gl-sheet__tabs [data-tab="${id}"]`).first().tap(); await frames(page); }
+        const ok = await gl(page, (pid) => { const el = document.querySelector(`[data-panel="${pid}"]`); return !!el && !el.hidden && el.getBoundingClientRect().height > 0; }, id);
+        if (!ok) bad.push(`${id} was not reachable in ${taps} taps`);
+      }
+      // the Film Study diagnostics tab is the plain-English "why" - it is the default view of Film Study? (one more tap is fine)
+      await gl(page, () => window.__GL.dispatch(window.__GL.actions.closeSheet()));
+      return bad;
+    },
+  },
+  {
+    name: 'phase 3: one-tap Quarters Match re-runs the same seed; every overlay draws in design and replay with no overlay error',
+    run: async ({ page, device }) => {
+      const bad = [];
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.closeSheet()); g.dispatch(g.actions.setSeed(777)); g.dispatch(g.actions.runSim({ autoplay: false })); });
+      await press(page, device, '[data-gl="quick-quarters_match"]');
+      const q = await state(page, '(s) => ({ cov: s.play.defense.coverageId, seed: s.sim.seed, mode: s.mode, stale: s.sim.stale, simCov: s.sim.play.defense.coverageId })');
+      if (q.cov !== 'quarters_match' || q.simCov !== 'quarters_match' || q.seed !== 777 || q.mode !== 'replay' || q.stale) bad.push(`Quarters Match one-tap: ${JSON.stringify(q)}`);
+      const out = await gl(page, () => {
+        const g = window.__GL;
+        const before = Object.assign({}, g.getState().overlays);
+        const defs = g.listOverlays();
+        for (const o of defs) g.dispatch(g.actions.toggleOverlay(o.id, true));
+        g.dispatch(g.actions.togglePlay(false));
+        const last = g.getState().sim.recording.frames.length - 1;
+        const checksum = JSON.stringify(g.getState().sim.recording.frames[Math.round(last / 2)]).length;
+        for (let i = 0; i <= 40; i++) { g.dispatch(g.actions.setReplayTick((last * i) / 40)); g.renderer.renderNow(); }
+        const replayErrors = g.renderer.stats.overlayErrors;
+        g.dispatch(g.actions.setMode('design'));
+        g.renderer.renderNow();
+        const designErrors = g.renderer.stats.overlayErrors;
+        const same = JSON.stringify(g.getState().sim.recording.frames[Math.round(last / 2)]).length === checksum;
+        for (const o of defs) g.dispatch(g.actions.toggleOverlay(o.id, Object.prototype.hasOwnProperty.call(before, o.id) ? before[o.id] : !!o.defaultOn));
+        return { n: defs.length, replayErrors, designErrors, same };
+      });
+      if (out.n < 15) bad.push(`only ${out.n} overlays are registered`);
+      if (out.replayErrors || out.designErrors) bad.push(`overlay errors: replay ${out.replayErrors}, design ${out.designErrors}`);
+      if (!out.same) bad.push('drawing the overlays changed the recording');
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.setCoverage('cover3', { rerun: false })); g.dispatch(g.actions.setSeed(12345)); });
+      return bad;
+    },
+  },
+  {
+    name: 'phase 3: Monte Carlo - 100 plays run to completion, a 1,000-play batch can be cancelled',
+    run: async ({ page, device }) => {
+      const bad = [];
+      await page.waitForFunction(() => !!window.__GL.montecarlo, null, { timeout: 5000 });
+      await gl(page, (mobile) => {
+        const g = window.__GL;
+        if (mobile) g.dispatch(g.actions.openSheet('analyze', 'full', 'montecarlo'));
+        else { g.dispatch(g.actions.togglePanel('bottom', true)); g.dispatch(g.actions.setActivePanel('bottom', 'montecarlo')); g.dispatch(g.actions.setUi({ bottomSize: 'l' })); }
+      }, isMobile(device));
+      await page.waitForSelector('[data-gl="montecarlo-run"]', { state: 'visible' });
+      await press(page, device, '[data-gl="montecarlo-tab-batch"]');
+      await press(page, device, '[data-gl="montecarlo-n-100"]');
+      const t0 = Date.now();
+      await press(page, device, '[data-gl="montecarlo-run"]');
+      await page.waitForFunction(() => window.__GL.montecarlo.state.batch.status === 'done', null, { timeout: 120000 });
+      const secs = (Date.now() - t0) / 1000;
+      const done = await gl(page, () => { const b = window.__GL.montecarlo.state.batch; return { n: b.result.n, mode: b.mode, workers: b.workers, comp: b.result.stats.completionPct }; });
+      if (done.n !== 100) bad.push(`100-play batch finished with ${done.n} plays`);
+      if (!(done.comp >= 0 && done.comp <= 100)) bad.push(`completion % is ${done.comp}`);
+      console.log(`      monte carlo (${device.name}): 100 plays in ${secs.toFixed(1)} s = ${(100 / secs).toFixed(0)} plays/s, ${done.mode}${done.workers ? ` x${done.workers}` : ''}`);
+      const statText = await page.locator('[data-gl="montecarlo-stat-completionPct"], [data-gl^="montecarlo-stat-"]').first().innerText();
+      if (!/\d/.test(statText)) bad.push('no statistic is shown after the batch');
+      await shot(page, device, 'montecarlo');
+
+      await press(page, device, '[data-gl="montecarlo-n-1000"]');
+      await press(page, device, '[data-gl="montecarlo-run"]');
+      await page.waitForFunction(() => { const b = window.__GL.montecarlo.state.batch; return b.status === 'running' && b.done >= 20; }, null, { timeout: 60000 });
+      await press(page, device, '[data-gl="montecarlo-cancel"]');
+      await page.waitForFunction(() => window.__GL.montecarlo.state.batch.status === 'cancelled', null, { timeout: 15000 });
+      const c = await gl(page, () => { const b = window.__GL.montecarlo.state.batch; return { n: b.result.n, statsN: b.result.stats.n }; });
+      if (!(c.n > 0 && c.n < 1000) || c.n !== c.statsN) bad.push(`cancelled batch kept ${c.n} plays (stats over ${c.statsN})`);
+      if (await page.locator('[data-gl="montecarlo-run"]').first().isDisabled()) bad.push('Run stays disabled after Cancel');
+      return bad;
+    },
+  },
+  {
+    name: 'phase 3: What-If - snapshot A, change the coverage with the one-tap button, the diff and the same-seed timeline appear',
+    run: async ({ page, device }) => {
+      const bad = [];
+      const open = () => gl(page, (mobile) => {
+        const g = window.__GL;
+        if (mobile) g.dispatch(g.actions.openSheet('analyze', 'full', 'whatif'));
+        else { g.dispatch(g.actions.setActivePanel('bottom', 'whatif')); g.dispatch(g.actions.setUi({ bottomSize: 'l' })); }
+      }, isMobile(device));
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.setCoverage('cover3', { rerun: false })); g.dispatch(g.actions.setMode('design')); });
+      await open();
+      await page.waitForSelector('[data-gl="whatif-snapshot"]', { state: 'visible' });
+      await press(page, device, '[data-gl="whatif-snapshot"]');
+      if (isMobile(device)) await gl(page, () => window.__GL.dispatch(window.__GL.actions.closeSheet()));
+      await frames(page, 3);
+      await press(page, device, '[data-gl="quick-tampa2"]');
+      await open();
+      await page.waitForTimeout(150);
+      const diff = await page.locator('[data-gl="whatif-diff"]').innerText();
+      if (!/Cover 3\s*\u2192\s*Tampa 2/.test(diff)) bad.push(`the diff does not name the coverage change: ${diff.slice(0, 160)}`);
+      await press(page, device, '[data-gl="whatif-run-pair"]');
+      await gl(page, () => window.__GL.dispatch(window.__GL.actions.togglePlay(false)));
+      const pair = await state(page, '(s) => ({ has: !!s.compare, same: !!s.compare && s.compare.seed === s.sim.seed, mode: s.mode })');
+      if (!pair.has || !pair.same || pair.mode !== 'replay') bad.push(`A and B were not run on one seed: ${JSON.stringify(pair)}`);
+      const tl = await page.locator('[data-gl="whatif-timeline"]').innerText();
+      if (tl.trim().length < 20) bad.push('the timeline diff is empty');
+      await shot(page, device, 'whatif');
+      await press(page, device, '[data-gl="whatif-clear"]');
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.setCoverage('cover3', { rerun: false })); g.dispatch(g.actions.setMode('design')); });
+      if (await state(page, '(s) => !!(s.whatif && s.whatif.a)')) bad.push('Forget A did not clear play A');
+      return bad;
+    },
+  },
+  {
+    name: 'phase 3: playbook export -> import round trip gives the same play and the same simulated result',
+    run: async ({ page, device }) => {
+      const bad = [];
+      await gl(page, (mobile) => {
+        const g = window.__GL;
+        g.dispatch(g.actions.setMode('design'));
+        g.dispatch(g.actions.setOffense({ conceptId: 'flood' }));
+        g.dispatch(g.actions.updatePlay((d) => { d.name = 'Integration round trip'; d.offense.players.find((p) => p.id === 'Z').attrs.spd = 88; }, { applyDefense: false }));
+        g.dispatch(g.actions.setSeed(2024));
+        if (mobile) g.dispatch(g.actions.openSheet('more', 'full', 'playbook'));
+        else { g.dispatch(g.actions.togglePanel('left', true)); g.dispatch(g.actions.setActivePanel('left', 'playbook')); }
+      }, isMobile(device));
+      const run = () => gl(page, () => {
+        const g = window.__GL;
+        const out = g.dispatch(g.actions.runSim({ autoplay: false, seed: 2024 }));
+        g.dispatch(g.actions.setMode('design'));
+        return { play: JSON.stringify(g.getState().play), result: JSON.stringify(out.result), frames: out.recording.frames.length };
+      });
+      const before = await run();
+      await page.waitForSelector('[data-gl="playbook-tab-share"]', { state: 'visible' });
+      await press(page, device, '[data-gl="playbook-tab-share"]');
+      await press(page, device, '[data-gl="playbook-export-scope-play"]');
+      await press(page, device, '[data-gl="playbook-export-show"]');
+      const text = await page.locator('[data-gl="playbook-export-text"]').inputValue();
+      let doc = null;
+      try { doc = JSON.parse(text); } catch (err) { /* reported below */ }
+      if (!doc || doc.app !== 'gridiron-lab' || !doc.play) return 'the exported text is not a GRIDIRON LAB play file';
+      await gl(page, () => { const g = window.__GL; g.dispatch(g.actions.setOffense({ conceptId: 'mesh' })); g.dispatch(g.actions.setCoverage('cover1', { rerun: false })); });
+      await page.locator('[data-gl="playbook-import-text"]').fill(text);
+      await press(page, device, '[data-gl="playbook-import-paste"]');
+      const tone = await page.locator('[data-gl="playbook-import-result"]').getAttribute('data-tone');
+      if (tone !== 'good') bad.push(`import was refused: ${await page.locator('[data-gl="playbook-import-result"]').textContent()}`);
+      const after = await run();
+      if (after.play !== before.play) bad.push('the imported play differs from the exported one');
+      if (after.result !== before.result || after.frames !== before.frames) bad.push('the imported play simulates differently on the same seed');
+      await shot(page, device, 'playbook');
+      // leave nothing behind: the next check reloads the page
+      await gl(page, () => { for (const k of Object.keys(localStorage)) if (k.indexOf('gridiron-lab:playbook/') === 0) localStorage.removeItem(k); });
+      return bad;
+    },
+  },
+  {
+    name: 'phase 3: first-run hint shows once, is dismissed and remembered; Help lists shortcuts and says the numbers are simulated',
+    run: async ({ page, device }) => {
+      const bad = [];
+      const boot = async () => {
+        await page.reload();
+        await page.waitForFunction(() => window.__GL_BOOT_OK === true, null, { timeout: 20000 });
+        await frames(page, 3);
+      };
+      // A first visit: empty storage. The playbook flushes its autosave when the page goes away, so clear AFTER that.
+      await gl(page, () => window.addEventListener('pagehide', () => { for (const k of Object.keys(localStorage)) if (k.indexOf('gridiron-lab:') === 0) localStorage.removeItem(k); }));
+      await boot();
+      const first = await state(page, '(s) => ({ concept: s.play.offense.conceptId, formation: s.play.offense.formationId, personnel: s.play.offense.personnel, cov: s.play.defense.coverageId, pkg: s.play.defense.personnel, mode: s.mode, routes: s.overlays.routes !== false })');
+      if (first.concept !== 'dagger' || first.formation !== 'gun_trips_r' || first.personnel !== '11' || first.cov !== 'cover3' || first.pkg !== 'nickel' || first.mode !== 'design' || !first.routes) bad.push(`first load is not the demo play with routes drawn: ${JSON.stringify(first)}`);
+      const hint = page.locator('[data-gl="help-hint"]');
+      if (!(await hint.isVisible())) return [...bad, 'the first-run hint is not shown on a first visit'];
+      const txt = await hint.innerText();
+      if (!/Design/.test(txt) || !/Run/.test(txt) || !/simulated estimate/i.test(txt)) bad.push('the hint does not explain the loop / the estimates');
+      const fit = await gl(page, () => { const h = document.querySelector('[data-gl="help-hint"]').getBoundingClientRect(); const s = document.querySelector('[data-gl="stage"]').getBoundingClientRect(); return h.left >= s.left - 1 && h.right <= s.right + 1 && h.bottom <= s.bottom + 1; });
+      if (!fit) bad.push('the hint does not fit inside the field area');
+      await shot(page, device, 'hint');
+      await press(page, device, '[data-gl="help-hint-dismiss"]');
+      if (await hint.count()) bad.push('"Got it" did not close the hint');
+      await boot();
+      if (await page.locator('[data-gl="help-hint"]').count()) bad.push('the hint came back after it was dismissed');
+      // Help: toolbar button on desktop, the overflow menu on a phone
+      if (isMobile(device)) {
+        await press(page, device, '[data-gl="overflow"]');
+        await page.locator('.gl-menu').getByText('Help', { exact: true }).tap();
+      } else await press(page, device, '[data-gl="help"]');
+      await frames(page, 3);
+      const help = page.locator('[data-gl="help-panel"]');
+      if (!(await help.isVisible())) return [...bad, 'Help did not open'];
+      const ht = await help.innerText();
+      if (!/simulated estimate/i.test(ht) || !/not NFL statistics/i.test(ht)) bad.push('Help does not state that the numbers are simulated estimates');
+      if (!/Space/.test(ht) || !/Undo/i.test(ht)) bad.push('Help does not list the keyboard shortcuts');
+      await shot(page, device, 'help');
+      await press(page, device, '[data-gl="help-show-hint"]');
+      if (!(await page.locator('[data-gl="help-hint"]').isVisible())) bad.push('"Show the first-run hint again" did nothing');
+      else await press(page, device, '[data-gl="help-hint-dismiss"]');
+      if (isMobile(device)) await gl(page, () => window.__GL.dispatch(window.__GL.actions.closeSheet()));
       return bad;
     },
   },

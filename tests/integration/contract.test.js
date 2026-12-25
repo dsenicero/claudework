@@ -96,7 +96,8 @@ test('module conventions: named exports only, static relative imports, no Node o
     ['async code', /\basync\s+function\b|\bawait\s/],
     ['Node API', /\b(process|Buffer|__dirname|__filename)\b\s*[.\[(]|\bglobal\s*\./],
     ['node: specifier', /from\s+['"]node:/],
-    ['browser API', /\b(window|document|navigator|localStorage|globalThis)\s*[.\[]/],
+    // the global objects only: a data property such as `report.window.t0` (a passing window) is not a browser API
+    ['browser API', /(?<![.\w$])(window|document|navigator|localStorage|globalThis)\s*[.\[]/],
     ['console', /\bconsole\s*\./],
   ]);
   assert.deepEqual(hits, []);

@@ -548,6 +548,12 @@ export function createStore(opts) {
     if (!action || typeof action.type !== 'string') throw new TypeError('dispatch: action needs a string type');
     switch (action.type) {
       case 'runSim':
+        // Seed lock (Coaching Lab, ui.seedLock): only when it is explicitly OFF does a plain Run draw a fresh seed
+        // first. An explicit action.seed, action.keepSeed and the coverage / defense re-runs always keep the seed.
+        if (state.ui.seedLock === false && !Number.isFinite(action.seed) && action.keepSeed !== true) {
+          const fresh = Math.floor(random() * 0xffffffff) >>> 0;
+          commit(reduceUpdatePlay(state, { mutator: (d) => { d.seed = fresh; }, applyDefense: false, checkpoint: false, keepMode: true }));
+        }
         return doRunSim(action);
       case 'setCoverage': {
         const rerun = shouldRerun(action);

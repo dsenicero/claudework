@@ -3,3 +3,5 @@ dist/
 .DS_Store
 *.log
 test-results/
+scripts/phase3/*.json
+scripts/phase3/*.md.tmp

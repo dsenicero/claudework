@@ -404,6 +404,11 @@ kbd {
 .gl-host { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--gl-surface); }
 .gl-host__head { display: flex; align-items: center; gap: 4px; min-height: 38px; padding: 0 4px 0 6px; border-bottom: 1px solid var(--gl-border); flex: none; }
 .gl-host__head .gl-tabs { flex: 1 1 0; align-self: stretch; }
+/* Sidebars hold more panels than fit on one line: wrap the strip so every panel name stays visible and one tap away. */
+.gl-host--left .gl-host__head, .gl-host--right .gl-host__head { align-items: flex-start; }
+.gl-host--left .gl-host__head .gl-tabs, .gl-host--right .gl-host__head .gl-tabs { flex-wrap: wrap; overflow: visible; }
+.gl-host--left .gl-host__head .gl-tab, .gl-host--right .gl-host__head .gl-tab { padding: 0 8px; min-height: 32px; }
+.gl-host--left .gl-host__head .gl-tab > svg, .gl-host--right .gl-host__head .gl-tab > svg { display: none; }
 .gl-host__tools { display: flex; align-items: center; gap: 0; flex: none; }
 .gl-host__body { flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .gl-host--left { width: var(--gl-left-w); flex: none; border-right: 1px solid var(--gl-border); }
@@ -495,6 +500,12 @@ kbd {
 .gl-app.is-mobile .gl-ribbon .gl-field__label { display: none; }
 .gl-app.is-mobile .gl-ribbon .gl-select { height: var(--gl-hit); max-width: 128px; font-size: 13px; }
 .gl-app.is-mobile .gl-ribbon .gl-btn--sm { padding: 0 11px; }
+/* narrow phones: keep all three one-tap coverages on screen without scrolling the ribbon */
+@media (max-width: 400px) {
+  .gl-app.is-mobile .gl-ribbon { gap: 6px; padding-left: calc(8px + var(--gl-safe-l)); padding-right: calc(8px + var(--gl-safe-r)); }
+  .gl-app.is-mobile .gl-ribbon .gl-select { max-width: 88px; padding-left: 8px; }
+  .gl-app.is-mobile .gl-ribbon .gl-btn--sm { padding: 0 7px; font-size: 12px; }
+}
 
 .gl-app.is-mobile .gl-fieldctl .gl-btn { width: var(--gl-hit); min-width: var(--gl-hit); min-height: var(--gl-hit); }
 .gl-app.is-mobile .gl-layers { right: 60px; width: calc(100% - 70px); }
@@ -543,7 +554,9 @@ kbd {
 .gl-sheet__grip { width: 40px; height: 4px; border-radius: 2px; background: var(--gl-border-strong); }
 .gl-sheet__head { flex: none; display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--gl-border); }
 .gl-sheet__title { flex: 1 1 0; font-size: 14px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gl-sheet__tabs { flex: 1 1 0; align-self: stretch; margin-left: -8px; }
+.gl-sheet__tabs { flex: 1 1 0; align-self: stretch; margin-left: -8px; flex-wrap: wrap; overflow: visible; }
+.gl-sheet__tabs .gl-tab { padding: 0 9px; }
+.gl-sheet__head { align-items: flex-start; }
 .gl-sheet__body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
 
 /* landscape phones: the tab bar would eat the height, so it becomes a slim strip */

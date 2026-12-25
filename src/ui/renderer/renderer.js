@@ -116,7 +116,7 @@ export function createRenderer(opts) {
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
-    const d = Math.min(3, window.devicePixelRatio || 1);
+    const d = Math.min(2, window.devicePixelRatio || 1);
     if (w === width && h === height && d === dpr) return false;
     const first = width === 0;
     width = w;

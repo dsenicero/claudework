@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, stat, readdir } from 'node:fs/promises';
 import { discoverFeatureStyles, discoverWorkerEntries, DEFAULTS } from '../../scripts/build.mjs';
-import { parseArgs as smokeArgs, DEFAULT_OUT_DIR, toUrl } from '../../scripts/smoke.mjs';
+import { parseArgs as smokeArgs, DEFAULT_OUT_DIR, toUrl, discoverFeatureCheckFiles } from '../../scripts/smoke.mjs';
 import { writeTree, REPO_ROOT } from './helpers.js';
 
 const run = promisify(execFile);
@@ -51,7 +51,7 @@ test('the app build: --out writes only that file, feature CSS follows styles.css
     // The embedded worker is a runnable classic script that announces itself and answers a run request.
     const m = /<script type="text\/plain" id="gl-worker-batch">([\s\S]*?)<\/script>/.exec(html);
     assert.ok(m, 'worker blob present');
-    assert.deepEqual(await discoverWorkerEntries(), [{ id: 'gl-worker-batch', entry: 'src/ui/batch.worker.js' }]);
+    assert.deepEqual(await discoverWorkerEntries(), [{ id: 'gl-worker-batch', entry: 'src/ui/batch.worker.js' }, { id: 'gl-worker-montecarlo', entry: 'src/ui/montecarlo.worker.js' }]);
     const posted = [];
     const self = { postMessage: (x) => posted.push(x), importScripts() {}, onmessage: null };
     const ctx = vm.createContext({ self, setTimeout, clearTimeout, console });
@@ -80,4 +80,15 @@ test('smoke --file / --checks / --skip-core', () => {
   assert.equal(smokeArgs(['--file', '/tmp/x/index.html', '--out', '/tmp/shots']).outDir, path.resolve('/tmp/shots'));
   assert.equal(smokeArgs(['--out', '/tmp/shots', '--file', '/tmp/x/index.html']).outDir, path.resolve('/tmp/shots'));
   assert.throws(() => smokeArgs(['--file']), TypeError);
+});
+
+test('smoke auto-discovers every feature check file (tests/<area>/smoke.checks.mjs), never the core file', () => {
+  assert.equal(smokeArgs([]).skipFeatures, false);
+  assert.equal(smokeArgs(['--skip-features']).skipFeatures, true);
+  const files = discoverFeatureCheckFiles().map((f) => path.relative(REPO_ROOT, f).split(path.sep).join('/'));
+  assert.deepEqual(files, [...files].sort(), 'sorted, so the run order is stable');
+  assert.ok(!files.includes('tests/ui/smoke.checks.mjs'), 'tests/ui is the core file');
+  for (const area of ['analysis-film', 'analysis-whatif', 'ui-defense', 'ui-lab', 'ui-offense', 'ui-overlays', 'ui-playbook', 'ui-players']) {
+    assert.ok(files.includes(`tests/${area}/smoke.checks.mjs`), `${area} checks are picked up`);
+  }
 });

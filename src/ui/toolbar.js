@@ -6,6 +6,7 @@
 //               selects live in the Design and Defense sheets.
 
 import { actions, QUICK_COVERAGES } from './store.js';
+import { openHelp } from './features/help/index.js';
 import { h, button, select, numberInput, setText, menu, toast } from './widgets.js';
 import { icon } from './icons.js';
 import { formatResult, downDistance } from './format.js';
@@ -75,6 +76,7 @@ export function createToolbar(opts) {
   const tLeft = button({ icon: 'sidebarLeft', title: 'Toggle left sidebar', variant: 'ghost', pressed: true, class: 'gl-desktop-only', onClick: () => dispatch(actions.togglePanel('left')) });
   const tBottom = button({ icon: 'panelBottom', title: 'Toggle bottom panel', variant: 'ghost', pressed: true, class: 'gl-desktop-only', onClick: () => dispatch(actions.togglePanel('bottom')) });
   const tRight = button({ icon: 'sidebarRight', title: 'Toggle right sidebar', variant: 'ghost', pressed: true, class: 'gl-desktop-only', onClick: () => dispatch(actions.togglePanel('right')) });
+  const help = button({ icon: 'info', title: 'Help: how the lab works, shortcuts, about the numbers', variant: 'ghost', class: 'gl-desktop-only', dataset: { gl: 'help' }, onClick: () => openHelp(store) });
   const more = button({
     icon: 'more', title: 'More actions', variant: 'ghost', class: 'gl-mobile-only', dataset: { gl: 'overflow' },
     onClick: () => {
@@ -93,6 +95,8 @@ export function createToolbar(opts) {
           { label: 'Whole field', icon: 'grid', onSelect: () => renderer.fit('field') },
           { label: 'Rotate field', icon: 'rotate', onSelect: () => dispatch(actions.setUi({ fieldOrientation: renderer.orientation === 'up' ? 'right' : 'up' })) },
           { label: 'Player names', icon: 'users', checked: !!s.ui.showNames, onSelect: () => dispatch(actions.setUi({ showNames: !s.ui.showNames })) },
+          'separator',
+          { label: 'Help', icon: 'info', onSelect: () => openHelp(store) },
         ],
       });
     },
@@ -104,7 +108,7 @@ export function createToolbar(opts) {
     h('div', { class: 'gl-topbar__seed gl-desktop-only' }, h('span', { class: 'gl-topbar__label', text: 'Seed' }), seed.el, dice.el),
     run.el,
     h('div', { class: 'gl-topbar__badge gl-desktop-only' }, badge.el),
-    h('div', { class: 'gl-topbar__toggles' }, tLeft.el, tBottom.el, tRight.el, more.el));
+    h('div', { class: 'gl-topbar__toggles' }, help.el, tLeft.el, tBottom.el, tRight.el, more.el));
 
   const formation = select({ label: 'Formation', compact: true, options: [], dataset: { gl: 'formation' }, onChange: (v) => dispatch(actions.setOffense({ formationId: v })) });
   const personnel = select({ label: 'Personnel', compact: true, options: PERSONNEL_IDS.map((p) => ({ value: p, label: p })), dataset: { gl: 'personnel' }, onChange: (v) => dispatch(actions.setOffense({ personnel: v })) });

@@ -18,6 +18,13 @@
 //   resultRow(result, i, seed, coverageId) -> row                  (pure)
 //   playSeed(seedBase, i)      -> uint32 seed of play i
 //
+// Phase 3 additions (Monte Carlo lab; all additive, the default rows are unchanged):
+//   opts.start     index of the first play (default 0): plays start .. start + n - 1, so several workers can each run
+//                  a slice of one batch; batchFromRows() puts the slices back together in the canonical order
+//   opts.spatial   true -> every row also carries row.sp, WHERE things happened (runPlaySpatial), for the heatmaps
+//   batchFromRows(rows, meta) -> BatchResult     wilsonInterval / meanInterval / batchIntervals     yardsHistogram
+//   pickRow(rows, kind) -> the row to replay ("median outcome", "an interception", ...)
+//
 // opts = { n (default 100), seedBase (default play.seed), coverageIds?: [coverageId, ...],
 //          chunk?: plays per slice (default 25), onProgress?(done, total), shouldCancel?() -> boolean,
 //          yieldFn?() -> Promise | void   (runBatch only: how to give the host a turn; default: a 0 ms host timer) }
@@ -36,7 +43,7 @@
 import { hashSeed } from '../core/rng.js';
 import { clonePlay } from '../offense/playbuilder.js';
 import { applyDefense } from '../defense/coverages.js';
-import { runPlayLight } from '../sim/engine.js';
+import { runPlayLight, createWorld, step } from '../sim/engine.js';
 
 /** A completion or scramble of at least this many yards is "explosive" (the common 20+ yd pass-play convention). */
 export const EXPLOSIVE_YARDS = 20;
@@ -276,6 +283,8 @@ export function createBatch(play, opts) {
     rows: [],
     seedBase,
     cancelled: false,
+    start: countOf(o.start, 0), // index of the first play of this job (a slice of a larger batch)
+    spatial: o.spatial === true, // rows also carry row.sp (runPlaySpatial)
   };
 }
 
@@ -294,10 +303,12 @@ export function advanceBatch(job, maxPlays, shouldCancel) {
     }
     const k = job.done;
     const variant = job.variants[Math.floor(k / job.perVariant)];
-    const i = k % job.perVariant;
+    const i = (job.start || 0) + (k % job.perVariant); // (start: Phase 3, a slice of a larger batch)
     const seed = playSeed(job.seedBase, i);
-    const run = runPlayLight(variant.play, seed);
-    job.rows.push(resultRow(run.result, i, seed, variant.coverageId));
+    const run = job.spatial ? runPlaySpatial(variant.play, seed) : runPlayLight(variant.play, seed);
+    const row = resultRow(run.result, i, seed, variant.coverageId);
+    if (job.spatial) row.sp = run.spatial;
+    job.rows.push(row);
     job.done = k + 1; // counted only once the play has finished and its row exists
     ran++;
   }
@@ -383,4 +394,320 @@ export function runBatch(play, opts) {
     };
     Promise.resolve(pause()).then(slice, reject);
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Phase 3: where things happened, slices of a batch, confidence intervals, histogram, "show me one of those"
+// ---------------------------------------------------------------------------------------------------------------
+
+function r1(v) {
+  const r = Math.round(v * 10) / 10;
+  return r === 0 || !Number.isFinite(r) ? 0 : r;
+}
+
+/**
+ * runPlayLight plus a read-only record of WHERE the key moments happened (field frame, yards, rounded to 0.1).
+ * The loop is the engine's own (createWorld + step to the whistle); nothing is written to the world, so the Result
+ * is identical to runPlayLight(play, seed) - tests/analysis-mc proves it row by row.
+ * Returns { world, result, events, recording: null, spatial } with
+ *   spatial = { throwX, throwY     where the passer stood when the ball left his hand (null: no throw)
+ *               aimX, aimY         where that ball was going to come down to catch height (null: no throw / throwaway)
+ *               tgtX, tgtY         where the intended receiver was at the release (null: no throw / throwaway)
+ *               pressX, pressY     where the quarterback was when pressure was first logged (null: no pressure)
+ *               defs               [x0, y0, x1, y1, ...] every defender at the release, in roster order (null: no throw) }
+ */
+export function runPlaySpatial(play, seed) {
+  const world = createWorld(play, { seed, record: false });
+  const spatial = { throwX: null, throwY: null, aimX: null, aimY: null, tgtX: null, tgtY: null, pressX: null, pressY: null, defs: null };
+  let sawThrow = false;
+  let sawPressure = false;
+  while (world.phase !== 'dead' && world.tick < world.maxTick + 2) {
+    step(world);
+    const st = world.stats;
+    if (!sawPressure && st.pressureTick >= 0) {
+      sawPressure = true;
+      const q = world.players[world.qb.idx];
+      if (q) {
+        spatial.pressX = r1(q.x);
+        spatial.pressY = r1(q.y);
+      }
+    }
+    if (!sawThrow && st.throwTick >= 0) {
+      sawThrow = true;
+      spatial.throwX = r1(st.throwX);
+      spatial.throwY = r1(st.throwY);
+      const th = world.ball.throw;
+      if (th && !st.throwaway) {
+        spatial.aimX = r1(th.aimX);
+        spatial.aimY = r1(th.aimY);
+        const tg = st.targetIdx >= 0 ? world.players[st.targetIdx] : null;
+        if (tg) {
+          spatial.tgtX = r1(tg.x);
+          spatial.tgtY = r1(tg.y);
+        }
+      }
+      const defs = [];
+      for (let k = 0; k < world.players.length; k++) {
+        const p = world.players[k];
+        if (p.team === 'D') defs.push(r1(p.x), r1(p.y));
+      }
+      spatial.defs = defs;
+    }
+  }
+  return { world, result: world.result, events: world.events, recording: null, spatial };
+}
+
+/**
+ * Put rows back into a BatchResult, whatever order they arrived in (several workers each run a slice).
+ * meta = { requested, seedBase, coverageIds?: [id, ...], cancelled? }
+ * Rows are sorted into the canonical order of a batch - coverage by coverage in the order of coverageIds, play index
+ * ascending - BEFORE anything is summed, so the statistics are bit-identical to runBatchSync with the same options.
+ * Pure: `rows` is not modified.
+ */
+export function batchFromRows(rows, meta) {
+  const m = meta || {};
+  const ids = Array.isArray(m.coverageIds) && m.coverageIds.length > 0 ? m.coverageIds.filter((id, k, a) => a.indexOf(id) === k) : null;
+  const rank = {};
+  if (ids) for (let k = 0; k < ids.length; k++) rank[ids[k]] = k;
+  const sorted = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => {
+    const ra = ids && a.coverageId !== null && rank[a.coverageId] !== undefined ? rank[a.coverageId] : 0;
+    const rb = ids && b.coverageId !== null && rank[b.coverageId] !== undefined ? rank[b.coverageId] : 0;
+    return ra !== rb ? ra - rb : a.i - b.i;
+  });
+  const out = {
+    n: sorted.length,
+    requested: countOf(m.requested, sorted.length),
+    cancelled: !!m.cancelled,
+    seedBase: m.seedBase,
+    plays: sorted,
+    stats: aggregate(sorted),
+  };
+  if (ids) {
+    const by = {};
+    for (let v = 0; v < ids.length; v++) {
+      const part = [];
+      for (let k = 0; k < sorted.length; k++) if (sorted[k].coverageId === ids[v]) part.push(sorted[k]);
+      by[ids[v]] = { n: part.length, plays: part, stats: aggregate(part) };
+    }
+    out.byCoverage = by;
+  }
+  return out;
+}
+
+/**
+ * Separation at the throw: yards from the intended receiver to the nearest defender at the moment of release.
+ * Needs the spatial samples (row.sp); null for a play without a throw at a receiver.
+ */
+export function rowSeparation(row) {
+  const sp = row && row.sp;
+  if (!sp || typeof sp.tgtX !== 'number' || typeof sp.tgtY !== 'number' || !Array.isArray(sp.defs) || sp.defs.length < 2) return null;
+  let best = Infinity;
+  for (let k = 0; k + 1 < sp.defs.length; k += 2) {
+    const dx = sp.defs[k] - sp.tgtX;
+    const dy = sp.defs[k + 1] - sp.tgtY;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < best) best = d2;
+  }
+  return Math.sqrt(best);
+}
+
+/** z for a two-sided 95 % interval. */
+export const Z95 = 1.959964;
+/** Below this many plays the panel warns that the estimate is rough. */
+export const SMALL_SAMPLE_N = 100;
+
+/**
+ * Wilson score interval for a proportion: `count` successes out of `n` trials.
+ * -> { pct, lo, hi, n } in percent (0..100). n = 0 gives { pct: 0, lo: 0, hi: 100 }: nothing is known.
+ * Unlike the plain +-1.96 * sqrt(p(1-p)/n) it stays inside 0..100 and is honest at 0 % and 100 %.
+ */
+export function wilsonInterval(count, n, z) {
+  const zz = typeof z === 'number' ? z : Z95;
+  if (!(n > 0)) return { pct: 0, lo: 0, hi: 100, n: 0 };
+  const p = count / n;
+  const z2 = zz * zz;
+  const denom = 1 + z2 / n;
+  const centre = (p + z2 / (2 * n)) / denom;
+  const half = (zz * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denom;
+  // the exact ends: 0 successes cannot be below 0 %, all successes cannot be above 100 % (no rounding residue)
+  return { pct: 100 * p, lo: count <= 0 ? 0 : Math.max(0, 100 * (centre - half)), hi: count >= n ? 100 : Math.min(100, 100 * (centre + half)), n };
+}
+
+/**
+ * Mean with its standard error: -> { mean, sd, se, lo, hi, n } (lo / hi = mean -+ z * se; sd is the sample standard
+ * deviation, n - 1). With fewer than two values there is no spread to estimate: se = 0, lo = hi = mean.
+ */
+export function meanInterval(values, z) {
+  const zz = typeof z === 'number' ? z : Z95;
+  const n = values.length;
+  if (n === 0) return { mean: 0, sd: 0, se: 0, lo: 0, hi: 0, n: 0 };
+  let sum = 0;
+  for (let k = 0; k < n; k++) sum += values[k];
+  const mean = sum / n;
+  if (n < 2) return { mean, sd: 0, se: 0, lo: mean, hi: mean, n };
+  let ss = 0;
+  for (let k = 0; k < n; k++) ss += (values[k] - mean) * (values[k] - mean);
+  const sd = Math.sqrt(ss / (n - 1));
+  const se = sd / Math.sqrt(n);
+  return { mean, sd, se, lo: mean - zz * se, hi: mean + zz * se, n };
+}
+
+/**
+ * 95 % intervals for the headline numbers of aggregate(rows), with the same denominators:
+ * proportions (Wilson)  completionPct (of attempts), intPct, sackPct, pressurePct, explosivePct, firstDownPct,
+ *                       scramblePct, throwawayPct (of plays)
+ * means (standard error) yardsPerPlay (all plays), yardsPerAttempt (attempts; a non-completion counts 0),
+ *                       timeToThrow (plays with a throw), airYards and yac (completions),
+ *                       separation (rowSeparation over throws at a receiver; n = 0 for a batch without row.sp)
+ * targets[id] = { targets, share: Wilson of targets / all targeted plays, completion: Wilson of completions / targets,
+ *                 completions, interceptions, yards, yardsPerTarget }
+ */
+export function batchIntervals(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const n = list.length;
+  let comp = 0;
+  let att = 0;
+  let ints = 0;
+  let sacks = 0;
+  let press = 0;
+  let expl = 0;
+  let fd = 0;
+  let scr = 0;
+  let away = 0;
+  let targeted = 0;
+  const yards = [];
+  const attYards = [];
+  const ttt = [];
+  const air = [];
+  const yac = [];
+  const sep = [];
+  const tg = {};
+  for (let k = 0; k < n; k++) {
+    const r = list[k];
+    const o = r.outcome;
+    yards.push(r.yards);
+    if (o === 'complete' || o === 'incomplete' || o === 'interception' || o === 'throwaway') {
+      att++;
+      attYards.push(o === 'complete' ? r.yards : 0);
+    }
+    if (o === 'complete') {
+      comp++;
+      air.push(r.airYards);
+      yac.push(r.yac);
+    } else if (o === 'interception') ints++;
+    else if (o === 'sack') sacks++;
+    else if (o === 'scramble') scr++;
+    else if (o === 'throwaway') away++;
+    if ((o === 'complete' || o === 'scramble') && r.yards >= EXPLOSIVE_YARDS) expl++;
+    if (r.pressured) press++;
+    if (r.firstDown) fd++;
+    if (r.timeToThrow !== null && r.timeToThrow !== undefined) ttt.push(r.timeToThrow);
+    const s = rowSeparation(r);
+    if (s !== null) sep.push(s);
+    if (typeof r.targetId === 'string') {
+      targeted++;
+      let t = tg[r.targetId];
+      if (!t) t = tg[r.targetId] = { targets: 0, completions: 0, interceptions: 0, yards: 0 };
+      t.targets++;
+      if (o === 'complete') {
+        t.completions++;
+        t.yards += r.yards;
+      } else if (o === 'interception') t.interceptions++;
+    }
+  }
+  const targets = {};
+  const ids = Object.keys(tg).sort();
+  for (let k = 0; k < ids.length; k++) {
+    const t = tg[ids[k]];
+    targets[ids[k]] = {
+      targets: t.targets,
+      completions: t.completions,
+      interceptions: t.interceptions,
+      yards: t.yards,
+      yardsPerTarget: t.targets > 0 ? t.yards / t.targets : 0,
+      share: wilsonInterval(t.targets, targeted),
+      completion: wilsonInterval(t.completions, t.targets),
+    };
+  }
+  return {
+    n,
+    attempts: att,
+    completionPct: wilsonInterval(comp, att),
+    intPct: wilsonInterval(ints, n),
+    sackPct: wilsonInterval(sacks, n),
+    pressurePct: wilsonInterval(press, n),
+    explosivePct: wilsonInterval(expl, n),
+    firstDownPct: wilsonInterval(fd, n),
+    scramblePct: wilsonInterval(scr, n),
+    throwawayPct: wilsonInterval(away, n),
+    yardsPerPlay: meanInterval(yards),
+    yardsPerAttempt: meanInterval(attYards),
+    timeToThrow: meanInterval(ttt),
+    airYards: meanInterval(air),
+    yac: meanInterval(yac),
+    separation: meanInterval(sep),
+    targets,
+  };
+}
+
+/**
+ * Yards gained per play as a histogram: -> { binWidth, bins: [{ lo, hi, count }], n }.
+ * Bin k covers lo <= yards < hi (losses are negative bins); bins run without gaps from the lowest to the highest
+ * value. `binWidth` defaults to 5 yd. An empty list gives no bins.
+ */
+export function yardsHistogram(rows, binWidth) {
+  const w = typeof binWidth === 'number' && binWidth > 0 ? binWidth : 5;
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.length === 0) return { binWidth: w, bins: [], n: 0 };
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let k = 0; k < list.length; k++) {
+    const b = Math.floor(list[k].yards / w);
+    if (b < lo) lo = b;
+    if (b > hi) hi = b;
+  }
+  const bins = [];
+  for (let b = lo; b <= hi; b++) bins.push({ lo: b * w, hi: (b + 1) * w, count: 0 });
+  for (let k = 0; k < list.length; k++) bins[Math.floor(list[k].yards / w) - lo].count++;
+  return { binWidth: w, bins, n: list.length };
+}
+
+/** What pickRow can be asked for, in menu order. */
+export const PICK_KINDS = Object.freeze(['median', 'best', 'worst', 'complete', 'explosive', 'incomplete', 'interception', 'sack', 'scramble', 'pressure']);
+
+function matchesKind(r, kind) {
+  if (kind === 'explosive') return (r.outcome === 'complete' || r.outcome === 'scramble') && r.yards >= EXPLOSIVE_YARDS;
+  if (kind === 'pressure') return !!r.pressured;
+  return r.outcome === kind;
+}
+
+/**
+ * The play of a batch to put on the field. Pure and deterministic (ties go to the lowest play index).
+ *   'median'  "a typical snap": a play whose yards are the median of the batch (the lower middle value); when several
+ *             plays gained exactly that, one with the batch's most common outcome among them (so the typical play of
+ *             a batch that is mostly incompletions is an incompletion, not the one interception that also gained 0)
+ *   'best' / 'worst'   most / fewest yards (an interception counts as worse than any other play)
+ *   an outcome ('complete', 'incomplete', 'interception', 'sack', 'scramble'), 'explosive' or 'pressure':
+ *             among the plays of that kind, the one with median yards
+ * Returns the row, or null when the batch has no such play.
+ */
+export function pickRow(rows, kind) {
+  const list = Array.isArray(rows) ? rows : [];
+  const k = kind || 'median';
+  const pool = k === 'median' || k === 'best' || k === 'worst' ? list.slice() : list.filter((r) => matchesKind(r, k));
+  if (pool.length === 0) return null;
+  const value = (r) => r.yards - (r.outcome === 'interception' ? 1000 : 0);
+  if (k === 'best') return pool.reduce((a, b) => (value(b) > value(a) ? b : a));
+  if (k === 'worst') return pool.reduce((a, b) => (value(b) < value(a) ? b : a));
+  pool.sort((a, b) => (a.yards - b.yards) || (a.i - b.i));
+  const mid = pool[(pool.length - 1) >> 1];
+  if (k !== 'median') return mid;
+  const counts = {};
+  for (let j = 0; j < pool.length; j++) counts[pool[j].outcome] = (counts[pool[j].outcome] || 0) + 1;
+  let pick = null;
+  for (let j = 0; j < pool.length; j++) {
+    if (pool[j].yards !== mid.yards) continue;
+    if (!pick || counts[pool[j].outcome] > counts[pick.outcome]) pick = pool[j]; // pool is in index order within equal yards
+  }
+  return pick;
 }
