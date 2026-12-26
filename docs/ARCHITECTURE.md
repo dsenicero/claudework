@@ -119,7 +119,8 @@ play = {
     protection: { scheme: 'man'|'slide_l'|'slide_r'|'half_slide_l'|'half_slide_r'|'max', notes:'' },
     qb: { dropType: 'gun_quick'|'gun_3'|'gun_5'|'uc_3'|'uc_5'|'uc_7'|'pistol',
           progressionMode: 'pure'|'half_field'|'high_low'|'defender_key'|'coverage',
-          progression: [ { targetId:'Z', kind:'read'|'hot'|'alert'|'checkdown', keyDefender?:'auto'|defId, minTime?:s } ],
+          progression: [ { targetId:'Z', kind:'read'|'hot'|'alert'|'checkdown', keyDefender?:'auto'|defId, minTime?:s,
+                         rubWith?:offId /* phase 5: the receiver this route crosses; thrown off the mesh */ } ],
           aggressiveness:0.5, riskTolerance:0.5, minSeparation:1.5, anticipation:0.5 }
   },
   defense: {

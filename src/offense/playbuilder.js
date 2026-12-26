@@ -251,6 +251,7 @@ function normQbPlan(q, players) {
       if (typeof r.tag === 'string') e.tag = cut(r.tag, TEXT_MAX.tag);
       if (typeof r.keyDefender === 'string') e.keyDefender = r.keyDefender;
       if (fin(r.minTime)) e.minTime = r.minTime;
+      if (typeof r.rubWith === 'string' && ids[r.rubWith] && r.rubWith !== r.targetId) e.rubWith = r.rubWith;
       progression.push(e);
     }
   }

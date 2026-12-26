@@ -176,6 +176,10 @@ test('the world never contains NaN (scanned every tick, several matchups)', () =
 test('performance: 200 light plays run in well under 5 s', () => {
   const play = defaultPlay();
   runPlayLight(play, 0); // warm up
+  // (Phase 5 final: the claim is unchanged - 200 light plays in well under 5 s - but it is measured in CPU time of
+  //  this process (process.cpuUsage: user + system), not on the wall clock. With the suite running in parallel on a
+  //  loaded host the wall-clock sample read 7.7 s for 1.8 s of work and failed two of three full runs.)
+  const c0 = process.cpuUsage();
   const t0 = performance.now();
   const tally = {};
   let ticks = 0;
@@ -184,8 +188,10 @@ test('performance: 200 light plays run in well under 5 s', () => {
     tally[r.result.outcome] = (tally[r.result.outcome] || 0) + 1;
     ticks += r.world.tick;
   }
-  const ms = performance.now() - t0;
-  console.log(`# 200 light plays in ${ms.toFixed(0)} ms = ${(200000 / ms).toFixed(0)} plays/s (${(ticks / 200).toFixed(0)} ticks/play avg) ${JSON.stringify(tally)}`);
+  const wall = performance.now() - t0;
+  const cu = process.cpuUsage(c0);
+  const ms = (cu.user + cu.system) / 1000;
+  console.log(`# 200 light plays in ${ms.toFixed(0)} ms of CPU (${wall.toFixed(0)} ms on the wall clock) = ${(200000 / ms).toFixed(0)} plays/s (${(ticks / 200).toFixed(0)} ticks/play avg) ${JSON.stringify(tally)}`);
   assert.ok(ms < 5000, `200 plays took ${ms.toFixed(0)} ms`);
   assert.ok(Object.keys(tally).length >= 2, 'outcomes vary with the seed');
 });

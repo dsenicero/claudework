@@ -142,6 +142,9 @@ function newState(a, nums) {
     k1: mine.length > 0 ? mine[0] : -1,
     k2: mine.length > 1 ? mine[1] : -1,
     k3: mine.length > 2 ? mine[2] : back,
+    o1: nums[other].length > 0 ? nums[other][0] : -1,
+    o2: nums[other].length > 1 ? nums[other][1] : -1,
+    o3: nums[other].length > 2 ? nums[other][2] : -1,
     x3: a.rule === 'q_safety' && a.call === 'solo' && nums[other].length > 2 ? nums[other][2] : -1, // only the weak SAFETY poaches
     bunch: !!(nums.bunch[side] || nums.stack[side]),
     mode: 'zone', targetIdx: -1, trigger: null, role: null,
@@ -149,7 +152,7 @@ function newState(a, nums) {
     cand: -1, candTick: -1, cand2: -1, cand2Tick: -1,
     swapped: false, carryTo: 0, passTo: null, passed: false, look: -1,
     callRecv: -1, callTick: -1, callWhen: null, callFrom: -1,
-    seenTicks: 0, last: 'undeclared',
+    seenTicks: 0, last: 'undeclared', crossIdx: -1, crossTick: -1,
   };
 }
 
@@ -274,6 +277,10 @@ function keyName(m, idx) {
   if (idx === m.k1) return '#1';
   if (idx === m.k2) return '#2';
   if (idx === m.k3 || idx === m.x3) return '#3';
+  // (a crosser from the other side of the formation keeps the number he lined up with there)
+  if (idx === m.o1) return 'far-side #1';
+  if (idx === m.o2) return 'far-side #2';
+  if (idx === m.o3) return 'far-side #3';
   return 'the receiver';
 }
 
@@ -508,6 +515,36 @@ function fullMatch(t, rel) {
   return true;
 }
 
+/** Phase 5 final: a match defender with no #2 plays his zone AND keeps reading #3 / the back when his rule has a trigger on him. */
+export const ABSENT_KEEPS_READING = true;
+function readsKey3(trig) {
+  for (let k = 0; k < trig.length; k++) if (trig[k].key === '#3') return true;
+  return false;
+}
+
+/** A crosser threatens the weak hook: perceived past the line, shallower than this (yd) ... */
+export const CROSSER_MAX_DEPTH = 8;
+/** ... moving toward the defender's side faster than this (yd/s) ... */
+export const CROSSER_MIN_SPEED = 2.5;
+/** ... and no farther than this (yd) on the far side of the ball. */
+export const CROSSER_REACH_YD = 9;
+const OBSC = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+function crosserComing(world, p, m, exceptIdx) {
+  for (let i = 0; i < OFFENSE_COUNT; i++) {
+    if (i === exceptIdx) continue;
+    const r = world.players[i];
+    if (r.pos !== 'WR' && r.pos !== 'TE' && r.pos !== 'RB' && r.pos !== 'FB') continue;
+    observe(world, p.idx, i, OBSC);
+    const depth = OBSC.x + OBSC.vx * OBSC.age - world.losX;
+    if (depth < 0.5 || depth > CROSSER_MAX_DEPTH) continue;
+    if (OBSC.vy * m.sgn < CROSSER_MIN_SPEED || Math.abs(OBSC.vy) < Math.abs(OBSC.vx)) continue;
+    const off = (OBSC.y + OBSC.vy * OBSC.age - world.ballY) * m.sgn; // < 0: still on the far side of the ball
+    if (off > -CROSSER_REACH_YD && off < 4) return i;
+  }
+  return -1;
+}
+const FIRST_CROSSER = { when: 'cross', key: 'any', then: 'man', doc: 'No #2: the first crosser into the hook is his man.' };
+
 function evalTriggers(world, p, m, spec) {
   const tick = world.tick;
   const trig = spec.triggers;
@@ -536,11 +573,43 @@ function evalTriggers(world, p, m, spec) {
         m.mode = 'zone';
         return;
       }
+      if (ABSENT_KEEPS_READING && m.k3 >= 0 && readsKey3(trig)) {
+        // (phase 5 final) "No #2: play your zone" is where he stands, not the end of his read. A defender whose
+        // rule also names #3 / the back ("final 3": the back to the flat is his) keeps his eyes on him from the
+        // zone. Before this the pre-snap check fired the rule for good and the back's release was never read: in
+        // the Quarters solo check the weak apex sat in the weak hook while the back caught a swing with nobody
+        // within 5 yd (Sail v Quarters Match 9.3 -> 18.5 yd/play once his base zone moved from curl-flat to hook).
+        m.mode = 'zone';
+        m.trigger = 'absent';
+        // ... "the back or the first crosser": a crosser seen coming into his hook for a recognition time is his
+        // man (nobody else has him: the strong apex passed him on and the hook defender is carrying #3)
+        const cx = crosserComing(world, p, m, -1);
+        if (cx !== m.crossIdx) {
+          m.crossIdx = cx;
+          m.crossTick = tick;
+        }
+        if (cx >= 0 && tick - m.crossTick >= matchRecognitionTicks(p)) {
+          m.candTick = m.crossTick;
+          observe(world, p.idx, cx, OBSC);
+          fire(world, p, m, spec, FIRST_CROSSER, cx, OBSC.x - world.losX, false);
+          return;
+        }
+        break;
+      }
       fire(world, p, m, spec, t, -1, 0, true);
       return;
     }
     if (idx < 0 || isBlindTo(p, idx, tick)) continue;
     readRelease(world, p.idx, idx, spec.carryDepth, spec.underDepth, REL);
+    // (phase 5 final) with no #2 on his side "#3 out" is the back releasing toward THIS defender's sideline -
+    // whichever side of the ball the back lined up on (readRelease's "out" is relative to the receiver's own side)
+    if (ABSENT_KEEPS_READING && t.key === '#3' && t.when === 'out' && m.k2 < 0 && m.k3 >= 0 && REL.cls !== 'absent' && REL.cls !== 'undeclared') {
+      const lateral = Math.abs(REL.vy) > Math.abs(REL.vx);
+      REL.cls = lateral && REL.vy * m.sgn > 0 && (REL.y - world.ballY) * m.sgn > -1 ? 'out' : REL.cls === 'out' ? 'cross' : REL.cls;
+      // "the back or the first crosser": with a crosser already on his way into this defender's hook the back to
+      // the flat is the longer, slower throw - he stays for the crosser and rallies to the back
+      if (REL.cls === 'out' && crosserComing(world, p, m, idx) >= 0) continue;
+    }
     if (!preMatch(t, REL)) continue;
     cand = k;
     candKey = idx;

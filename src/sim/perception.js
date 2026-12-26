@@ -59,6 +59,7 @@ class PerceptionHistory {
     this.qbIdx = -1;
     this.seed = 0;
     this.noise = 1;
+    this.ver = 0; // bumped by every write(): lets observeMemo() know its remembered observations are still current
     this.px = new Float64Array(n * np);
     this.py = new Float64Array(n * np);
     this.pvx = new Float64Array(n * np);
@@ -83,6 +84,7 @@ class PerceptionHistory {
 }
 
 function write(world, h, slot) {
+  h.ver++;
   const players = world.players;
   const np = h.np;
   const base = slot * np;
@@ -154,12 +156,46 @@ export function init(world) {
   h.noise = P ? fin(P.perceptionNoise, 1) : 1;
   if (h.noise < 0) h.noise = 0;
   const tick = fin(world.tick, 0);
-  for (let s = 0; s < n; s++) write(world, h, s);
+  // every slot holds the same (current) sample: write it once, then copy it into the other slots
+  write(world, h, 0);
+  replicateSlot0(h);
   h.count = n;
   h.head = n - 1;
   h.headTick = tick;
   world.hist = h;
   return h;
+}
+
+// Repeat the first `width` elements of a typed array through its first `total` elements (doubling block copies).
+function spreadFirst(arr, width, total) {
+  let filled = width;
+  while (filled > 0 && filled < total) {
+    const c = filled < total - filled ? filled : total - filled;
+    arr.copyWithin(filled, 0, c);
+    filled += c;
+  }
+}
+
+// Copy slot 0 into every other slot (same values write() would store, slot by slot, for an unchanged world).
+function replicateSlot0(h) {
+  const n = h.n;
+  const np = h.np;
+  const total = n * np;
+  spreadFirst(h.px, np, total);
+  spreadFirst(h.py, np, total);
+  spreadFirst(h.pvx, np, total);
+  spreadFirst(h.pvy, np, total);
+  spreadFirst(h.pflag, np, total);
+  h.bx.fill(h.bx[0]);
+  h.by.fill(h.by[0]);
+  h.bz.fill(h.bz[0]);
+  h.bvx.fill(h.bvx[0]);
+  h.bvy.fill(h.bvy[0]);
+  h.bvz.fill(h.bvz[0]);
+  h.bstate.fill(h.bstate[0]);
+  h.bcarrier.fill(h.bcarrier[0]);
+  h.lookX.fill(h.lookX[0]);
+  h.lookY.fill(h.lookY[0]);
 }
 
 function histOf(world) {
@@ -318,9 +354,97 @@ export function observe(world, observerIdx, targetIdx, out, extraDelayTicks) {
     if (sigma > NOISE_MAX) sigma = NOISE_MAX;
     sigma *= h.noise;
     const sampleTick = fin(world.tick, 0) - out.ticks;
-    out.vx += sigma * velocityNoise(h, observerIdx, targetIdx, sampleTick, 0);
-    out.vy += sigma * velocityNoise(h, observerIdx, targetIdx, sampleTick, 1);
+    const pair = observerIdx * 64 + targetIdx;
+    if (pair >= 0 && pair < 4096) {
+      // velocityNoise() for both axes with the shared bucket / smoothstep computed once (same arithmetic per axis)
+      const bucket = Math.floor(sampleTick / NOISE_BUCKET_TICKS);
+      let f = sampleTick / NOISE_BUCKET_TICKS - bucket;
+      f = f * f * (3 - 2 * f);
+      const seed = h.seed;
+      // (time moving on to the next bucket: the old upper value IS the new lower one - hash of the same triple)
+      if (VN_BUCKET[pair] !== bucket || VN_SEED[pair] !== seed) {
+        VN_A[pair] = VN_SEED[pair] === seed && VN_BUCKET[pair] === bucket - 1 ? VN_B[pair] : hashNormal(hash3(seed, pair, bucket));
+        VN_B[pair] = hashNormal(hash3(seed, pair, bucket + 1));
+        VN_BUCKET[pair] = bucket;
+        VN_SEED[pair] = seed;
+      }
+      const pairY = pair + 4096;
+      if (VN_BUCKET[pairY] !== bucket || VN_SEED[pairY] !== seed) {
+        VN_A[pairY] = VN_SEED[pairY] === seed && VN_BUCKET[pairY] === bucket - 1 ? VN_B[pairY] : hashNormal(hash3(seed, pairY, bucket));
+        VN_B[pairY] = hashNormal(hash3(seed, pairY, bucket + 1));
+        VN_BUCKET[pairY] = bucket;
+        VN_SEED[pairY] = seed;
+      }
+      const ax = VN_A[pair];
+      const ay = VN_A[pairY];
+      out.vx += sigma * (ax + (VN_B[pair] - ax) * f);
+      out.vy += sigma * (ay + (VN_B[pairY] - ay) * f);
+    } else {
+      out.vx += sigma * velocityNoise(h, observerIdx, targetIdx, sampleTick, 0);
+      out.vy += sigma * velocityNoise(h, observerIdx, targetIdx, sampleTick, 1);
+    }
   }
+  return out;
+}
+
+// One observer's observations of the current tick, kept so that the same question asked again in the same tick is not
+// recomputed (the quarterback looks at all eleven defenders in updateVision, and his evaluation then asks for the
+// same defenders again several times). A remembered answer is used only while everything observe() reads is unchanged:
+// same history object and no sample written since (h.ver), same world.tick, same observer at the same spot with the
+// same reaction time, same noise settings. Anything else recomputes. Not information: it is observe()'s own output.
+const OM_N = 64;
+const OM_OK = new Uint8Array(OM_N);
+const OM_X = new Float64Array(OM_N);
+const OM_Y = new Float64Array(OM_N);
+const OM_VX = new Float64Array(OM_N);
+const OM_VY = new Float64Array(OM_N);
+const OM_AGE = new Float64Array(OM_N);
+const OM_TICKS = new Int32Array(OM_N); // whole ticks (kept an integer, like observeAt writes it)
+const OM = { h: null, ver: -1, tick: -1, obs: -1, ox: 0, oy: 0, rt: 0, noise: 0, seed: 0 };
+
+/**
+ * observe(world, observerIdx, targetIdx, out) with no extra delay, bit for bit - remembered for the rest of the tick
+ * (see above). For a brain that asks about the same targets several times per tick.
+ */
+export function observeMemo(world, observerIdx, targetIdx, out) {
+  const obs = world.players[observerIdx];
+  const h = world.hist;
+  if (!h || !obs || !obs.d || observerIdx === targetIdx || !(targetIdx >= 0 && targetIdx < OM_N)) {
+    return observe(world, observerIdx, targetIdx, out);
+  }
+  const rt = obs.d.reactionTime;
+  const m = OM;
+  if (m.h !== h || m.ver !== h.ver || m.tick !== world.tick || m.obs !== observerIdx || m.ox !== obs.x || m.oy !== obs.y
+    || m.rt !== rt || m.noise !== h.noise || m.seed !== h.seed) {
+    m.h = h;
+    m.ver = h.ver;
+    m.tick = world.tick;
+    m.obs = observerIdx;
+    m.ox = obs.x;
+    m.oy = obs.y;
+    m.rt = rt;
+    m.noise = h.noise;
+    m.seed = h.seed;
+    OM_OK.fill(0);
+  }
+  if (OM_OK[targetIdx] === 1) {
+    out.x = OM_X[targetIdx];
+    out.y = OM_Y[targetIdx];
+    out.vx = OM_VX[targetIdx];
+    out.vy = OM_VY[targetIdx];
+    out.ticks = OM_TICKS[targetIdx];
+    out.age = OM_AGE[targetIdx];
+    return out;
+  }
+  observe(world, observerIdx, targetIdx, out);
+  // (a key holding NaN never matches itself, so a broken observer is simply recomputed every time)
+  OM_X[targetIdx] = out.x;
+  OM_Y[targetIdx] = out.y;
+  OM_VX[targetIdx] = out.vx;
+  OM_VY[targetIdx] = out.vy;
+  OM_TICKS[targetIdx] = out.ticks;
+  OM_AGE[targetIdx] = out.age;
+  OM_OK[targetIdx] = 1;
   return out;
 }
 

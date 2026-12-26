@@ -46,7 +46,7 @@ const DEFS = [
       job('backside', 'post', ['W1'], { depth: 12 }),
       job('swing', 'swing', ['RB', 'B2'], null, { side: 'strong' }),
     ],
-    progression: [read('corner', 'alert'), read('over'), read('under'), read('sit'), read('swing', 'checkdown')],
+    progression: [read('corner', 'alert'), read('over', 'read', { rubWith: 'under' }), read('under', 'read', { rubWith: 'over' }), read('sit'), read('swing', 'checkdown')],
   },
   {
     id: 'flood', name: 'Flood',
@@ -397,6 +397,7 @@ export function applyConcept(offensePlayers, conceptId, ctx) {
     const e = { targetId: id, kind: r.kind, tag: r.tag };
     if (r.keyDefender) e.keyDefender = r.keyDefender;
     if (typeof r.minTime === 'number') e.minTime = r.minTime;
+    if (r.rubWith && assignments[r.rubWith]) e.rubWith = assignments[r.rubWith]; // the receiver he crosses (a rub: thrown off the mesh)
     progression.push(e);
   }
   // receivers with a route but outside the scripted progression are appended as late reads so every route is throwable

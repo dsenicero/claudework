@@ -42,7 +42,13 @@ The current list of limitations is the last section.
 33. Phase 4 - Simulation realism repair (src/sim, tests/regression/phase4-sim.test.js)
 34. Phase 4 - integration and audit repairs (integrator)
 35. Phase 4 - final pass (final engineer)
-36. Known simplifications and limitations (final)
+36. Phase 5 - quarterback (read through the break, down and distance, verticals)
+37. Phase 5 - zone coverage (rally to the man, flat trigger, Quarters solo check)
+38. Phase 5 - rating effects (high-low read from the key's feet, time-to-contact bias)
+39. Phase 5 - rush (protection count, lane eyes, rub timing, hot throws need eyes)
+40. Phase 5 - perf (engine speed, bit-identical output)
+41. Phase 5 - final pass (verifier findings: high-low key, hot throws, outlet pull-down, Quarters weak apex, declared linemen)
+42. Known simplifications and limitations (final)
 
 ## Process
 - Work happens on `feat/overnight-prototype` (requested by owner).
@@ -1440,33 +1446,533 @@ Disposition of each, one line each, is in `notes/phase4-final.md`. Choices made 
   distance is no larger than his, and the nearest is a listed rusher".
 * New: `tests/regression/phase4-final.test.js` (9 tests) and one browser check in `tests/ui/smoke.checks.mjs`.
 
+## Phase 5 - quarterback (read through the break, down and distance, verticals)
+
+Input: an investigator's diagnosis of four defects (dig never thrown against Cover 3, check-downs on 3rd / 4th and
+long, Four Verticals always the check-down, calibration). Measurements, the before / after table and everything
+that was tried and removed are in `notes/phase5-qb.md`; formulas in `docs/FORMULAS.md` section 12. Two defects are
+improved (down and distance, the seam against two-high), two are not (the dig on early downs with the default
+plan, calibration).
+
+**What he sees**
+* **His eyes go to the window once he has watched a route break** (`qbEval.js` `WINDOW_LOOK`, `qbBrain.js`
+  `q.sawStem`, `q.winX / winY`). The evaluation used a cone centred on the receiver; on a crossing route the catch
+  point is 10+ yd away, so the defenders who decide the throw came from memory, with up to 3 yd of uncertainty
+  added to their reach. For the read he is on, after its break, defenders inside the cone around the catch point
+  are seen too, and `updateVision` keeps his memory of them fresh. This is deliberately NOT applied to every
+  evaluation: with it the demo play's shallow cross is open on 200 of 200 snaps at 1.88 s against Cover 3 (a stale
+  memory of a rusher was closing its lane on half of them) and the play becomes a single throw. The remaining
+  stale-memory judgements are a listed limitation, not a design.
+* **"Tight coverage" means moving with the receiver** (`TIGHT_NEEDS_MIRROR`, `TIGHT_REL_SPEED` 3.5 yd/s). The cap
+  that grants a defender within 3 yd no more than the present gap applied to a hook linebacker a seam was running
+  past.
+* **A dig is not a vertical route** (`VERTICAL_BY_ROUTE`). What he sees of a receiver is a reaction time old, so
+  for the first steps out of a dig break the receiver still looked vertical and was thrown back-shoulder balls.
+  The line from the receiver to the solved catch point must be vertical too.
+* **Risk is continuous in leverage** (`SMOOTH_LEVERAGE_RISK`). The interception share by the arrival defender's
+  position stepped 0.07 | 0.16 | 0.34 at +/- 0.5 yd; a defender drifting a foot tripled it between two looks and
+  he pulled down a throw he had started three ticks earlier (72 of 124 dig commits in the first experiment).
+* **Placement stays within the receiver's reach** (`PLACE_WITHIN_REACH`). The shift of the aim point away from a
+  zone defender's leverage loses its component along a moving receiver's path. Not applied against a defender in
+  tight coverage: there the lead away from the man is the placement, and removing it took the integrity test for
+  a corner's Ball Skills to +9.3 points against the required +10.
+
+**When he decides**
+* **The primary of a timing concept is read through its break** (`qbBrain.js` `HOLD_FIRST_READ`,
+  `POST_BREAK_BEAT_SEC` 0.5). Conditions, all his own knowledge or perception: the route breaks flat or back
+  (`routeClimbsAfterBreak`: a corner or post is still decided by leverage on the stem); he read one deep safety at
+  the first post-snap confirmation (`middleReadClosed` - behind two safeties a dig completes 39-41% with 6.5-8%
+  intercepted, behind one about 55-60%); it is 3rd / 4th down or the plan's blended aggressiveness is at or above
+  `HOLD_AGGR` 0.6; he feels less than `HOLD_MAX_FELT` pressure; no defender is sitting on the spot and no settled
+  body is in the lane. A default plan on 1st / 2nd down keeps the earlier rule (leave a primary whose on-time
+  picture is covered). I wanted the hold on every snap and measured it: it throws the dig on 43 of 200 snaps
+  against Cover 3, and it routes the other 150 to a check-down that gains 12 yd against any defenders, which
+  broke the roster test "an elite offense gains a yard more than the stock one" and, before the single-high gate,
+  the Tampa 2 yards-after-catch test. Those tests are right and the cause is underneath coverage, so the hold is
+  limited to where a deeper throw is worth the wait.
+* **A window is confirmed** (`CONFIRM_WINDOW`): open on two decision looks running before the arm starts.
+  Anticipation throws are exempt.
+* **He knows his clock** (`CLOCK_AWARE_PROGRESSION`, `LOOK_COST_SEC`, `QUICK_OUTLET`). When the reads left no
+  longer fit before his internal clock the middle ones are dropped; when only the check-down fits he throws it off
+  a glance, the same `tryOutlet` throw he makes when the progression has run out. Without this the hold was a
+  19-30% sack play.
+* **A vertical route gets its look as it clears the underneath defender** (`VERTICAL_CLEAR_BEAT`,
+  `VERTICAL_CLEAR_SEC` 0.4, `passingUnderneath`), for as long as the window he projects is still growing.
+* **Down and distance** (`STICKS_AWARE`, `qbEval.js` `STICKS_TAIL`). An open throw short of the marker is passed up
+  only while a later read's route reaches the marker; the multiplier no longer stops at a floor, so the fallback
+  prefers the throw nearest the sticks; on 3rd / 4th down hot and outlet throws rank every released receiver; on
+  3rd / 4th down he comes off the stem of his primary when the next read is open for the first down.
+
+**Bugs found on the way**
+* `r2` / `r1` in `qbBrain.js` could return -0, which JSON writes as 0: a recording with a score of -0.004 did not
+  survive a round trip.
+* `workRead` dereferenced a missing progression entry when a hot or outlet throw was pulled back down after the
+  progression had run out.
+
+**Tried and taken out** (numbers in `notes/phase5-qb.md`): crediting a defender seen running away with his drift
+(broke integrity rule 4); the window look on every evaluation; the hold on every snap, with a full read, a glance
+or an immediate throw of the check-down afterwards; an "over the top" exit and a lob-range gate for the hold; a
+0.3 / 0.4 s beat; exempting money downs from the clock-aware skip; the vertical beat without the growing-window
+condition.
+
+**Tests**
+* New `tests/regression/phase5-qb.test.js` (8 tests).
+* Changed, claim kept: `tests/regression/phase4-final.test.js` "play-by-play: an out-of-bounds or return-tackle
+  spot is a yard line". Its regular expression read the rest of the sentence as the spot; a return tackle can end
+  "at the OWN 27 with a diving stop." (or "with help."). The manner is now skipped and the spot is still required
+  to be a yard line, so sentences that used to fail to parse are checked. The wording existed before; it first
+  occurred on the test's seeds when the target mix changed.
+* No integrity test was changed. No other test was changed.
+
+**Limitations added or confirmed by this pass** are items in the list below (dig on early downs, calibration,
+stale-memory lanes, check-down estimate, hot-throw share).
+
+## Phase 5 - zone coverage (rally to the man, flat trigger, Quarters solo check)
+
+Input: an investigator's diagnosis of four defects (H across in motion explodes against zone and match coverage; the
+demo play gains 15+ yd/play against Quarters Match; 20+ yd of run after the catch; Levels' post and Scissors).
+Measurements, the before / after table and what was tried and removed are in `notes/phase5-zone.md`; formulas in
+`docs/FORMULAS.md` section 13; numbers in `docs/CALIBRATION.md` "Phase 5 (zone coverage repair)". The first three
+defects are improved, the fourth is not touched.
+
+**Mechanisms (each behind an exported constant)**
+* **A late defender plays the man, not the empty catch point** (`coverageBrain.js` `RALLY_TO_MAN`). A defender who
+  breaks on a throw he cannot reach in time used to run at full speed to the spot where the ball comes down. On a
+  short throw to a receiver crossing at 9 yd/s that spot is empty when he gets there, his momentum is toward where
+  the receiver was, and the nearest defender - who started outside and over the top - gives away his leverage. When
+  he is 0.3 s or more late he now aims at the landing point plus the velocity he observes for the receiver running
+  to it, times his own lateness (at most 1 s). Under 0.3 s late he still drives through the hands. It uses only
+  `perception.observe`. It applies to every defender in that branch, man or zone, which is why the man coverages'
+  yards after the catch fall too.
+* **The flat defender's trigger is a recognition time, not a fixed 3 yd** (`flatTriggerSec`). A curl-flat defender
+  sinking under a route behind him left it for a shallow route only when that route was within 3 yd of his
+  landmark; a crosser covers 3 yd in a third of a second. He now leaves when the crosser, at the outward speed he
+  observes, is within `1.3 s x clamp((zoneSkill - 0.5) / 0.5)` of that line. This opens the curl / dig behind him
+  earlier, by design.
+* **Quarters solo check: the weak apex is the weak hook** (`coverages.js` `SOLO_WEAK_APEX_ZONE`). Against 3x1 the
+  weak corner is locked on the single receiver; the weak apex's base zone was curl-flat under that same receiver,
+  which left nobody within 7 yd of a back or a crosser arriving in the weak hook. Data only; the `q_apex` rules
+  are unchanged.
+
+**Why the flat trigger is scaled by zone skill and capped at 1.3 s.** A longer or unscaled recognition time gains
+more on the field (H across against Cover 3: 7.8 yd/play with twice the anticipation time, 8.4 with a fixed 1.5 s,
+11.1 as shipped) but fails integrity rule 11 "zcv" (nearest Cover 3 defender to the receiver when the ball arrives,
+40 against 95: must fall by 0.5 yd; measured 0.03, 0.09 and 0.30 for 2 x anticipation, 1.5 s and 1.1 s fixed; 0.69
+as shipped). The cause is the mix of targets, not looser coverage: at `zcv` 95 with a 1.5 s trigger the shallow
+cross is caught with a defender 1.4 yd away instead of 2.5 and the play gains 4.7 yd instead of 5.5, but the
+quarterback throws the check-down 71 times instead of 42, and the back is 5.5 yd from anybody whatever the rating.
+The integrity test was not touched; the trigger was limited to what it allows. The price is Cover 6 and Cover 4
+(drop) against H across, which stay at 16 yd/play.
+
+**Investigator's claims, checked**
+* "Rule 11 `tak` / `oft` fail with every rally variant": not reproduced on this tree. After the quarterback repair
+  the two rows measure 0.243 and 0.189 (minimum 0.15) with the rally change in and with all three changes in.
+  `oft` is 10 against 3 misses in 37 completions; the line is a gap of 6, so it holds by one play.
+* "Motion itself is not the cause against Cover 3", "pursuit lead is not causal", "the weak hook is empty in the
+  solo check": consistent with what was measured here; the pursuit file was left alone.
+* The combined prototype's 9.0 yd/play for H across against Cover 3 is not reached (11.1): his flat trigger was
+  the unscaled one that fails "zcv" on this tree.
+
+**Tests changed (claims kept), none in `tests/integrity`**
+* `tests/ui-overlays/catalog.test.js` "pursuit only appears once a ball carrier is running after the catch": the
+  demo seed (12345) is now an interception (the strong safety takes the shallow cross away from H), so the test uses the first seed from 12345 upward whose recording has a catch and half
+  a second of run after it. What it asserts about the overlay is unchanged.
+* `tests/regression/phase2-fixes.test.js` "the last defender ... never aims deeper than where he stands, and
+  closes": catches are tackled sooner and none of the seven seeds still held the 'last' role for the quarter
+  second the second assertion needs. Seven seeds were added (every seed from 1 to 20 that reaches it, except
+  seed 9: the far corner runs level with a carrier moving along the line away from him and ends 0.1 yd further off,
+  27.7 -> 27.8). The first assertion runs on all fourteen; both thresholds are unchanged.
+* `tests/ui-players/edits.test.js` "backup line against an elite rush -> more sacks than the shipped play": on the
+  test's 60 seeds the two now tie at 4 sacks each, because the shipped play's own sack rate rose (the flat defender
+  takes the shallow cross away and the quarterback holds the ball). The strict `>` is kept and is measured on 300
+  seeds from the same base (9.3% against 7.7%; 11.3% against 4.3% from seed 5000). The margin on the test's seeds is
+  5 plays in 300.
+
+**A latent gap this pass ran into and did not fix.** With the first version of the flat trigger, integrity
+"no omniscience (defence): receivers' hands 40 vs 95" failed on one of its 42 plays: a defender made a diving tackle
+from 1.70 yd, the wrap-up gave both bodies the momentum-weighted velocity (true positions: contact is physical), and
+the test counts a defender as "in contact" only inside 1.6 yd, so the tackler's velocity counted as knowledge of a
+0.01 yd difference in the carrier three frames old. A dive reaches `DIVE_FRAC` 1.8 x the tackle range. The shipped
+trigger does not hit it on the test's seeds; nothing was changed in the tackle model or the test, so another change
+to trajectories can land on it again.
+
+## Phase 5 - rating effects (high-low read from the key's feet, time-to-contact bias)
+
+Repair area "attrs": ratings an investigator measured as dead or backwards on outcomes. Full record, the per-play
+tables and everything tried in `notes/phase5-attrs.md`; formulas in `docs/FORMULAS.md` section 14; numbers in
+`docs/CALIBRATION.md` "Phase 5 (rating effects repair)". All measurements are 25 v 99 on identical seeds per arm
+(`runPlayLight`, the 12-play calibration mix), +/- is one standard error of the paired difference.
+
+**Result.** Two mechanisms are in, both in `src/sim/qbBrain.js`. Of the six ratings looked at, two are improved
+(QB Anticipation, QB Pocket Awareness - sacks only), one is no longer backwards but still not measurable on yards
+(defenders' Play Recognition), and three are NOT fixed (Man Coverage, route running, coverage defenders'
+Acceleration). Calibration got WORSE on two headline numbers: sack rate 4.6 -> 3.6% (now below its 4-9 band) and
+completion 75.3 -> 76.4%.
+
+| rating (group, coverages) | N / arm | before | after |
+|---|---|---|---|
+| QB Anticipation (all 14) | 3,360 | -0.50 +/- 0.12 yd/play, sacks +0.4 +/- 0.3 pts | -0.17 +/- 0.10 yd/play, sacks -0.8 +/- 0.3 pts |
+| QB Pocket Awareness (all 14) | 1,680 / 3,360 | sacks -0.8 +/- 0.4 pts, -0.01 +/- 0.10 yd/play | sacks -2.6 +/- 0.3 pts (5.7 / 5.4 / 4.5 / 3.1% at 25 / 60 / 92 / 99), +0.01 +/- 0.09 yd/play |
+| Cover players' Play Recognition (7 zone) | 1,680 / 3,360 | -0.04 +/- 0.21 yd/play, completions -2.0 +/- 1.1 pts, pressure -2.2 +/- 0.9 pts | -0.07 +/- 0.14 yd/play, completions -2.9 +/- 0.7 pts, INT +0.4 +/- 0.3, pressure -0.4 +/- 0.6 |
+| Cover players' Man Coverage (4 man) | 1,632 | -0.04 +/- 0.14 yd/play, completions -2.8 +/- 0.9 pts | -0.11 +/- 0.14, -2.0 +/- 0.9 (no change shipped) |
+| Receivers' route running (all 14 / 4 man) | 1,680 / 1,632 | +0.17 +/- 0.14 / +0.16 +/- 0.14 yd/play | +0.22 +/- 0.13 / +0.26 +/- 0.14 (no change shipped) |
+| Cover players' Acceleration (all 14) | 1,680 | -0.15 +/- 0.23 yd/play, pressure -4.4 +/- 1.0 pts | -0.31 +/- 0.22, pressure -3.2 +/- 1.0 (no change shipped; still backwards on pressure) |
+
+"Before" is the tree after the Phase-5 quarterback and zone repairs, not HEAD. On that tree the investigator's
+first defect had already changed: defenders' Play Recognition was no longer backwards on yards (he measured +0.44 on
+HEAD; the zone repair's rally to the man took away most of the yards a late dropper gave up to the shallow cross).
+
+**1. The high-low key is read from the defender's feet (`HIGH_LOW_BY_FEET`).** The read used to compare two
+distances at one instant: the key defender's position (plus 0.5 s of his velocity) to the high route's catch point
+and to the low route's. Two things flipped it for reasons that have nothing to do with the defender. A linebacker
+0.2 s later into his drop (lower Play Recognition) read as "squatting". And the high route's catch point is the
+passer's own projection, which moves with his Anticipation: on Drive the same safety was "6.6 yd from the high"
+at Anticipation 25 and "10.3 yd" at 99, so the 99 quarterback read "squats", went to a dig that was not open and
+ran out of reads (sacks 5 v 39 of 280, -3.82 +/- 0.59 yd/play). Now, once the key is seen moving faster than
+`HIGH_LOW_DECLARED_SPEED` 1.5 yd/s, the read is which catch point he is closing on faster; a key who has not
+declared is watched `HIGH_LOW_HOLD_SEC` 0.35 s longer and only then do the distances decide. Everything is his own
+reaction-delayed view of the defender (`seeDefender`). Drive after: 0.00 +/- 0.16 between the two ratings.
+The stock quarterback changes too (84 snaps, 14 coverages x 6 seeds): on Drive he reads "sinks" on 49 of 78 reads
+instead of 30 and gains 9.6 instead of 5.8 yd/play; on Smash 67 of 78 instead of 47.
+
+**2. Pocket awareness is the bias of the time-to-contact estimate (`ETA_ANTICIPATES_BURST`).** Measured first
+(`/tmp/gl-p5/attrs/etad2.mjs`, 49 sacks): his estimate ran 0.13 s long over the last 0.4 s before a sack at any
+rating, because a rusher just off his block is accelerating and the closing speed the passer sees is a reaction
+time old (2.3 v 3.7 yd/s at 0.4 s before the sack). The investigator's "about twice too long" is the same thing
+seen at the commit; his inferred cause (acceleration) is right, his "blind side never binds" was not re-checked.
+The rating only sized the zero-mean spread of that estimate. Now the closing speed he assumes for a loose rusher
+rises with pocket sense from 2 to the old 4.5 yd/s (reached at sense 0.92), and above 0.92 the estimate blends
+toward a kinematic one: the rusher has accelerated at a generic 8 yd/s^2 since the picture and will up to a generic
+7.5 yd/s. He does not know the rusher's ratings.
+*Decision: the stock quarterback (sense 0.91) keeps the old rule.* The first version weighted the kinematic
+estimate by sense for everybody. It moved the rating (sacks -1.7 +/- 0.3 pts) and took the stock sack rate in
+calibration from 4.1 to 2.6% (50 seeds), further out of band. The shipped version moves the rating more
+(-2.6 pts) and the stock rate by 0.1. The price: the stock quarterback's estimate is still long, and 0.92 is a
+number chosen for calibration, not measured.
+Yards do not move: a sack he avoids is a throw-away (2.4 -> 4.5%), not a completion.
+
+**Tried and taken out** (measured; details in the notes)
+* Man skill sets the depth he runs over the top of his man (`1.0 + swing x (1 - 2 x manSkill)`). At swing 0.5:
+  Man Coverage -0.23 +/- 0.16 yd/play, completions -4.2 +/- 1.0 pts (N=1,632) - a modest gain. It was taken out
+  because no value both helped and left the suite green: 0.6 fails the bite lab in `tests/coverage`, 0.5 / 0.45 /
+  0.35 fail the Quarters banjo lab (the switch is passed 1.2 s late), 0.45 and 0.4 fail integrity rule 11 "ctc"
+  (7.857 v 8, one play), and 0.3, which passes everything, measures -0.15 +/- 0.11 yd and -2.7 +/- 0.6 pts
+  against -0.09 +/- 0.10 and -2.1 +/- 0.6 with it off (N=3,216). No integrity test was changed to fit it.
+* Scaling the backpedal cushion (`PEDAL_MIN_GAP`) by man skill: bit-identical results at Man Coverage 99 (a
+  receiver at speed makes him open his hips before the cushion is down to it), and it tipped integrity rule 4 from
+  3 to 5 forced throws of 30.
+* A brake "tell" (the man defender's route-recognition window shortened by the time he has watched his man slow
+  into a cut): route running +0.14 +/- 0.13 (man), +0.02 +/- 0.11 (all) - nothing. The probe shows why: the tell
+  tightened coverage by the same 0.2 yd at route running 25 and 99, because the rating moves the exit / entry speed
+  of a cut only from 0.63 to 0.67 and the plant from 0.07 to 0.03 s. There is no difference for a defender to see.
+* An extra 1 or 2 yd of projected window before an anticipation throw: Anticipation -0.15 / -0.21, Mesh unchanged.
+
+**Investigator's claims, checked**
+* "Play Recognition: 100% of the backwards effect flows through the zone read step": not re-run. On this tree the
+  effect on yards was already gone; by play it is still backwards on Shallow Cross (+1.44 +/- 0.37), Levels (+2.01
+  +/- 0.63) and Four Verticals (+1.39 +/- 0.56) and right on Dagger, Mesh, Spacing, Mills (N=280 each).
+* "Prototype B (read by velocity) removes the false squats but is not sufficient": consistent. His prototype C
+  (cheat toward the shallow route grows with recognition) was not built.
+* "Anticipation: his estimate for pre-break throws is 83% against 75% actual; let defenders react during the
+  flight": NOT reproduced on this tree. On 164 anticipation throws (1,008 paired snaps) 84% were completed against
+  his own 86%; in calibration they are 13% of throws at 84%. The backwards effect came from the high-low read
+  (Drive) and from Mesh, where the 99 quarterback throws
+  Y on time for 5 yd and the 25 quarterback, for whom Y is "not broken yet", moves on to H's drag for 12-15.
+* "Man Coverage reaches only hip-flip time and bite length; separation 3.3 yd regardless": reproduced.
+* "Route running gains 0.04-0.07 s and 0.9 yd/s per cut and then stops": reproduced.
+* "59 of 86 sacks land mid-throw": consistent with the time-to-contact measurement; not recounted.
+
+**Tests.** New `tests/regression/phase5-attrs.test.js` (7 tests, 9 s): constants; Anticipation 25 v 99 on Drive
+(yards, sacks, share of "squats" reads); the stock read on Drive and Smash; the read is still made and never before
+0.6 s; `burstEta` shape; Pocket Awareness 25 v 99 sacks and throw-aways on 350 paired snaps; determinism and JSON
+round trip. Two existing tests changed, claims kept or tightened:
+* `tests/ui-offense/edits.test.js` "hot route": 36 seeds and at least 3 changed recordings instead of 12 seeds and
+  at least 1. The hot tag changes 5 of the first 40 seeds before and after the time-to-contact change (3 / 17 / 18 /
+  22 / 33 before, 17 / 18 / 22 / 30 / 33 after); the only one inside the first 12 moved out.
+* `tests/ui-players/edits.test.js` "edits change a seeded simulation outcome distribution": Smash behind a backup
+  line against an elite rush is sacked on 5.0% instead of 38.3% of 60 snaps, because the quarterback now throws
+  the hitch off the sinking corner (median release 2.13 -> 1.85 s in calibration). "More than 5 points of sacks on
+  a slow-developing concept" is kept and moved to Four Verticals (0 -> 23.3%; pressure 23 -> 100%); Smash keeps
+  its pressure claim and a strict "more sacks". This is a real loss of sensitivity on Smash, not noise.
+No integrity test was touched; `node --test "tests/integrity/*.test.js"`: 98 / 98. `npm test`: 1392 / 1392.
+
+## Phase 5 - rush (protection count, lane eyes, rub timing, hot throws need eyes)
+
+Repair area "rush": blitz sacks and explosives, Mesh against man, Smash against Cover 2, runaway sack rates. Full
+record, the per-step tables and everything tried in `notes/phase5-rush.md`; formulas in `docs/FORMULAS.md` section
+15; numbers in `docs/CALIBRATION.md` "Phase 5 (rush repair)". Measurements are on identical seeds before and after
+(`runPlayLight`, calibration seeds), +/- is one standard error of the paired difference.
+
+**Result.** Four mechanisms are in. Mesh against man is fixed (64.7% for 5.2 Y/A -> 78.8% for 10.6 on 400 snaps),
+Cover 0 no longer leaves the Mike uncounted (pressure 44 -> 27% of snaps), and the blitz-sack check passes by a
+small margin (3.9 v 3.4% at 150 seeds; it was 3.6 v 3.7). NOT fixed: blitz explosives (5.2 v 6.4%), Smash's keyed
+corner (0 of 100 against Cover 2), the weak-line sack cliff (33% at OL 58), a blitzer wedged between his own
+tackles. Calibration: explosive plays 5.8 -> 6.2% (into band); completion 76.4 -> 77.1% and sack rate 3.6 -> 3.5%
+both slightly WORSE.
+
+**Decisions.**
+
+1. *The protection count ranks box defenders by depth as well as lateral offset* (`linePlay.js`
+   `DECLARE_BY_DEPTH`, weight 0.5 yd of offset per yard of depth). An uncovered lineman, and then the backs, used to
+   declare the box defender nearest the blocker laterally; with `BOX_DEPTH` 7.5 that was a spy or safety 7 yd deep
+   on the centre line instead of the Mike walked up to 2.5 yd, who then came free at 0.8 s on 85-100% of Cover 0
+   snaps. Public pre-snap alignment only; no new state. The weight is the one the investigator tested; it was not
+   tuned.
+2. *A defender who cannot see the passer does not play the throwing lane* (`qbEval.js` `LANE_NEEDS_EYES`). The lane
+   scan gave every loose non-rusher a reaction, a slide of up to 2.5 yd and a timed jump wherever he was looking; a
+   linebacker sprinting after a back with the passer behind him vetoed Mesh's drag (38 of 100 seeds in the
+   investigator's measurement on HEAD). `catch.js`
+   already denies a defender who does not see the ball any tracking, so the quarterback's model now agrees with
+   the physics. His estimates stayed as well ordered as before (throws he rated 12%+ to be intercepted: 9.4 ->
+   9.9% intercepted).
+3. *A rub route is thrown off the mesh, by sight* (`qbBrain.js` `RUB_TIMING`; `rubWith` on a progression entry).
+   Rejected alternatives: a fixed earliest-commit time per entry (the investigator's `notBefore`; the mesh time
+   depends on the formation and the seed, and a constant cost Mesh yards against zone when it was tried as
+   `minTime`), and starting the arm one release time early (the crosser is bumped at the mesh after the ball is
+   gone: Cover 2 Man 24.7% complete). The gate applies only while he sees a defender running with his crosser, so
+   zone is untouched. `rubWith` is an optional addition to the progression entry shape (`docs/ARCHITECTURE.md`
+   section 5); `playbuilder` keeps it only when it names another offensive player of the play.
+4. *An unannounced hot throw needs a receiver who can see it* (`qbBrain.js` `HOT_NEEDS_EYES`). The third pass of
+   `tryHot` took any eligible; against the Cover 0 blitz a hot dig up the stem was 13% complete / 38% intercepted.
+   The angles are not new dials: perception's default field of view on the stem, catch.js's look-back angle after
+   the break. `catch.js` itself is unchanged (a ball thrown on a normal read to a man in his stem is caught as
+   before) - that asymmetry is listed as open.
+5. *Not kept: a loose rusher parting his own engaged team-mates.* It removes the wedge (25% -> 1% of inside
+   blitzes stalled) but lowers blitz sacks (3.6 -> 2.8%) and breaks a tests/line claim (a free rusher on every seed,
+   six against five). The wedge stays as a known defect.
+6. *Not kept: any retuning of the line contest's constants* (`REP_SIGMA`, `SHED_EXP`, `LAT_SPAN`). The only variant
+   that flattened the weak-line cliff and brought the stock sack rate into band (6.3%) fails integrity rule 11 for
+   Finesse Moves; no integrity test was touched.
+
+**Changed existing test.** `tests/line/protection.test.js` "recognition: blocking awareness sets how fast a blocker
+takes a rusher who is not his man": its third look, Cover 0 against man protection, relied on the Mike being
+uncounted (decision 1 removes that: 2.54 s v 2.56 s). Replaced by Cover 0 against `slide_r` protection, whose zone
+blockers declare nobody (+0.12 s from awareness 50 to 95). The assertions are unchanged (> 0.08 s per look, > 0.5 s
+over the three looks: 0.13 + 1.14 + 0.12 = 1.39).
+
+**New tests.** `tests/regression/phase5-rush.test.js` (7): the constants; the Mike is a declared man against Cover 0
+and nobody declares a defender 6+ yd deep; Cover 0 pressure (107 of 360, 167 without); Mesh's `rubWith` through
+concept, builder and normaliser; Mesh against man (yd/play 10.66 v 4.42 without the timing, sacks 28 v 48 and drag
+targets 62 v 17 without the lane rule); Mesh against zone is not held; hot throws against the blitzes (578 v 640).
+
+## Phase 5 - perf (engine speed, bit-identical output)
+
+Repair area "perf": single-thread speed (109 plays/s logged against a target of 150). Full record, the per-step
+log and everything tried in `notes/phase5-perf.md`; numbers also in `docs/CALIBRATION.md` "Phase 5 (speed repair)".
+
+**Result.** About 1.19x faster on one thread (paired CPU time, 2 x 4,800 plays per arm: 1.196 and 1.188; control
+1.004) and 1.21x on four (calibration matrix 424 -> 512 plays/s). The warm benchmark on this container reads about
+119 plays/s before and about 140 after on a quiet host; a cold 300-play run 90 -> 101. **The 150 target is NOT
+reached.** Garbage per play 4,648 -> 2,430 kB. Output is bit-identical: one sha256 over 1,384 full recordings,
+results and events is unchanged, and the 25,200-row calibration file is byte-identical, so no calibration number
+and no formula changed.
+
+**Decisions.**
+
+1. *Speed changes must not change a bit.* Every change was accepted only if the 1,384-play hash stayed equal, and
+   was measured paired against the tree before it. Nothing that alters what a player sees, when he reacts or where
+   he moves was considered (evaluating fewer targets, thinning ticks, an approximate vision cone).
+2. *Hot helpers are written out where V8 does not inline them* (`stepPlayer`: grip, forward acceleration, body
+   turn; `timeToReach` and `routeRunner.simulate`: forward acceleration; `observe`: both noise axes). The reason is
+   allocation: a double returned from, or passed to, a function that is not inlined is boxed on the heap. The price
+   is duplicated formulas. `stepPlayer` and `timeToReach` are pinned bit for bit against the exported
+   `accelAtSpeed` / `lateralGripAt`; the copy in `routeRunner.simulate` only by the golden digest.
+3. *`derive()` builds on a template and remembers base values per roster.* The result object is a fast-layout clone
+   of the first result. Every key is overwritten on every call today; a key made conditional by a future edit would
+   silently keep the first player's value, and no test catches that (the tests compare calls that share the
+   template). Step 1 (spec-table values) is kept per attrs object in a WeakMap and re-validated against all clamped
+   ratings on every call, so the player editor's in-place edits are live on the next world. Params, fatigue, body
+   and variance are applied per call as before.
+4. *`perception.observeMemo`* (new export) returns `observe()`'s own output for (observer, target, no extra delay)
+   and remembers it for the tick. Its key is everything `observe` reads: history object, a write counter
+   (`PerceptionHistory.ver`), tick, observer index, position and reaction time, noise scale and seed. It is used
+   only where the quarterback asked for the same defenders again (`updateVision`, `loadDefenders`, `seeDefender`:
+   3,700 repeats a play). It adds no information: rule 3 (no omniscience) is unaffected because the value is the
+   same reaction-delayed observation, and the integrity suite is 98 / 98.
+5. *The perceived-velocity noise memo reuses the upper hash value as the next bucket's lower one*; the history
+   warm-up writes one slot and copies it; a man standing exactly still takes his signed-zero velocity from two
+   comparisons instead of `cos` / `sin` (the sign rule was checked on 5 million angles and every double within 3
+   ulp of 0, +-PI/2 and +-PI).
+6. *A golden digest is now a regression test* (`tests/regression/phase5-perf.test.js`, 36 plays, recorded on the
+   tree before this repair). It fails on ANY behaviour change, intended or not; a mechanism repair has to re-record
+   it (`GL_PRINT_DIGEST=1`). This is deliberate: it is the only thing that separates "faster" from "different".
+7. *Tried and removed*: keeping the per-observer part of an observation across targets (1.004 / 1.005 / 0.989
+   against a control of 1.004, and +270 kB allocation); `observeFlags` sharing it (1.003 / 0.994).
+
+**No existing test was changed.** New: 12 tests in `tests/regression/phase5-perf.test.js`.
+
+**Not fixed.** The 150 plays/s target (about 7% short warm, far short cold); the cold start (about 160
+deoptimisations in a fresh process's first 60 plays); browser throughput was not measured; the remaining profile
+is flat (observe 10%, stepPlayer 10%, quarterback evaluation 26% inclusive, zone coverage 12% inclusive) and needs
+structural work to go further. Full list in `notes/phase5-perf.md`.
+
+## Phase 5 - final pass (verifier findings: high-low key, hot throws, outlet pull-down, Quarters weak apex, declared linemen)
+
+The five Phase 5 repairs were checked by two verifier passes (claims / integrity / football). This section records
+what the final engineer did with their findings. Full record with every table: `notes/phase5-final.md`; numbers also
+in `docs/CALIBRATION.md` "Phase 5 (final pass)". Trees compared on identical seeds: HEAD = `eded392`, "before" = the
+tree as the five repairs left it, "final" = this tree.
+
+**Result.** `npm test` 1418 / 1418 (integrity 98 / 98, no integrity test touched), build and smoke pass. Seven
+mechanism changes, one new test file (7 tests), three existing tests tightened, the golden digest re-recorded.
+Calibration did not come into band: completion 77.3-77.6% (band 58-70), sacks 3.5-3.6% (4-9), explosive 5.7-5.8%
+(6-12), time to throw 2.29 s (2.4-3.0), air yards 5.0 (6-10).
+
+**Decisions.**
+
+1. *A high-low key has to be in conflict to be read* (`qbBrain.js` `HIGH_LOW_NEEDS_CONFLICT`, `inConflict`). The
+   'auto' key is chosen from the two route ends; on crossers that is the free safety 19-23 yd from both catch points,
+   and his drift was read as "squats on the short route" (Drive v Cover 2 Man: 26% sacks on 200 seeds, 3.0% on
+   HEAD). A key now has to stand within 6 yd of the line between the two catch points, within 12 yd of the nearer
+   one, and not more than 3 yd over the top of the high one. If he does not, nobody is sitting on the short route
+   and the low throw is the read, taken at the usual moment. Result 3.5% sacks. Three alternatives were built and
+   measured first and are not in the tree: finding a second key (Drive v the five two-high zones 15 -> 44 sacks in
+   200), reading the pair with no key at all (42), and "within 9 yd of both catch points" (it removes Smash's real
+   read: hitch and corner route are 15 yd apart).
+2. *His feet decide only when he can tell* (`HIGH_LOW_CLOSING_MARGIN` 0.6 yd/s): the two closing speeds must differ
+   by more than the perception noise on a defender's velocity at 10-25 yd (0.3-0.6 yd/s), otherwise the key has not
+   declared and the existing hold / distance rule applies.
+3. *The decision log names the rule* (`data.rule` = `feet` | `distance` | `no_conflict`, and the sentence says so).
+   Before, the text printed distances whichever rule had decided.
+4. *A break-less route is on its stem for a hot throw* (`HOT_BREAKLESS_ON_STEM`). `HOT_NEEDS_EYES` used the wide
+   "out of his break" angle for any route without a break ahead, so a seam 0.9 s into its stem counted as looking.
+   Now a route with no turn of `BREAK_MIN_TURN` anywhere is tested with the field-of-view angle until the receiver
+   is within 2 yd of his last landmark or the progression entry's `minTime` has passed. The "in the backfield he has
+   his head turned" exemption is judged where the receiver will be one release time on. Four Verticals v Cover 0
+   blitz: interceptions 49 -> 10 in 200, sacks 20 -> 42%. The sack rate is accepted: it is what four verticals with
+   no hot is against seven rushers, and no dial was moved to soften it.
+5. *An outlet throw is re-checked during the motion* (`PUMP_ON_COLLAPSE`, `PUMP_COMP_DROP` 0.2). An outlet is a
+   receiver found in one glance after the progression ran out. If, early in the motion, the window is no longer open
+   by his own thresholds and his completion estimate is 20 points below the commit, he pulls it down (once a play,
+   same limits as the existing lane pull-down). For every throw this was measured and rejected: Mesh v Cover 3 went
+   6.4 -> 13.9 yd because timing throws were pulled down on one noisy look.
+6. *"No #2: play your zone" does not end a match defender's read* (`matchRules.js` `ABSENT_KEEPS_READING`). A
+   defender whose rule has a trigger on #3 / the back keeps reading from his zone: the back releasing toward his
+   sideline is his ("out" is now relative to the defender's side, whichever side the back lined up on) unless a
+   crosser is coming into his hook (`crosserComing`: a receiver seen past the line, under 8 yd deep, moving his way
+   at 2.5 yd/s or more, within 9 yd of the ball on the far side); then the crosser is his man after a recognition
+   time. This is the "final 3" rule the Quarters solo check documents. Sail / Drive / Flood / Dagger v Quarters
+   Match: 18.6 / 14.8 / 14.0 / 10.1 -> 5.9 / 6.1 / 4.6 / 7.6 yd/play (HEAD 6.9 / 8.6 / 14.7 / 14.5).
+   `SOLO_WEAK_APEX_ZONE` stays `'hook'`.
+7. *A down lineman stays a counted rusher for 1.0 s* (`linePlay.js` `DL_STAYS_DECLARED`) unless he is seen backing
+   off the line (1.5 yd/s) or 1.5 yd beyond a line alignment. A lineman slow off the ball no longer makes his own
+   blocker "not set". 1.5 s was tried and failed the double-team lab test (idle linemen standing on the line kept
+   their blockers); 1.0 s is longer than any reaction time in the rating range.
+8. *Not done, by decision.* The quarterback's window estimate against a triggering curl-flat defender (Mesh v
+   Cover 3 Buzz, Hank v Cover 3 Sky), the throwaway timing (a clock rule was built mid-pass: 25 of 84 -> 25 of 87 throwaways
+   sacked, removed), the first-read hold on early downs, zone re-alignment to motion, the dead and backwards ratings
+   other than D-line Reaction. All are in the limitations list below with their numbers.
+
+**Tests changed, not weakened.**
+
+* `tests/regression/phase2-fixes.test.js` (last defender): the seed list had been extended by hand twice, with the
+  failing seed 9 left out. It is now the demo seed plus the contiguous range 1..120. The aim assertion runs on all
+  3,942 last-line ticks. "Closes" is asserted as a rate: at least 40% of seeds reach it (59 of 121 do), at most 10%
+  of those fail (3 of 59: seeds 9, 53, 93, a far corner 27-28 yd away running level with the carrier), and nobody
+  loses more than 1 yd. This states the true rate instead of passing by seed choice.
+* `tests/sim/engine.test.js` (performance): same claim, 200 light plays in under 5 s, measured in CPU time of the
+  process instead of on the wall clock (the wall-clock sample failed two of three full runs on a loaded host).
+* `tests/ui-players/edits.test.js`: the Smash backup-line assertion goes from a strict `>` to `>= +4` points
+  (measured 0 -> 5.0%); the demo play's 60-seed strict comparison (8.3% v 3.3%) is asserted again beside the
+  300-seed one. **The original Smash claim, more than 5 points, is still not met** (5.0 on 60 seeds, 4.3 on 300): the
+  mechanism was not repaired; it is listed as a failing expectation in `TODO.md`.
+* `tests/regression/phase5-perf.test.js`: golden digest re-recorded, as its header requires after an intended
+  behaviour change.
+
+**Verifier claims that did not hold.** "He moves from one read to the next with no reject logged": the event is
+logged with type `lane_blocked`; a text filter on "block" hides it. "ETA_SENSE_FULL_FLOOR keeps the old rule for the
+stock quarterback": the verifier is right that it does so on only about half of seeds (per-play variance moves his
+pocket sense across 0.92); the code comment on `ETA_ANTICIPATES_BURST` now says so, the constant is unchanged.
+
 ## Known simplifications and limitations (final)
 
-Numbers are from the final tree; sources and commands are in `docs/CALIBRATION.md` ("Final state").
+Numbers are from the final tree of Phase 5 unless a bullet says otherwise; sources and commands are in
+`docs/CALIBRATION.md` ("Phase 5 (final pass)") and `notes/phase5-final.md`.
 
 **Scope**
 * Pass plays only: no run game, hand-off fakes, screens with pulling linemen, penalties, fumbles, special teams.
 * One play at a time. No drive, clock or score state carries over; fatigue is a slider.
 * The defense does not react to down, distance, clock or score. Timeouts and defensive aggression are stored in the
   play file and simulated nowhere (and have no control).
-* Zone and match coverage do not adjust to pre-snap motion.
+* Zone and match coverage do not adjust to pre-snap motion: alignment and calls are built from the pre-motion
+  formation, and only man defenders travel with a motion man.
 
 **Model**
 * Every number is a simulated estimate. Nothing is fitted to tracking or play-by-play data; the "bands" are
   hand-chosen sanity ranges.
-* Out of band at 150 seeds a cell: completion % 76.0 (58-70), yards / attempt 8.6 (6-8.5), time to throw 2.28 s
-  (2.4-3.0), air yards per completion 5.0 (6-10). 84% of aimed throws travel under 10 yd.
-* Four of nine football-logic checks fail: blitz sacks, blitz explosives, Quarters against Cover 3 explosives,
-  Mesh against man.
-* The demo play: Dagger's dig is not thrown against Cover 3 (0 of 200); 14.8 yd/play against Quarters Match;
-  sending H across in motion is worth about 22 yd/play against Cover 3.
-* Third and fourth and long: the back is still the target on 65-73% of snaps of the demo play.
-* Levels' post against Cover 3 completes 138 of 238 for 29 yd; Four Verticals against Cover 3 is always the
-  check-down.
-* Ratings whose effect on play outcomes could not be measured on 1,600 paired snaps: Man Coverage, receivers'
-  route running, Pocket Awareness. Defenders' Play Recognition lowers their interceptions in zone (2.8 -> 1.9%).
-  A power rusher's Finesse Moves does nothing below about 50.
-* A poor quarterback or a poor line is sacked on 27-29% of dropbacks.
+* Where a bullet says "verifier", the number is the Phase 5 verifiers' measurement on the tree before the final
+  pass and was not re-run after it; everything else was measured on the final tree (`notes/phase5-final.md`).
+* Out of band at 150 seeds a cell, on two seed bases (1000 / 52000): completion % 77.6 / 77.3 (58-70), sack rate
+  3.6 / 3.5% (4-9), explosive plays 5.7 / 5.8% (6-12), time to throw 2.29 s (2.4-3.0), air yards per completion 5.0
+  (6-10). 84% of aimed throws travel 0-9 yd; the check-release back is the target on 19%. HEAD (`eded392`) had four
+  out of band, this tree has five; completion is about 2 points further out than on HEAD.
+* Football-logic checks: 8 of 9 pass on each seed base, with a different one failing on each (seed 1000: blitz
+  explosives 5.4 against 5.8; seed 52000: Four Verticals gains 6.9 Y/A against Cover 3 and 7.1 against Cover 4).
+  Both are inside seed noise and neither is established. Blitzes do sack more than base calls now (5.1 against 3.4,
+  5.2 against 3.2; +1.44 +/- 0.42 points on blitz snaps paired against the tree before the final pass), mostly from
+  one cell: Four Verticals against the Cover 0 blitz is sacked on 42% of snaps (10 interceptions in 200, down from
+  49) because nobody is looking for a hot throw. "Flood stresses the Cover 3 flat defender" passes although Flood
+  gains more against Cover 2 (13.1 Y/A against 8.2); the check is too weak.
+* The flat trigger and the quarterback's estimate do not agree: Mesh against Cover 3 Buzz gains 2.6 yd/play at 48%
+  complete with 14% sacks and 18 interceptions in 167 attempts (HEAD 8.0 yd, no sacks); Hank against Cover 3 Sky
+  3.1 yd, 55%, 18% sacks, 16 interceptions in 152 (HEAD 5.8 yd, 3%). He commits at 87-91% / 1% and the curl-flat
+  defender undercuts it from 4.6-6.2 yd. Not fixed.
+* The demo play (Dagger against Cover 3, 1st & 10, 200 seeds): 5.2 yd/play, 23% first downs, 6.0% sacks, pressure on
+  53% of snaps, time to throw 2.95 s; the dig is thrown on 0 of 200 with the default plan (HEAD: 6.6 yd, 30%, 2.0%).
+  The demo seed itself is a 9 yd completion to the back again (an outlet throw whose window closes during the
+  motion is now pulled down).
+* Quarters Match against trips: Sail / Drive / Flood / Dagger now gain 5.9 / 6.1 / 4.6 / 7.6 yd/play (they were
+  18.6 / 14.8 / 14.0 / 10.1 before the final pass and 6.9 / 8.6 / 14.7 / 14.5 on HEAD). This may be too tight: Flood
+  completes 72%, and Levels against Quarters Match is sacked on 15% of snaps (150 seeds).
+* Four Verticals against Cover 2 gains 16.1 yd/play with 38% explosive and 9 interceptions in 200 (HEAD 6.3 yd): the
+  deep-half safety does not close on the seam. Against Cover 3 it is the check-down on 200 of 200 (7.5 yd).
+* Third and fourth and long: the read-through-the-break hold helps Dagger against Cover 3 only. Verifier, 3rd & 12,
+  16 concepts x 4 coverages x 100 seeds: first downs 26.5 -> 21.9% against HEAD, throws short of the sticks 84.7 ->
+  89.0%, sacks 17.1 -> 9.6%; Dagger against Tampa 2 converts 86% on a 3.8 yd check-down.
+* The check-down to the back gains 11-13 yd a completion against Cover 2, Tampa 2 and Quarters Match (verifier, 150
+  seeds) and is caught with nobody within 5-6 yd against Cover 3 at any Zone Coverage rating. This is what limits
+  the flat trigger (integrity rule 11 "zcv") and why the first-read hold is restricted to 3rd / 4th down or an
+  aggressive plan (`HOLD_AGGR`).
+* Pre-snap motion: zone and match coverage do not re-align or re-number. Verifier, 200 seeds, H across: 11.6 yd/play
+  against Cover 3, 17.3 against Cover 6, 16.8 against Cover 4 (drop), the motion man targeted 197-200 of 200. With Y
+  in jet motion the demo play is sacked on 55.5% of snaps (39% on HEAD): the protection is not re-declared after the
+  motion and the two-look confirmation costs the rest.
+* Other implausible cells (verifier, 200 seeds): Hank against Cover 3 16.8 yd/play at 97% with one receiver on 200
+  of 200; Levels against Cover 6 17.0; Drive against Cover 1 17-20 with 18-20 yd after the catch on a 2 yd drag;
+  Sail against Tampa 2 15.5. One receiver takes more than 85% of the targets in 121 of 224 play / coverage cells.
+  Sail against the zone blitz is sacked on 25% of snaps with only 42 attempts in 150 (final tree).
+* Mesh against man is 80% for 10.4-10.7 Y/A; 12.5 and 14.2 against Cover 2 Man and Cover 1 Robber (150 seeds), which
+  may be too much. Smash's keyed corner route is 18-20% of targets against Cover 2 at 39-52%.
+* A blitzing inside linebacker is wedged between his own two engaged tackles on 11-25% of his rushes.
+* The quarterback judges a throwing lane from memory for any route he has not watched break; a remembered rusher
+  can close a lane the real one has left. An engaged rusher's raised hand ends a read of a crosser. 26 of 80
+  throwaway decisions end in a sack (2,560 snaps; 30 of 90 before the final pass): a rusher is not felt as free until a reaction time after his
+  shed, and the stock quarterback's time-to-contact estimate is about 0.13 s long. `ETA_SENSE_FULL_FLOOR` puts the
+  neutral point at the stock quarterback's median, so the burst expectation is on for about half of his snaps.
+* A diving tackle from 1.6-1.8 x the tackle range couples the tackler's velocity to the carrier's true velocity
+  outside the 1.6 yd contact radius the no-omniscience test allows for.
+* `buildPlay({ motion })` does not re-fit the motion man's library route to the spot he snaps from (the editor's
+  `setMotion` does); numbers from the two paths differ.
+* Ratings that work backwards (verifier, 25 against 99, 3,456 paired snaps unless stated): receivers' Short Route
+  Running -0.37 +/- 0.10 yd/play (Stick -1.47 +/- 0.43); coverage defenders' Acceleration lowers pressure by 5.5 +/-
+  0.7 points; QB Play Recognition raises pressure by 2.5 +/- 0.8 and QB Discipline by 1.9 +/- 0.5; Man Coverage in
+  Cover 1 +0.52 +/- 0.21 yd/play; Route Recognition in Cover 1 +0.65 +/- 0.26; defenders' Play Recognition on Four
+  Verticals +1.33 +/- 0.41; Pocket Awareness 99 against 25 loses 0.24 +/- 0.10 yd/play on one seed set (sacks 4.0 ->
+  2.0%). D-line Reaction was backwards (36 sacks in 400 at 25, 7 at 99) and is repaired: 5 / 6 / 10 sacks and
+  90 / 91 / 107 pressures at 25 / 50 / 99 on the final tree.
+* Ratings with no measurable effect on yards (verifier, same sweep): QB Anticipation (-0.01 +/- 0.11; Dagger +1.81
+  cancels Mesh -1.34), QB Strength, Medium and Deep Route Running, receivers' Play Recognition and Discipline, OL
+  Play Recognition, D-line Pursuit, Change of Direction, Play Recognition (bit-identical) and Hit Power, defenders'
+  Route Recognition, Play Recognition and Discipline, Man Coverage overall, Press without a press alignment. Stamina
+  does nothing at fatigue 0. Run Blocking is saturated at stock; at 25 the D-line tips a fifth of all passes (51 tip
+  events in 240 snaps against 11).
+* Behind a backup line against an elite rush Smash is sacked on 5.0% of snaps (60 seeds; 4.3% on 300; 38% on
+  HEAD): the hitch leaves at about 1.85 s whatever the rush. The test's original "more than 5 points" is not met.
+* A poor line is sacked on 33% of dropbacks at 58 and 17% at 74; a poor quarterback on 29% at 40 and 13% at 55
+  (rush repair's measurement, 480 snaps a level, not re-run).
+* Constants with no rating behind them: the high-low conflict distances and closing margin, the outlet pull-down
+  drop, the crosser thresholds, the declared-lineman window, `POST_BREAK_BEAT_SEC`, `VERTICAL_CLEAR_SEC`,
+  `HIGH_LOW_HOLD_SEC`, the rally lead, `DECLARE_DEPTH_W`. `rubWith` is set only by the Mesh concept.
 * Perception is a per-player delay plus bounded noise on delayed observations, not a model of eyes; the
   quarterback additionally has a vision cone and a blind side.
 * Blocking is a contest per engagement (power against anchor, finesse against mirror) with a help share. The
@@ -1494,5 +2000,9 @@ Numbers are from the final tree; sources and commands are in `docs/CALIBRATION.m
   physical Android phone.
 
 **Speed**
-* 109 light plays per second single-threaded on the build container (target 150 not reached); the 25,200-snap
-  calibration ran at 357 plays/s on 4 threads.
+* Warm, one thread, CPU time, 1,200 default plays after a 400-play warm-up in separate processes on a quiet host:
+  127-128 light plays per second, against 124-125 on HEAD - about 2% more plays per second. Per tick the engine is
+  11% faster (29.3 against 33 microseconds) and plays are 9% longer (267 against 245 ticks: the hold and
+  confirmation waits). The 150 target is not reached. The 25,200-snap calibration runs at about 510 plays/s on 4
+  threads. Node only; not re-measured in a browser. (An earlier "109 -> about 140" compared a cold run with a warm
+  one.)

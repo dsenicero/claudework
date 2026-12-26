@@ -444,3 +444,114 @@ Other final-pass rules, in words:
   give identical results. The rating is live at the top of its range (the verifier's 5-against-95 sweep changed telemetry for every rating); its lower half is dead for a power rusher.
 * **Yard lines in text** (`constants.js` `yardLineLabel`). Spots in the play-by-play are written as yard lines
   ("own 42", "opp 23"), never as raw field coordinates.
+
+## 12. Phase 5 additions (quarterback: read through the break, down and distance)
+
+| constant | file | value | meaning |
+|---|---|---|---|
+| `WINDOW_LOOK` | qbEval | on | for the receiver he is reading or throwing to, once he has watched the route break: a defender counts as seen when he is inside the vision cone around the receiver OR around the catch point |
+| `TIGHT_NEEDS_MIRROR`, `TIGHT_REL_SPEED` | qbEval | on, 3.5 yd/s | the tight-coverage cap (a defender within `TIGHT_COVERAGE_YD` is granted no more than the present gap plus what a break wins) applies only when the defender's perceived velocity is within 3.5 yd/s of the receiver's |
+| `VERTICAL_BY_ROUTE` | qbEval | on | "vertical" placements (back shoulder, over the top) also need the line from the receiver to the solved catch point to be vertical: `abs(gy) <= 0.6 x gx` |
+| `SMOOTH_LEVERAGE_RISK` | qbEval | on | interception share by the arrival defender's leverage `u` (yd on the passer's side of the catch point): 0.07 for `u <= -1`, `0.16 + 0.09 u` for `-1 < u < 0`, `0.16 + 0.18 u` for `0 <= u < 1`, 0.34 for `u >= 1` (was a step at +/- 0.5) |
+| `PLACE_WITHIN_REACH`, `PLACE_MOVING_SPEED` | qbEval | on, 4 yd/s | the aim shift away from a defender's leverage (`0.8 x (1 - projSep / 2.5)` yd) loses its component along the receiver's travel into the catch point when he moves faster than 4 yd/s and nobody is within `TIGHT_COVERAGE_YD` of him |
+| `STICKS_TAIL` | qbEval | on | 3rd / 4th-down multiplier for a throw `s` yd short of the marker after expected YAC: `1 - k s` down to the old floor `f` (3rd: k 0.14, f 0.3; 4th: k 0.2, f 0.15), then `f x knee / s` with `knee = (1 - f) / k` (5.0 / 4.25 yd) instead of staying at `f` |
+| `HOLD_FIRST_READ` | qbBrain | on | the first real read is held through its break when ALL hold: entry kind `read`, first cycle, released, route's last leg gains less than `CLIMB_MIN_FRAC` of its length in depth, he counted one deep safety at the first post-snap confirmation, (down >= 3 or blended aggressiveness >= `HOLD_AGGR`), felt pressure < `HOLD_MAX_FELT`, more than `HOLD_CLOCK_RESERVE_SEC` left on his clock |
+| `HOLD_AGGR` | qbBrain | 0.6 | blended aggressiveness `0.7 x plan + 0.3 x situation` (+ late-game terms): a plan slider of 0.65 with a neutral situation reaches it, the default 0.5 does not |
+| `HOLD_MAX_DWELL_SEC`, `POST_BREAK_BEAT_SEC` | qbBrain | 2.3 s, 0.5 s | before the break he stays while the break is within `FIRST_READ_PATIENCE_SEC` and he has been on the read less than 2.3 s, unless a defender sits on the spot (`SITTING_YD`, `SITTING_SPEED`) or a settled defender (`LANE_SETTLED_SPEED`) is in the lane; after a break he watched he stays 0.5 s |
+| `HOLD_MAX_FELT`, `HOLD_CLOCK_RESERVE_SEC` | qbBrain | 0.35, 0.6 s | the hold ends when he feels this much pressure or has less than this left on his clock |
+| `CLIMB_MIN_FRAC` | qbBrain | 0.35 | a route "keeps climbing" (corner, post, vertical: no hold) when its last leg gains more than 0.35 of its length in depth (about 20 degrees upfield) |
+| `CONFIRM_WINDOW` | qbBrain | on | he commits when the window was also open on the previous decision look (2 ticks earlier); anticipation throws are exempt |
+| `CLOCK_AWARE_PROGRESSION`, `LOOK_COST_SEC` | qbBrain | on, 0.12 s | reads that still fit: `floor((clock - t - releaseTime) / (readTime x clockMul + 0.12))`, at least 1; when more reads remain than fit, he skips to `fit - 1` reads before the check-down |
+| `QUICK_OUTLET` | qbBrain | 'throw' | when only the check-down fits he makes the `tryOutlet` throw (release time + `OUTLET_LOOK_SEC`); 'glance' = eyes travel, no read time; false = a full read |
+| `VERTICAL_CLEAR_BEAT`, `VERTICAL_CLEAR_SEC`, `VERTICAL_CLEAR_GROW_YD` | qbBrain | on, 0.4 s, 0.05 yd | a route with no break left, running downfield faster than `VERTICAL_MIN_SPEED` 6 yd/s past a defender who is underneath it and at least `PASSING_REL_SPEED` 3.5 yd/s slower downfield, is watched for up to 0.4 s after he would have left it, while the projected window grows by 0.05 yd a look |
+| `STICKS_AWARE`, `STICKS_REACH_YD` | qbBrain | on, 1 yd | on 3rd / 4th down: an open throw short of the marker is deferred only when a later `read` entry's route ends within 1 yd of the marker or past it; hot and outlet throws take the best score among all released receivers; during the hold he leaves the stem when the next read is open with `sticks >= 1` |
+
+None of these reads a hidden assignment or the coverage call: the shell count is his own post-snap confirmation,
+route geometry is his own play, everything about defenders comes through `perception.observe` and his memory.
+The two waits (`POST_BREAK_BEAT_SEC`, `VERTICAL_CLEAR_SEC`) are constants; they do not depend on a rating.
+
+## 13. Phase 5 additions (zone coverage: rally to the man, flat trigger, Quarters solo check)
+
+| constant | file | value | meaning |
+|---|---|---|---|
+| `RALLY_TO_MAN` | coverageBrain | on | a defender breaking on a thrown ball who cannot beat it to the catch point (`eta > rem + 0.05 + 0.15 x ballSkill`) and is at least `RALLY_MAN_LATE_SEC` late aims at `LAND + v x late` instead of `LAND`, where `v` is his own delayed observation of the receiver's velocity and `late = clamp(eta' - rem, 0, RALLY_MAN_MAX_SEC)` with `eta'` his time to the aim point itself (two fixed-point passes) |
+| `RALLY_MAN_LATE_SEC`, `RALLY_MAN_MAX_SEC` | coverageBrain | 0.3 s, 1.0 s | below 0.3 s late he still drives through the receiver's hands at the catch point; the lead never exceeds 1 s of the receiver's observed velocity |
+| `RALLY_MAN_NEAR_YD`, `RALLY_MAN_MIN_SPEED` | coverageBrain | 4 yd, 3 yd/s | "the receiver" is the eligible player whose observed position, run on at his observed velocity for the remaining flight (plus the observation's age), is nearest to the landing point and within 4 yd of it; no lead when he is observed slower than 3 yd/s |
+| `FLAT_TRIGGER_MAX_SEC`, `FLAT_TRIGGER_SKILL0`, `flatTriggerSec(zs)` | coverageBrain | 1.3 s, 0.5 | a flat / curl-flat defender sinking under a route behind him leaves it for a shallow route when that route is more than 1.5 yd outside his landmark, or is moving outward faster than 2.5 yd/s and is no further inside the landmark than `3 + flatTriggerSec(zs) x vOut` yd, with `flatTriggerSec(zs) = 1.3 x clamp((zs - 0.5) / 0.5, 0, 1)` (zone skill 0.55 -> 0.13 s, 0.88 -> 0.99 s, 0.95 -> 1.17 s). At or below 0.5 it is the old fixed 3 yd |
+| `SOLO_WEAK_APEX_ZONE` | coverages | 'hook' | Quarters Match against 3x1 ("solo" on the weak side, corner MEG on #1): the weak apex's base zone is `hook_<weak side>` instead of `curl_flat_<weak side>`; his rule set (`q_apex`) is unchanged |
+
+Everything a defender uses here comes from `perception.observe` (his own reaction-delayed view) and the ball's
+flight he has already perceived; no route, read or target is read from the offense.
+
+## 14. Phase 5 additions (rating effects: high-low read from the key's feet, time-to-contact bias)
+
+| constant | file | value | meaning |
+|---|---|---|---|
+| `HIGH_LOW_BY_FEET` | qbBrain | on | the high-low read (`progressionMode: 'high_low'`) is decided by the key defender's perceived velocity `v` (his reaction-delayed observation, `seeDefender`): with `cHi = v . unit(catchHigh - key)` and `cLo = v . unit(catchLow - key)`, "sinks" (throw low) when `cHi > cLo`, else "squats" (throw high) |
+| `HIGH_LOW_DECLARED_SPEED` | qbBrain | 1.5 yd/s | the velocity rule applies once `|v|` is above this |
+| `HIGH_LOW_HOLD_SEC` | qbBrain | 0.35 s | a key slower than that is watched this much longer than the read time; after it the old rule decides: "sinks" when `|key + 0.5 v - catchHigh| < |key + 0.5 v - catchLow|` |
+| `ETA_ANTICIPATES_BURST` | qbBrain | on | time to contact of a loose rusher at perceived distance `d`, closing speed `c`, in a picture `age` s old, for pocket sense `s` (`pocketSense` = 0.7 pka + 0.3 awr): with `w = s / ETA_SENSE_FULL_FLOOR`, `naive = (d - 1) / max(c, floor)`, `floor = ETA_FLOOR_MIN + (ETA_FLOOR - ETA_FLOOR_MIN) x min(w, 1)`; for `w > 1`: `eta = naive + ((s - ETA_SENSE_FULL_FLOOR) / (1 - ETA_SENSE_FULL_FLOOR)) x (burstEta(d, c, age) - naive)`; then `x (1 + etaErr)` as before (`ETA_ERR_BASE`, `ETA_ERR_GAIN` unchanged) |
+| `ETA_FLOOR`, `ETA_FLOOR_MIN`, `ETA_SENSE_FULL_FLOOR` | qbBrain | 4.5 yd/s, 2 yd/s, 0.92 | the closing speed he assumes a loose rusher is at least coming at: 2 yd/s at sense 0, the old 4.5 from sense 0.92 up (sense 0.5 -> 3.36, the stock 0.91 -> 4.47) |
+| `ETA_GENERIC_ACCEL`, `ETA_GENERIC_TOP`, `burstEta(d, c, age)` | qbBrain | 8 yd/s^2, 7.5 yd/s | `top = max(c, 7.5)`, `v0 = min(max(c, 0) + 8 x age, top)`, `D = d - 1 - 4 x age^2` (no distance correction when `v0` was capped); time to cover `D` accelerating at 8 from `v0` up to `top`: `(-v0 + sqrt(v0^2 + 16 D)) / 8` if `top` is not reached, else `(top - v0) / 8 + (D - d1) / top` with `d1` the distance covered while accelerating. Example: 3.5 yd away, seen closing at 2 yd/s, picture 0.23 s old: 0.56 s by the old rule, 0.42 s here |
+
+The numbers are generic: he has no access to a rusher's ratings, to linePlay's state or to who is about to shed.
+Stock quarterback archetypes: Pocket Passer 0.92 and Field General 0.93 sit at the blend's start, Scrambler 0.78
+and Gunslinger 0.75 assume 4.1 and 4.0 yd/s.
+
+## 15. Phase 5 additions (rush: protection count, lane eyes, rub timing, hot throws need eyes)
+
+| constant | file | value | meaning |
+|---|---|---|---|
+| `DECLARE_BY_DEPTH`, `DECLARE_DEPTH_W` | linePlay | on, 0.5 | the pre-snap protection count ranks a box defender (within 7.5 yd of the ball, `BOX_DEPTH`) by `declareDist = |dy| + 0.5 x max(0, x - losX)`: `dy` from the blocker's spot for an uncovered man-side lineman (still only defenders within 3.5 yd laterally), from the centre for the order the backs work through. Before: `|dy|` alone |
+| `LANE_NEEDS_EYES`, `LANE_AWAY_SPEED`, `LANE_AWAY_COS` | qbEval | on, 4 yd/s, -0.17 | in `laneScan` a loose, non-rushing defender with perceived velocity `v`, `|v| > 4`, and `v . (passer - defender) < -0.17 |v| |passer - defender|` (the passer more than about 100 degrees off his direction of travel) is "away": reach = standing reach, slide = 0, no timed jump. Everybody else as before |
+| `RUB_TIMING`, `rubWith` | qbBrain, concepts, playbuilder | on | a progression entry may carry `rubWith: <offense player id>` (Mesh: the two crossers name each other). With `A` the read, `B` the partner (both as the quarterback observes them, carried forward by the observation's age) and `side = homeY_A - homeY_B`: the throw is held while `(y_A - y_B) x side > 0` (they have not passed), `A` is running at the mesh (`|vy_A| >= 1`, toward `B`'s side) and a defender is carrying him |
+| `RUB_CARRY_DIST`, `RUB_CARRY_SPEED`, `RUB_CARRY_COS` | qbBrain | 6 yd, 3 yd/s, 0.6 | "carrying": a defender not locked up or down, perceived within 6 yd of `A`, faster than 3 yd/s, with `v_D . v_A > 0.6 |v_D| |v_A|` |
+| `HOT_NEEDS_EYES`, `HOT_EYES_SPEED` | qbBrain | on, 3 yd/s | in `tryHot` a candidate that is not a designated `hot` or `checkdown` entry is skipped when he is more than `BACKFIELD_LOOK_DX` (1.5 yd) past the line, perceived faster than 3 yd/s, and the passer lies outside a cone around his direction of travel: `DEFAULT_FOV_HALF_ANGLE` (95 degrees, perception.js) while his route has not broken, `LOOK_BACK_HALF_ANGLE` (2.7 rad, catch.js) after the break |
+
+All four use only what the quarterback or the blockers can see (reaction-delayed observations, public alignment)
+and their own play; none reads a defender's assignment or ratings.
+
+## 16. Phase 5 additions (final pass: high-low key, hot throws, outlet pull-down, Quarters weak apex, declared linemen)
+
+Model constants; none of them is a rating formula and none scales with a rating (listed as a limitation).
+
+**High-low key in conflict** (`qbBrain.js`). With `hi` / `lo` the catch points he projects for the pair and `K` the
+key's perceived position:
+
+```
+inConflict(K) =  K.x <= hi.x + HIGH_LOW_OVER_TOP_YD (3)                 not over the top of the high route
+             and dist(K, segment lo-hi) <= HIGH_LOW_CONFLICT_YD (6)     standing between the two routes
+             and min(|K - hi|, |K - lo|) <= HIGH_LOW_RANGE_YD (12)      one of the two balls in his range
+not inConflict  ->  rule 'no_conflict': nobody is on the short route, he takes the low throw
+inConflict      ->  cHi, cLo = K's velocity component toward hi, lo
+                    speed > HIGH_LOW_DECLARED_SPEED (1.5) and |cHi - cLo| > HIGH_LOW_CLOSING_MARGIN (0.6)
+                        ->  rule 'feet': sinks (take low) when cHi > cLo, squats (take high) otherwise
+                    else wait up to HIGH_LOW_HOLD_SEC (0.35), then rule 'distance' (nearer of the two, 0.5 s ahead)
+```
+
+**Hot throw to a route with no break** (`qbBrain.js`, `HOT_BREAKLESS_ON_STEM`). A route whose legs never turn by
+`BREAK_MIN_TURN` (0.45 rad) is "on its stem" - tested with the 95 degree field of view instead of the 155 degree
+look-back angle - until the receiver is within `HOT_LANDMARK_YD` (2) of its last landmark or the progression entry's
+`minTime` has passed. The backfield exemption uses `x + vx * releaseTime < losX + BACKFIELD_LOOK_DX`.
+
+**Outlet pull-down** (`qbBrain.js`, `PUMP_ON_COLLAPSE`). During the motion of a throw committed as `outlet`, inside
+the existing pull-down limits (once a play, while more than `PUMP_LATEST_FRAC` of the motion remains, adjusted by
+processing): pull it down when `!windowOpen` and `compProb < compProb at the commit - PUMP_COMP_DROP (0.2)`.
+
+**Match defender with no #2** (`matchRules.js`, `ABSENT_KEEPS_READING`). He plays his base zone and keeps reading:
+
+```
+crosserComing = a WR / TE / RB / FB perceived 0.5..CROSSER_MAX_DEPTH (8) yd past the line, moving toward the
+                defender's side at >= CROSSER_MIN_SPEED (2.5) yd/s, more lateral than vertical, between
+                CROSSER_REACH_YD (9) on the far side of the ball and 4 yd on his own
+crosser seen for matchRecognitionTicks  ->  man on the crosser ("far-side #N" in the log)
+else back moving toward the defender's sideline (lateral, not more than 1 yd on the far side of the ball) for
+     matchRecognitionTicks  ->  man on the back, role flat
+```
+
+**Declared down lineman** (`linePlay.js`, `DL_STAYS_DECLARED`). From 0.6 s (`DECLARE_TICKS`) to 1.0 s
+(`DL_DECLARE_TICKS`) after the snap a DE / DT who lined up on the line counts as a rusher while the protection sees
+him (picture 1/6 s old) within the box width, moving back at less than `DROP_OUT_SPEED` (1.5 yd/s) and no more than
+`DROP_OUT_YD` (1.5) beyond a line alignment. After 1.0 s the earlier rule applies (across the line or driving
+downhill).
+

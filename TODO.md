@@ -76,4 +76,37 @@ Verified by the Phase-3 integration gate (`notes/phase3-integration.md`): full `
 - [ ] One-tap coverages in thumb reach on a phone  (still in the top ribbon)
 - [ ] Physical Android device test  (no device; headless Chromium touch emulation only)
 - [ ] Determinism on Firefox / Safari  (neither installed in the build container)
-- [ ] Single-thread speed target 150 plays/s  (109 measured; no optimisation attempted)
+- [ ] Single-thread speed target 150 plays/s  (see Phase 5 below)
+
+## Phase 5 — Simulation repairs after the Phase 4 hand-off (nothing committed; working tree on top of `eded392`)
+
+Ticked = verified on the final tree in the last session (numbers in `notes/phase5-final.md`). Unticked = measured and
+still wrong, or not attempted. "verifier" = measured by the Phase 5 verifiers before the last pass, not re-run.
+
+- [x] Five repair passes (quarterback, zone coverage, rating effects, rush, speed), each with notes (`notes/phase5-*.md`), a DECISIONS section and a regression test file (`tests/regression/phase5-*.test.js`)
+- [x] Two adversarial verification passes (claims, integrity, football) and a final pass: findings and dispositions in `notes/phase5-final.md`
+- [x] High-low read: a key who is not between the two routes no longer decides it (Drive v Cover 2 Man sacks 26.0 -> 3.5%, 200 seeds); the log names the rule that decided
+- [x] Hot throws: a route with no break is on its stem until its landmark or minTime (Four Verticals v Cover 0 blitz interceptions 49 -> 10 in 200)
+- [x] Outlet throws are pulled down when the window closes during the motion; the shipped demo seed is a completion again (asserted in `tests/regression/phase5-final.test.js`)
+- [x] Quarters solo check: the weak apex takes the back to the flat or the first crosser (Sail / Drive / Flood / Dagger v Quarters Match 18.6 / 14.8 / 14.0 / 10.1 -> 5.9 / 6.1 / 4.6 / 7.6 yd/play)
+- [x] D-line Reaction no longer backwards (Reaction 25: 36 -> 5 sacks and 249 -> 90 pressures in 400 snaps; Reaction 99: 10 and 107)
+- [x] Mesh beats man (80% for 10.4-10.7 Y/A on two seed bases); blitzes sack more than base calls (5.1-5.2 against 3.2-3.4%)
+- [x] Tests: last-defender pursuit test on a contiguous seed range with stated rates; performance test in CPU time; Smash backup-line assertion tightened from `>` to `>= +4`
+- [x] Final gate: `npm test` 1418/1418 (integrity 98/98, none touched), `node scripts/build.mjs && node scripts/smoke.mjs` OK (2 viewports, 117 checks each), calibration at 150 seeds on two seed bases in `docs/CALIBRATION.md`
+- [ ] **Failing expectation:** Smash behind a backup line against an elite rush should be sacked more than 5 points more often than behind the stock line  (measured +5.0 on the test's 60 seeds, +4.3 on 300; it was +36.6 at `eded392`; the hitch leaves at about 1.85 s whatever the rush - mechanism not repaired, assertion is `>= +4`)
+- [ ] Calibration inside every band  (completion 77.3-77.6, sacks 3.5-3.6, explosive 5.7-5.8, time to throw 2.29, air yards 5.0 are out: five measures, one more than at `eded392`)
+- [ ] Football-logic checks stable across seeds  (8 of 9 on each of two seed bases, a different check failing on each: blitz explosives, Four Verticals v Cover 3 / Cover 4)
+- [ ] Mesh v Cover 3 Buzz (2.6 yd/play, 14% sacks, 18 INT in 167) and Hank v Cover 3 Sky (3.1 yd/play, 18% sacks, 16 INT in 152)  (the quarterback's estimate does not see the curl-flat trigger; confirmed, not fixed)
+- [ ] The demo play on 1st & 10: dig thrown 0 of 200 v Cover 3, 5.2 yd/play against 6.6 at `eded392`, sacks 6.0% against 2.0%  (the first-read hold is gated to 3rd / 4th down or an aggressive plan)
+- [ ] Four Verticals: 16.1 yd/play and 38% explosive v Cover 2; always the check-down v Cover 3; 42% sacks v the Cover 0 blitz  (deep-half safety rule and a readable seam window not built)
+- [ ] Third and long across concepts: first downs 26.5 -> 21.9% v `eded392` on 16 concepts (verifier); 86% conversions on a check-down v Tampa 2 (verifier)
+- [ ] Check-down to the back gains 11-13 yd a completion v two-deep zone (verifier); one receiver above 85% of targets in 121 of 224 cells (verifier)
+- [ ] Zone / match coverage re-aligned and re-numbered after motion  (H across 11.6-17.3 yd/play, verifier; Y-jet 55.5% sacks, verifier; not attempted)
+- [ ] Throwaways decided in time  (26 of 80 end in a sack on the final tree, 30 of 90 before the final pass; a clock rule was built and had no effect: the time-to-contact estimate is the cause)
+- [ ] Backwards ratings: Short Route Running, coverage Acceleration on pressure, QB Play Recognition and Discipline on pressure, Man Coverage and Route Recognition in Cover 1 (verifier, 3,456 paired snaps; not worked on)
+- [ ] Dead ratings: QB Anticipation and Strength, Medium / Deep Route Running, D-line Pursuit / Play Recognition / Hit Power, defenders' Route Recognition / Play Recognition / Discipline, Man Coverage, Stamina at fatigue 0 (verifier; not worked on); no per-rating direction test at N >= 800 exists
+- [ ] Constant gates removed (`HOLD_AGGR`, `ETA_SENSE_FULL_FLOOR`, `flatTriggerSec`, `rubWith` on Mesh only) and the new waits scaled by a rating
+- [ ] Quarters Match v trips possibly too tight now (Flood 4.6 yd/play, Levels sacked on 15-21%)  (not investigated)
+- [ ] "Flood stresses the Cover 3 flat defender" check compares against Cover 2  (it passes while Flood gains 13.1 Y/A v Cover 2 and 8.2 v Cover 3)
+- [ ] Single-thread speed target 150 plays/s  (127-128 warm against 124-125 at `eded392`, like for like: 11% faster per tick, plays 9% longer)
+- [ ] Roster-profile and one-rating tables in `docs/CALIBRATION.md` re-run on the final tree  (not re-run)

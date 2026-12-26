@@ -744,8 +744,42 @@ export const DERIVED_FUNCTION_FIELDS = Object.freeze(['cutSpeedRetention', 'turn
  * @param opts    { fatigue?: 0..1 (defaults to player.fatigue or 0),
  *                  varianceMul?: number (physical only) | { physical?, reaction?, skill? } }  all default 1
  */
+let DERIVE_SHAPE = null;
+
+// Step 1 of derive() (spec-table base values) depends only on the 0..99 ratings. A play is run for many seeds with the
+// same roster, so the base vector is remembered per attrs object - and re-validated on every call against the clamped
+// rating values it was computed from, so an attrs object edited in place (the player editor) can never be served a
+// stale vector. Same numbers, bit for bit (pinned by tests/regression/phase5-perf.test.js).
+const BASE_MEMO = new WeakMap(); // attrs object -> { key: Float64Array(ratings), base: Float64Array(spec values) }
+const NO_ATTRS = Object.freeze({});
+
+function baseVector(attrs) {
+  let m = BASE_MEMO.get(attrs);
+  let ok = m !== undefined;
+  if (!ok) {
+    m = { key: new Float64Array(ATTR_KEYS.length), base: new Float64Array(DERIVED_SPECS.length) };
+    BASE_MEMO.set(attrs, m);
+  }
+  const key = m.key;
+  for (let i = 0; i < ATTR_KEYS.length; i++) {
+    const c = clampAttr(attrs[ATTR_KEYS[i]]);
+    if (key[i] !== c) {
+      key[i] = c;
+      ok = false;
+    }
+  }
+  const base = m.base;
+  if (!ok) {
+    for (let i = 0; i < DERIVED_SPECS.length; i++) {
+      const s = DERIVED_SPECS[i];
+      base[i] = evalCurve(s.curve, blendOf(s, attrs));
+    }
+  }
+  return base;
+}
+
 export function derive(player, params, opts) {
-  const attrs = (player && player.attrs) || {};
+  const attrs = (player && player.attrs) || NO_ATTRS;
   const body = (player && player.body) || BODY_DEFAULTS;
   const P = params || DEFAULT_PARAMS;
   const o = opts || {};
@@ -766,11 +800,11 @@ export function derive(player, params, opts) {
   fatigue = !(fatigue > 0) ? 0 : fatigue > 1 ? 1 : fatigue;
 
   // 1. base values straight from the spec table
-  const d = {};
-  for (let i = 0; i < DERIVED_SPECS.length; i++) {
-    const s = DERIVED_SPECS[i];
-    d[s.name] = evalCurve(s.curve, blendOf(s, attrs));
-  }
+  // (after the first call `d` starts as a fast-layout clone of the previous result: same keys in the same order,
+  // every one of them overwritten below)
+  const d = DERIVE_SHAPE === null ? {} : { ...DERIVE_SHAPE };
+  const base = baseVector(attrs);
+  for (let i = 0; i < DERIVED_SPECS.length; i++) d[DERIVED_SPECS[i].name] = base[i];
 
   // 2. body
   const heightIn = clampBody('heightIn', body.heightIn);
@@ -880,7 +914,11 @@ export function derive(player, params, opts) {
   // The numbers above were stored under computed keys, which leaves the object in the engine's slow "dictionary"
   // representation; the simulation reads these fields millions of times per batch. A structural copy (same keys,
   // same order, same values) gets the ordinary fast layout back. No semantic difference.
-  const f = Object.fromEntries(Object.entries(d));
+  let f = d;
+  if (DERIVE_SHAPE === null) {
+    f = Object.fromEntries(Object.entries(d));
+    DERIVE_SHAPE = Object.fromEntries(Object.entries(d));
+  }
   f.cutSpeedRetention = (angleRad, routeDepthClass) => cutSpeedRetention(f, angleRad, routeDepthClass);
   f.turnRateAtSpeed = (v) => turnRate(f.lateralAccel, f.maxTurnRate, v);
   f.accelAtSpeed = (v) => accelAt(f.accel, f.maxSpeed, f.accelCurveExp, v);

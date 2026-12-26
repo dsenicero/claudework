@@ -60,6 +60,7 @@ import { rngNext } from '../core/rng.js';
 import {
   setIntent, arriveIntent, stopIntent, arriveSpeed, maxCornerSpeed, lateralGripAt, accelAtSpeed, turnRateAt,
   brakingDistance, ARRIVE_DECEL_FRAC,
+  driveAccel,
 } from './kinematics.js';
 import { observe, ballObservation, releasePerceived, reactionTicks } from './perception.js';
 import { emit } from './events.js';
@@ -520,10 +521,20 @@ let SIM_CACHE_TICK = -1;
 
 function simulate(p, wps, after, x, y, v, leg, wait, plantLeft, vHold, horizon) {
   const o = SIMOUT;
+  // numeric arguments as numbers from the first line on, so the loop below keeps them as raw doubles
+  x = +x;
+  y = +y;
+  v = +v;
+  wait = +wait;
+  plantLeft = +plantLeft;
+  vHold = +vHold;
+  horizon = +horizon;
   const d = p.d;
-  const vm = d.maxSpeed;
+  const vm = +d.maxSpeed;
   const dec = d.decel > 0 ? d.decel : 8;
   const n = wps.length;
+  const drive = driveAccel(p);
+  const nExp = d.accelCurveExp > 0 ? d.accelCurveExp : 2;
   let t = 0;
   let i = leg;
   o.tBreak = -1;
@@ -600,7 +611,14 @@ function simulate(p, wps, after, x, y, v, leg, wait, plantLeft, vHold, horizon) 
       plantLeft -= h;
     }
     if (v < allow) {
-      v += accelAtSpeed(p, v) * h;
+      // accelAtSpeed(p, v), written out (same arithmetic as kinematics.forwardAccelOf)
+      let acc = 0;
+      if (vm > 0) {
+        const vv = v === v && v !== Infinity && v !== -Infinity ? v : 0;
+        const fr = vv <= 0 ? 0 : vv / vm;
+        if (!(fr >= 1)) acc = drive * (1 - (nExp === 2 ? fr * fr : Math.pow(fr, nExp)));
+      }
+      v += acc * h;
       if (v > allow) v = allow;
     } else if (v > allow) {
       v -= dec * h;

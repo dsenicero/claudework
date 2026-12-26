@@ -2335,8 +2335,35 @@ const LINE_MASS_REF = 300;
 const SKILL_MASS_REF = 230;
 const SCRATCH_FAT ={speed: 1,accel: 1,reaction: 1};
 const DERIVED_FUNCTION_FIELDS = Object.freeze(['cutSpeedRetention','turnRateAtSpeed','accelAtSpeed','accuracySigmaAt']);
+let DERIVE_SHAPE = null;
+const BASE_MEMO = new WeakMap();
+const NO_ATTRS = Object.freeze({});
+function baseVector(attrs){
+let m = BASE_MEMO.get(attrs);
+let ok = m !== undefined;
+if(!ok){
+m ={key: new Float64Array(ATTR_KEYS.length),base: new Float64Array(DERIVED_SPECS.length)};
+BASE_MEMO.set(attrs,m);
+}
+const key = m.key;
+for(let i = 0;i < ATTR_KEYS.length;i++){
+const c = clampAttr(attrs[ATTR_KEYS[i]]);
+if(key[i]!== c){
+key[i]= c;
+ok = false;
+}
+}
+const base = m.base;
+if(!ok){
+for(let i = 0;i < DERIVED_SPECS.length;i++){
+const s = DERIVED_SPECS[i];
+base[i]= evalCurve(s.curve,blendOf(s,attrs));
+}
+}
+return base;
+}
 function derive(player,params,opts){
-const attrs =(player && player.attrs)||{};
+const attrs =(player && player.attrs)|| NO_ATTRS;
 const body =(player && player.body)|| BODY_DEFAULTS;
 const P = params || DEFAULT_PARAMS;
 const o = opts ||{};
@@ -2353,11 +2380,9 @@ if(vm.skill > 0)vSkill = vm.skill;
 }
 let fatigue = typeof o.fatigue === 'number' ? o.fatigue : player && typeof player.fatigue === 'number' ? player.fatigue : 0;
 fatigue = !(fatigue > 0)? 0 : fatigue > 1 ? 1 : fatigue;
-const d ={};
-for(let i = 0;i < DERIVED_SPECS.length;i++){
-const s = DERIVED_SPECS[i];
-d[s.name]= evalCurve(s.curve,blendOf(s,attrs));
-}
+const d = DERIVE_SHAPE === null ?{}:{...DERIVE_SHAPE};
+const base = baseVector(attrs);
+for(let i = 0;i < DERIVED_SPECS.length;i++)d[DERIVED_SPECS[i].name]= base[i];
 const heightIn = clampBody('heightIn',body.heightIn);
 const weightLb = clampBody('weightLb',body.weightLb);
 const armIn = clampBody('armIn',body.armIn);
@@ -2443,7 +2468,11 @@ d.fatigueAccelMul = fAccel;
 d.fatigueReactMul = fReact;
 d.accelCurveExp = accelCurveExp;
 d.routeBreakPenalty = penalty;
-const f = Object.fromEntries(Object.entries(d));
+let f = d;
+if(DERIVE_SHAPE === null){
+f = Object.fromEntries(Object.entries(d));
+DERIVE_SHAPE = Object.fromEntries(Object.entries(d));
+}
 f.cutSpeedRetention =(angleRad,routeDepthClass)=> cutSpeedRetention(f,angleRad,routeDepthClass);
 f.turnRateAtSpeed =(v)=> turnRate(f.lateralAccel,f.maxTurnRate,v);
 f.accelAtSpeed =(v)=> accelAt(f.accel,f.maxSpeed,f.accelCurveExp,v);
@@ -4021,7 +4050,7 @@ job('sit','sit',['S3'],{depth: 8,width: 3}),
 job('backside','post',['W1'],{depth: 12}),
 job('swing','swing',['RB','B2'],null,{side: 'strong'}),
 ],
-progression:[read('corner','alert'),read('over'),read('under'),read('sit'),read('swing','checkdown')],
+progression:[read('corner','alert'),read('over','read',{rubWith: 'under'}),read('under','read',{rubWith: 'over'}),read('sit'),read('swing','checkdown')],
 },
 {
 id: 'flood',name: 'Flood',
@@ -4340,6 +4369,7 @@ if(!id)continue;
 const e ={targetId: id,kind: r.kind,tag: r.tag};
 if(r.keyDefender)e.keyDefender = r.keyDefender;
 if(typeof r.minTime === 'number')e.minTime = r.minTime;
+if(r.rubWith && assignments[r.rubWith])e.rubWith = assignments[r.rubWith];
 progression.push(e);
 }
 for(const tag of Object.keys(assignments)){
@@ -5983,7 +6013,7 @@ return spots;
 }
 };
 // ---- [17] src/defense/coverages.js ----
-__gl_defs[17]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{COVERAGES:()=>COVERAGES,COVERAGE_BY_ID:()=>COVERAGE_BY_ID,COVERAGE_IDS:()=>COVERAGE_IDS,MATCH_RULES:()=>MATCH_RULES,MATCH_THEN:()=>MATCH_THEN,MATCH_WHEN:()=>MATCH_WHEN,applyDefense:()=>applyDefense,buildDefense:()=>buildDefense,completeAssignment:()=>completeAssignment,countDeepZones:()=>countDeepZones,countRushers:()=>countRushers,describeAssignment:()=>describeAssignment,describeDefense:()=>describeDefense,getCoverage:()=>getCoverage,isRusher:()=>isRusher,matchRuleSpec:()=>matchRuleSpec,resolveDefense:()=>resolveDefense,targetsPlayer:()=>targetsPlayer,uncoveredEligibles:()=>uncoveredEligibles,validateAssignment:()=>validateAssignment});__gl_require(0);__gl_require(11);__gl_require(12);__gl_require(13);__gl_require(14);__gl_require(15);__gl_require(16);var __gl_m0=__gl_peek(0),__gl_m11=__gl_peek(11),__gl_m12=__gl_peek(12),__gl_m13=__gl_peek(13),__gl_m14=__gl_peek(14),__gl_m15=__gl_peek(15),__gl_m16=__gl_peek(16);const FIELD=__gl_m0.FIELD,sideSign=__gl_m0.sideSign,otherSide=__gl_m0.otherSide,ballSpotY=__gl_m0.ballSpotY,clamp=__gl_m11.clamp,unitOf=__gl_m12.unitOf,getPackage=__gl_m12.getPackage,syncRoster=__gl_m12.syncRoster,rosterMatches=__gl_m12.rosterMatches,buildRoster=__gl_m12.buildRoster,analyseOffense=__gl_m13.analyseOffense,manTargets=__gl_m13.manTargets,findEligible=__gl_m13.findEligible,alignFront=__gl_m14.alignFront,rushAssignment=__gl_m14.rushAssignment,openLane=__gl_m14.openLane,getFront=__gl_m14.getFront,makeZone=__gl_m15.makeZone,zoneGeometry=__gl_m15.zoneGeometry,zoneLabel=__gl_m15.zoneLabel,zoneFamily=__gl_m15.zoneFamily,isDeepZone=__gl_m15.isDeepZone,resolveZoneParams=__gl_m15.resolveZoneParams,ZONE_IDS=__gl_m15.ZONE_IDS,alignDefense=__gl_m16.alignDefense,homeSides=__gl_m16.homeSides,COVERAGE_SHELLS=__gl_m16.COVERAGE_SHELLS,getDisguise=__gl_m16.getDisguise;
+__gl_defs[17]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{COVERAGES:()=>COVERAGES,COVERAGE_BY_ID:()=>COVERAGE_BY_ID,COVERAGE_IDS:()=>COVERAGE_IDS,MATCH_RULES:()=>MATCH_RULES,MATCH_THEN:()=>MATCH_THEN,MATCH_WHEN:()=>MATCH_WHEN,SOLO_WEAK_APEX_ZONE:()=>SOLO_WEAK_APEX_ZONE,applyDefense:()=>applyDefense,buildDefense:()=>buildDefense,completeAssignment:()=>completeAssignment,countDeepZones:()=>countDeepZones,countRushers:()=>countRushers,describeAssignment:()=>describeAssignment,describeDefense:()=>describeDefense,getCoverage:()=>getCoverage,isRusher:()=>isRusher,matchRuleSpec:()=>matchRuleSpec,resolveDefense:()=>resolveDefense,targetsPlayer:()=>targetsPlayer,uncoveredEligibles:()=>uncoveredEligibles,validateAssignment:()=>validateAssignment});__gl_require(0);__gl_require(11);__gl_require(12);__gl_require(13);__gl_require(14);__gl_require(15);__gl_require(16);var __gl_m0=__gl_peek(0),__gl_m11=__gl_peek(11),__gl_m12=__gl_peek(12),__gl_m13=__gl_peek(13),__gl_m14=__gl_peek(14),__gl_m15=__gl_peek(15),__gl_m16=__gl_peek(16);const FIELD=__gl_m0.FIELD,sideSign=__gl_m0.sideSign,otherSide=__gl_m0.otherSide,ballSpotY=__gl_m0.ballSpotY,clamp=__gl_m11.clamp,unitOf=__gl_m12.unitOf,getPackage=__gl_m12.getPackage,syncRoster=__gl_m12.syncRoster,rosterMatches=__gl_m12.rosterMatches,buildRoster=__gl_m12.buildRoster,analyseOffense=__gl_m13.analyseOffense,manTargets=__gl_m13.manTargets,findEligible=__gl_m13.findEligible,alignFront=__gl_m14.alignFront,rushAssignment=__gl_m14.rushAssignment,openLane=__gl_m14.openLane,getFront=__gl_m14.getFront,makeZone=__gl_m15.makeZone,zoneGeometry=__gl_m15.zoneGeometry,zoneLabel=__gl_m15.zoneLabel,zoneFamily=__gl_m15.zoneFamily,isDeepZone=__gl_m15.isDeepZone,resolveZoneParams=__gl_m15.resolveZoneParams,ZONE_IDS=__gl_m15.ZONE_IDS,alignDefense=__gl_m16.alignDefense,homeSides=__gl_m16.homeSides,COVERAGE_SHELLS=__gl_m16.COVERAGE_SHELLS,getDisguise=__gl_m16.getDisguise;
 const COST ={
 deepOut:{CB: 0,NB: 3,S: 4,FS: 4,SS: 4,ILB: 9,OLB: 9,MIKE: 9},
 deepMid:{FS: 0,S: 1,SS: 2,NB: 4,CB: 5,ILB: 8,MIKE: 8,OLB: 9},
@@ -6289,6 +6319,7 @@ if(Object.keys(params).length > 0)a.params = params;
 ctx.out[p.id]= a;
 return p;
 }
+const SOLO_WEAK_APEX_ZONE = 'hook';
 function assignQuartersMatch(ctx){
 const S = ctx.strong;
 const W = ctx.weak;
@@ -6304,7 +6335,7 @@ matchRole(ctx,'deepHalf','q_safety','L','deep_quarter_2',{call: callOf('L')});
 matchRole(ctx,'deepHalf','q_safety','R','deep_quarter_3',{call: callOf('R')});
 matchRole(ctx,'middle','q_hook',S,'middle_hook',{call: callOf(S)});
 matchRole(ctx,'apex','q_apex',S,zs('curl_flat',S),{call: callOf(S)});
-matchRole(ctx,'underWeak','q_apex',W,zs('curl_flat',W),{call: callOf(W)});
+matchRole(ctx,'underWeak','q_apex',W,zs(trips ? SOLO_WEAK_APEX_ZONE : 'curl_flat',W),{call: callOf(W)});
 return extras(ctx,['robber']);
 }
 function assignCover6(ctx){
@@ -6724,7 +6755,7 @@ trig('vertical','#2','carry',{depth: 0,carryTo: P.carryTo,passTo: 'q_safety'},`#
 trig('out','#2','flat',{depth: P.carryDepth},'#2 to the flat: take him (first to the flat is mine).'),
 trig('under','#2','wall',{depth: P.carryDepth,passTo: 'q_hook'},'#2 under: wall him, pass him to the hook defender, expand to the curl of #1.'),
 trig('out','#3','flat',{depth: P.underDepth},'Back / #3 to the flat: expand and take him.'),
-trig('absent','#2','zone',{},'No #2: play curl-to-flat off #1.'),
+trig('absent','#2','zone',{},'No #2: play your zone - curl-to-flat off #1, or in the solo check (3x1, corner locked on #1) the weak hook: the back or the first crosser.'),
 ],
 passOff:[
 {give: '#2',to: 'q_safety',when: 'vertical',minDepth: P.carryTo,doc: 'Release #2 to the safety at the carry limit.'},
@@ -7087,6 +7118,7 @@ const e ={targetId: r.targetId,kind: READ_KINDS.indexOf(r.kind)>= 0 ? r.kind : '
 if(typeof r.tag === 'string')e.tag = cut(r.tag,TEXT_MAX.tag);
 if(typeof r.keyDefender === 'string')e.keyDefender = r.keyDefender;
 if(fin(r.minTime))e.minTime = r.minTime;
+if(typeof r.rubWith === 'string' && ids[r.rubWith]&& r.rubWith !== r.targetId)e.rubWith = r.rubWith;
 progression.push(e);
 }
 }
@@ -7433,7 +7465,7 @@ return problems;
 }
 };
 // ---- [19] src/sim/perception.js ----
-__gl_defs[19]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BALL_STATES:()=>BALL_STATES,DEFAULT_FOV_HALF_ANGLE:()=>DEFAULT_FOV_HALF_ANGLE,FLAG_DOWN:()=>FLAG_DOWN,FLAG_ENGAGED:()=>FLAG_ENGAGED,FLAG_TRACKING:()=>FLAG_TRACKING,FLAG_WINDUP:()=>FLAG_WINDUP,HISTORY_SEC:()=>HISTORY_SEC,MIN_HISTORY_TICKS:()=>MIN_HISTORY_TICKS,ballObservation:()=>ballObservation,ballReleased:()=>ballReleased,canSee:()=>canSee,extrapolate:()=>extrapolate,gazeAngle:()=>gazeAngle,inVisionCone:()=>inVisionCone,init:()=>init,observe:()=>observe,observeAt:()=>observeAt,observeFlags:()=>observeFlags,perceive:()=>perceive,reactionTicks:()=>reactionTicks,record:()=>record,releasePerceived:()=>releasePerceived,ticksSinceSnap:()=>ticksSinceSnap});__gl_require(0);__gl_require(2);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2);const DT=__gl_m0.DT,TICK_HZ=__gl_m0.TICK_HZ,rngHash=__gl_m2.rngHash,rngHashNormal=__gl_m2.rngHashNormal;
+__gl_defs[19]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BALL_STATES:()=>BALL_STATES,DEFAULT_FOV_HALF_ANGLE:()=>DEFAULT_FOV_HALF_ANGLE,FLAG_DOWN:()=>FLAG_DOWN,FLAG_ENGAGED:()=>FLAG_ENGAGED,FLAG_TRACKING:()=>FLAG_TRACKING,FLAG_WINDUP:()=>FLAG_WINDUP,HISTORY_SEC:()=>HISTORY_SEC,MIN_HISTORY_TICKS:()=>MIN_HISTORY_TICKS,ballObservation:()=>ballObservation,ballReleased:()=>ballReleased,canSee:()=>canSee,extrapolate:()=>extrapolate,gazeAngle:()=>gazeAngle,inVisionCone:()=>inVisionCone,init:()=>init,observe:()=>observe,observeAt:()=>observeAt,observeFlags:()=>observeFlags,observeMemo:()=>observeMemo,perceive:()=>perceive,reactionTicks:()=>reactionTicks,record:()=>record,releasePerceived:()=>releasePerceived,ticksSinceSnap:()=>ticksSinceSnap});__gl_require(0);__gl_require(2);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2);const DT=__gl_m0.DT,TICK_HZ=__gl_m0.TICK_HZ,rngHash=__gl_m2.rngHash,rngHashNormal=__gl_m2.rngHashNormal;
 const PI = Math.PI;
 const MIN_HISTORY_TICKS = 90;
 const DEFAULT_FOV_HALF_ANGLE =(95 * PI)/ 180;
@@ -7464,6 +7496,7 @@ this.headTick = 0;
 this.qbIdx = -1;
 this.seed = 0;
 this.noise = 1;
+this.ver = 0;
 this.px = new Float64Array(n * np);
 this.py = new Float64Array(n * np);
 this.pvx = new Float64Array(n * np);
@@ -7485,6 +7518,7 @@ return undefined;
 }
 }
 function write(world,h,slot){
+h.ver++;
 const players = world.players;
 const np = h.np;
 const base = slot * np;
@@ -7549,12 +7583,41 @@ h.seed =(world.rng && typeof world.rng.s === 'number' ? world.rng.s : 0)>>> 0;
 h.noise = P ? fin(P.perceptionNoise,1): 1;
 if(h.noise < 0)h.noise = 0;
 const tick = fin(world.tick,0);
-for(let s = 0;s < n;s++)write(world,h,s);
+write(world,h,0);
+replicateSlot0(h);
 h.count = n;
 h.head = n - 1;
 h.headTick = tick;
 world.hist = h;
 return h;
+}
+function spreadFirst(arr,width,total){
+let filled = width;
+while(filled > 0 && filled < total){
+const c = filled < total - filled ? filled : total - filled;
+arr.copyWithin(filled,0,c);
+filled += c;
+}
+}
+function replicateSlot0(h){
+const n = h.n;
+const np = h.np;
+const total = n * np;
+spreadFirst(h.px,np,total);
+spreadFirst(h.py,np,total);
+spreadFirst(h.pvx,np,total);
+spreadFirst(h.pvy,np,total);
+spreadFirst(h.pflag,np,total);
+h.bx.fill(h.bx[0]);
+h.by.fill(h.by[0]);
+h.bz.fill(h.bz[0]);
+h.bvx.fill(h.bvx[0]);
+h.bvy.fill(h.bvy[0]);
+h.bvz.fill(h.bvz[0]);
+h.bstate.fill(h.bstate[0]);
+h.bcarrier.fill(h.bcarrier[0]);
+h.lookX.fill(h.lookX[0]);
+h.lookY.fill(h.lookY[0]);
 }
 function histOf(world){
 const h = world.hist;
@@ -7677,9 +7740,83 @@ let sigma = NOISE_BASE + NOISE_PER_YARD * Math.sqrt(dx * dx + dy * dy);
 if(sigma > NOISE_MAX)sigma = NOISE_MAX;
 sigma *= h.noise;
 const sampleTick = fin(world.tick,0)- out.ticks;
+const pair = observerIdx * 64 + targetIdx;
+if(pair >= 0 && pair < 4096){
+const bucket = Math.floor(sampleTick / NOISE_BUCKET_TICKS);
+let f = sampleTick / NOISE_BUCKET_TICKS - bucket;
+f = f * f *(3 - 2 * f);
+const seed = h.seed;
+if(VN_BUCKET[pair]!== bucket || VN_SEED[pair]!== seed){
+VN_A[pair]= VN_SEED[pair]=== seed && VN_BUCKET[pair]=== bucket - 1 ? VN_B[pair]: hashNormal(hash3(seed,pair,bucket));
+VN_B[pair]= hashNormal(hash3(seed,pair,bucket + 1));
+VN_BUCKET[pair]= bucket;
+VN_SEED[pair]= seed;
+}
+const pairY = pair + 4096;
+if(VN_BUCKET[pairY]!== bucket || VN_SEED[pairY]!== seed){
+VN_A[pairY]= VN_SEED[pairY]=== seed && VN_BUCKET[pairY]=== bucket - 1 ? VN_B[pairY]: hashNormal(hash3(seed,pairY,bucket));
+VN_B[pairY]= hashNormal(hash3(seed,pairY,bucket + 1));
+VN_BUCKET[pairY]= bucket;
+VN_SEED[pairY]= seed;
+}
+const ax = VN_A[pair];
+const ay = VN_A[pairY];
+out.vx += sigma *(ax +(VN_B[pair]- ax)* f);
+out.vy += sigma *(ay +(VN_B[pairY]- ay)* f);
+}else{
 out.vx += sigma * velocityNoise(h,observerIdx,targetIdx,sampleTick,0);
 out.vy += sigma * velocityNoise(h,observerIdx,targetIdx,sampleTick,1);
 }
+}
+return out;
+}
+const OM_N = 64;
+const OM_OK = new Uint8Array(OM_N);
+const OM_X = new Float64Array(OM_N);
+const OM_Y = new Float64Array(OM_N);
+const OM_VX = new Float64Array(OM_N);
+const OM_VY = new Float64Array(OM_N);
+const OM_AGE = new Float64Array(OM_N);
+const OM_TICKS = new Int32Array(OM_N);
+const OM ={h: null,ver: -1,tick: -1,obs: -1,ox: 0,oy: 0,rt: 0,noise: 0,seed: 0};
+function observeMemo(world,observerIdx,targetIdx,out){
+const obs = world.players[observerIdx];
+const h = world.hist;
+if(!h || !obs || !obs.d || observerIdx === targetIdx || !(targetIdx >= 0 && targetIdx < OM_N)){
+return observe(world,observerIdx,targetIdx,out);
+}
+const rt = obs.d.reactionTime;
+const m = OM;
+if(m.h !== h || m.ver !== h.ver || m.tick !== world.tick || m.obs !== observerIdx || m.ox !== obs.x || m.oy !== obs.y
+|| m.rt !== rt || m.noise !== h.noise || m.seed !== h.seed){
+m.h = h;
+m.ver = h.ver;
+m.tick = world.tick;
+m.obs = observerIdx;
+m.ox = obs.x;
+m.oy = obs.y;
+m.rt = rt;
+m.noise = h.noise;
+m.seed = h.seed;
+OM_OK.fill(0);
+}
+if(OM_OK[targetIdx]=== 1){
+out.x = OM_X[targetIdx];
+out.y = OM_Y[targetIdx];
+out.vx = OM_VX[targetIdx];
+out.vy = OM_VY[targetIdx];
+out.ticks = OM_TICKS[targetIdx];
+out.age = OM_AGE[targetIdx];
+return out;
+}
+observe(world,observerIdx,targetIdx,out);
+OM_X[targetIdx]= out.x;
+OM_Y[targetIdx]= out.y;
+OM_VX[targetIdx]= out.vx;
+OM_VY[targetIdx]= out.vy;
+OM_TICKS[targetIdx]= out.ticks;
+OM_AGE[targetIdx]= out.age;
+OM_OK[targetIdx]= 1;
 return out;
 }
 function extrapolate(obs,seconds,out){
@@ -7987,14 +8124,21 @@ if(!(dist > 0))return 0;
 let vm = d.maxSpeed > 0 ? d.maxSpeed : 0;
 if(capSpeed > 0 && capSpeed < vm)vm = capSpeed;
 if(!(vm > 0))return Infinity;
-let v = num(fromSpeed,0);
+let v = +num(fromSpeed,0);
 if(v < 0)v = 0;
 if(v > vm)v = vm;
 const h = 1 / 30;
 let x = 0;
 let t = 0;
+const dvm = d.maxSpeed;
+const drive = driveOf(d);
+const n = d.accelCurveExp > 0 ? d.accelCurveExp : 2;
 for(let i = 0;i < 240;i++){
-const a = forwardAccelOf(d,v);
+let a = 0;
+if(dvm > 0){
+const f = v <= 0 ? 0 : v / dvm;
+if(!(f >= 1))a = drive *(1 -(n === 2 ? f * f : Math.pow(f,n)));
+}
 let v2 = v + a * h;
 if(v2 > vm)v2 = vm;
 const stepLen = 0.5 *(v + v2)* h;
@@ -8130,10 +8274,10 @@ p.y += vy * DT;
 }
 function stepPlayer(p,slow){
 const d = p.d;
-let vx = num(p.vx,0);
-let vy = num(p.vy,0);
+let vx = +num(p.vx,0);
+let vy = +num(p.vy,0);
 let s = Math.sqrt(vx * vx + vy * vy);
-let heading = num(p.heading,0);
+let heading = +num(p.heading,0);
 if(!(p.x === p.x))p.x = 0;
 if(!(p.y === p.y))p.y = 0;
 const vmax = d.maxSpeed > 0 ? d.maxSpeed : 0;
@@ -8196,7 +8340,19 @@ if(hasTarget && want > 0){
 const e = wrap(dirT - theta);
 const ae = e < 0 ? -e : e;
 if(ae > 1e-9){
-const grip = gripOf(d,s);
+let grip = 0;
+const lat = d.lateralAccel;
+if(lat > 0){
+const gvm = d.maxSpeed;
+if(!(gvm > 0))grip = lat;
+else{
+const glo = PLANT_LO_FRAC * gvm;
+const ghi = PLANT_HI_FRAC * gvm;
+if(s >= ghi)grip = lat;
+else if(s <= glo)grip = lat *(1 + PLANT_BOOST);
+else grip = lat *(1 +(PLANT_BOOST *(ghi - s))/(ghi - glo));
+}
+}
 if(ae > 0.05){
 const R = D /(2 * Math.sin(ae < HALF_PI ? ae : HALF_PI));
 let turnCap = Math.sqrt(grip * R);
@@ -8224,7 +8380,27 @@ if(u > 1)u = 1;
 }
 }
 if(s < want){
-let a = forwardAccelOf(d,s)* ef;
+let fa = 0;
+const fvm = d.maxSpeed;
+if(fvm > 0){
+const fr = s <= 0 ? 0 : s / fvm;
+if(!(fr >= 1)){
+const fn = d.accelCurveExp > 0 ? d.accelCurveExp : 2;
+let drive = 0;
+const da = d.accel;
+if(da > 0){
+const dk =((da * 4099)| 0)& 255;
+if(DRIVE_KEY[dk]=== da)drive = DRIVE_VAL[dk];
+else{
+drive = DRIVE_REF * Math.pow(da / DRIVE_REF,DRIVE_EXP);
+DRIVE_KEY[dk]= da;
+DRIVE_VAL[dk]= drive;
+}
+}
+fa = drive *(1 -(fn === 2 ? fr * fr : Math.pow(fr,fn)));
+}
+}
+let a = fa * ef;
 if(u > 0)a *= Math.sqrt(1 - 0.8 * u * u);
 if(it){
 const am = it.accelMul;
@@ -8236,8 +8412,13 @@ if(s > want)s = want;
 s -= dec * DT;
 if(s < want)s = want;
 }
+if(s === 0 && 1 / s > 0 && theta >= -PI && theta <= PI){
+vx = theta > HALF_PI || theta < -HALF_PI ? -0 : 0;
+vy = theta > 0 ? 0 : theta < 0 ? -0 : theta;
+}else{
 vx = s * Math.cos(theta);
 vy = s * Math.sin(theta);
+}
 p.vx = vx;
 p.vy = vy;
 p.speed = s;
@@ -8262,7 +8443,26 @@ turnBody = true;
 faceAng = theta;
 turnBody = true;
 }
-if(turnBody)heading = turnTo(heading,faceAng,maxTurn * DT);
+if(turnBody){
+const tStep = maxTurn * DT;
+let te = faceAng - heading;
+if(te > PI){
+te -= 2 * PI;
+if(te > PI)te -= 2 * PI * Math.floor((te + PI)/(2 * PI));
+}else if(te <= -PI){
+te += 2 * PI;
+if(te <= -PI)te -= 2 * PI * Math.floor((te + PI)/(2 * PI));
+}
+let th = te > tStep ? heading + tStep : te < -tStep ? heading - tStep : faceAng;
+if(th > PI){
+th -= 2 * PI;
+if(th > PI)th -= 2 * PI * Math.floor((th + PI)/(2 * PI));
+}else if(th <= -PI){
+th += 2 * PI;
+if(th <= -PI)th -= 2 * PI * Math.floor((th + PI)/(2 * PI));
+}
+heading = th;
+}
 p.heading = heading;
 if(vmax > 0 && d.fatigueRate > 0){
 const r = s / vmax;
@@ -10993,7 +11193,7 @@ endPlay(world,'incomplete',{x: b.x,y: b.y});
 }
 };
 // ---- [26] src/sim/routeRunner.js ----
-__gl_defs[26]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BLOCK_RANGE:()=>BLOCK_RANGE,BREAK_MIN_ANGLE:()=>BREAK_MIN_ANGLE,CHECK_BLITZ_CLOSING:()=>CHECK_BLITZ_CLOSING,CHECK_BLITZ_DEPTH:()=>CHECK_BLITZ_DEPTH,CHECK_RELEASE_MIN_SEC:()=>CHECK_RELEASE_MIN_SEC,CHECK_THREAT_CLOSING:()=>CHECK_THREAT_CLOSING,CHECK_THREAT_DEPTH:()=>CHECK_THREAT_DEPTH,CHECK_THREAT_QB_RANGE:()=>CHECK_THREAT_QB_RANGE,CHECK_THREAT_RANGE:()=>CHECK_THREAT_RANGE,GETOFF_FRAC:()=>GETOFF_FRAC,JAM_CONTACT_RANGE:()=>JAM_CONTACT_RANGE,JAM_SPEED_MIN:()=>JAM_SPEED_MIN,JAM_SPEED_SWING:()=>JAM_SPEED_SWING,OPTION_AMBIGUITY_MUL:()=>OPTION_AMBIGUITY_MUL,OPTION_DELAY_FRAC:()=>OPTION_DELAY_FRAC,OPTION_ERR_MAX:()=>OPTION_ERR_MAX,OPTION_LEVER_DEAD:()=>OPTION_LEVER_DEAD,OPTION_READ_RANGE:()=>OPTION_READ_RANGE,PLANT_KEEP_MIN:()=>PLANT_KEEP_MIN,PLANT_TECH_MAX:()=>PLANT_TECH_MAX,PLANT_TECH_MIN:()=>PLANT_TECH_MIN,PRESS_BASE_SEC:()=>PRESS_BASE_SEC,PRESS_MAX_SEC:()=>PRESS_MAX_SEC,PRESS_RANGE:()=>PRESS_RANGE,PRESS_RUSH_SPEED:()=>PRESS_RUSH_SPEED,PRESS_SWING_SEC:()=>PRESS_SWING_SEC,PRESS_WIDEN_MIN:()=>PRESS_WIDEN_MIN,PRESS_WIDEN_SWING:()=>PRESS_WIDEN_SWING,PRESS_WINDOW_TICKS:()=>PRESS_WINDOW_TICKS,PRESS_ZONE:()=>PRESS_ZONE,REDIRECT_COS:()=>REDIRECT_COS,ROUND_CUT_CARRY:()=>ROUND_CUT_CARRY,ROUND_MAX_LEAD:()=>ROUND_MAX_LEAD,ROUTE_END_LINE_ROOM:()=>ROUTE_END_LINE_ROOM,ROUTE_SIDELINE_ROOM:()=>ROUTE_SIDELINE_ROOM,SCRAMBLE_DEEP:()=>SCRAMBLE_DEEP,SCRAMBLE_SHALLOW:()=>SCRAMBLE_SHALLOW,SETTLE_BACK_MAX:()=>SETTLE_BACK_MAX,SETTLE_MAX_DRIFT:()=>SETTLE_MAX_DRIFT,SETTLE_RADIUS:()=>SETTLE_RADIUS,SHARP_CUT_RADIUS:()=>SHARP_CUT_RADIUS,SPEED_CUT_CARRY:()=>SPEED_CUT_CARRY,SPEED_MAX_LEAD:()=>SPEED_MAX_LEAD,STEM_LEAN:()=>STEM_LEAN,STEM_MIN_LEN:()=>STEM_MIN_LEN,TRACK_BALL_RANGE:()=>TRACK_BALL_RANGE,WAYPOINT_RADIUS:()=>WAYPOINT_RADIUS,expectedOption:()=>expectedOption,expectedPosition:()=>expectedPosition,expectedRouteDuration:()=>expectedRouteDuration,init:()=>init,isReleased:()=>isReleased,nextBreakInfo:()=>nextBreakInfo,optionChoice:()=>optionChoice,projectRoutePosition:()=>projectRoutePosition,protectionThreat:()=>protectionThreat,qbRouteAlt:()=>qbRouteAlt,readOption:()=>readOption,routeBreaks:()=>routeBreaks,routeProgress:()=>routeProgress,routeWaypoints:()=>routeWaypoints,settledAtEnd:()=>settledAtEnd,timeToBreak:()=>timeToBreak,update:()=>update});__gl_require(0);__gl_require(3);__gl_require(2);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(25);__gl_require(23);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m3=__gl_peek(3),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m23=__gl_peek(23),__gl_m25=__gl_peek(25);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,secondsToTicks=__gl_m0.secondsToTicks,routeDepthClass=__gl_m3.routeDepthClass,plantTimeForCut=__gl_m3.plantTimeForCut,rngNext=__gl_m2.rngNext,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,arriveSpeed=__gl_m20.arriveSpeed,maxCornerSpeed=__gl_m20.maxCornerSpeed,lateralGripAt=__gl_m20.lateralGripAt,accelAtSpeed=__gl_m20.accelAtSpeed,turnRateAt=__gl_m20.turnRateAt,brakingDistance=__gl_m20.brakingDistance,ARRIVE_DECEL_FRAC=__gl_m20.ARRIVE_DECEL_FRAC,observe=__gl_m19.observe,ballObservation=__gl_m19.ballObservation,releasePerceived=__gl_m19.releasePerceived,reactionTicks=__gl_m19.reactionTicks,emit=__gl_m21.emit,predictLanding=__gl_m25.predictLanding,MOTION_SPEED=__gl_m23.MOTION_SPEED,PRESNAP_SET_TICKS=__gl_m23.PRESNAP_SET_TICKS;
+__gl_defs[26]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BLOCK_RANGE:()=>BLOCK_RANGE,BREAK_MIN_ANGLE:()=>BREAK_MIN_ANGLE,CHECK_BLITZ_CLOSING:()=>CHECK_BLITZ_CLOSING,CHECK_BLITZ_DEPTH:()=>CHECK_BLITZ_DEPTH,CHECK_RELEASE_MIN_SEC:()=>CHECK_RELEASE_MIN_SEC,CHECK_THREAT_CLOSING:()=>CHECK_THREAT_CLOSING,CHECK_THREAT_DEPTH:()=>CHECK_THREAT_DEPTH,CHECK_THREAT_QB_RANGE:()=>CHECK_THREAT_QB_RANGE,CHECK_THREAT_RANGE:()=>CHECK_THREAT_RANGE,GETOFF_FRAC:()=>GETOFF_FRAC,JAM_CONTACT_RANGE:()=>JAM_CONTACT_RANGE,JAM_SPEED_MIN:()=>JAM_SPEED_MIN,JAM_SPEED_SWING:()=>JAM_SPEED_SWING,OPTION_AMBIGUITY_MUL:()=>OPTION_AMBIGUITY_MUL,OPTION_DELAY_FRAC:()=>OPTION_DELAY_FRAC,OPTION_ERR_MAX:()=>OPTION_ERR_MAX,OPTION_LEVER_DEAD:()=>OPTION_LEVER_DEAD,OPTION_READ_RANGE:()=>OPTION_READ_RANGE,PLANT_KEEP_MIN:()=>PLANT_KEEP_MIN,PLANT_TECH_MAX:()=>PLANT_TECH_MAX,PLANT_TECH_MIN:()=>PLANT_TECH_MIN,PRESS_BASE_SEC:()=>PRESS_BASE_SEC,PRESS_MAX_SEC:()=>PRESS_MAX_SEC,PRESS_RANGE:()=>PRESS_RANGE,PRESS_RUSH_SPEED:()=>PRESS_RUSH_SPEED,PRESS_SWING_SEC:()=>PRESS_SWING_SEC,PRESS_WIDEN_MIN:()=>PRESS_WIDEN_MIN,PRESS_WIDEN_SWING:()=>PRESS_WIDEN_SWING,PRESS_WINDOW_TICKS:()=>PRESS_WINDOW_TICKS,PRESS_ZONE:()=>PRESS_ZONE,REDIRECT_COS:()=>REDIRECT_COS,ROUND_CUT_CARRY:()=>ROUND_CUT_CARRY,ROUND_MAX_LEAD:()=>ROUND_MAX_LEAD,ROUTE_END_LINE_ROOM:()=>ROUTE_END_LINE_ROOM,ROUTE_SIDELINE_ROOM:()=>ROUTE_SIDELINE_ROOM,SCRAMBLE_DEEP:()=>SCRAMBLE_DEEP,SCRAMBLE_SHALLOW:()=>SCRAMBLE_SHALLOW,SETTLE_BACK_MAX:()=>SETTLE_BACK_MAX,SETTLE_MAX_DRIFT:()=>SETTLE_MAX_DRIFT,SETTLE_RADIUS:()=>SETTLE_RADIUS,SHARP_CUT_RADIUS:()=>SHARP_CUT_RADIUS,SPEED_CUT_CARRY:()=>SPEED_CUT_CARRY,SPEED_MAX_LEAD:()=>SPEED_MAX_LEAD,STEM_LEAN:()=>STEM_LEAN,STEM_MIN_LEN:()=>STEM_MIN_LEN,TRACK_BALL_RANGE:()=>TRACK_BALL_RANGE,WAYPOINT_RADIUS:()=>WAYPOINT_RADIUS,expectedOption:()=>expectedOption,expectedPosition:()=>expectedPosition,expectedRouteDuration:()=>expectedRouteDuration,init:()=>init,isReleased:()=>isReleased,nextBreakInfo:()=>nextBreakInfo,optionChoice:()=>optionChoice,projectRoutePosition:()=>projectRoutePosition,protectionThreat:()=>protectionThreat,qbRouteAlt:()=>qbRouteAlt,readOption:()=>readOption,routeBreaks:()=>routeBreaks,routeProgress:()=>routeProgress,routeWaypoints:()=>routeWaypoints,settledAtEnd:()=>settledAtEnd,timeToBreak:()=>timeToBreak,update:()=>update});__gl_require(0);__gl_require(3);__gl_require(2);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(25);__gl_require(23);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m3=__gl_peek(3),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m23=__gl_peek(23),__gl_m25=__gl_peek(25);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,secondsToTicks=__gl_m0.secondsToTicks,routeDepthClass=__gl_m3.routeDepthClass,plantTimeForCut=__gl_m3.plantTimeForCut,rngNext=__gl_m2.rngNext,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,arriveSpeed=__gl_m20.arriveSpeed,maxCornerSpeed=__gl_m20.maxCornerSpeed,lateralGripAt=__gl_m20.lateralGripAt,accelAtSpeed=__gl_m20.accelAtSpeed,turnRateAt=__gl_m20.turnRateAt,brakingDistance=__gl_m20.brakingDistance,ARRIVE_DECEL_FRAC=__gl_m20.ARRIVE_DECEL_FRAC,driveAccel=__gl_m20.driveAccel,observe=__gl_m19.observe,ballObservation=__gl_m19.ballObservation,releasePerceived=__gl_m19.releasePerceived,reactionTicks=__gl_m19.reactionTicks,emit=__gl_m21.emit,predictLanding=__gl_m25.predictLanding,MOTION_SPEED=__gl_m23.MOTION_SPEED,PRESNAP_SET_TICKS=__gl_m23.PRESNAP_SET_TICKS;
 const WAYPOINT_RADIUS = 0.6;
 const SHARP_CUT_RADIUS = 0.3;
 const TRACK_BALL_RANGE = 14;
@@ -11328,10 +11528,19 @@ let SIM_CACHE_WORLD = null;
 let SIM_CACHE_TICK = -1;
 function simulate(p,wps,after,x,y,v,leg,wait,plantLeft,vHold,horizon){
 const o = SIMOUT;
+x = +x;
+y = +y;
+v = +v;
+wait = +wait;
+plantLeft = +plantLeft;
+vHold = +vHold;
+horizon = +horizon;
 const d = p.d;
-const vm = d.maxSpeed;
+const vm = +d.maxSpeed;
 const dec = d.decel > 0 ? d.decel : 8;
 const n = wps.length;
+const drive = driveAccel(p);
+const nExp = d.accelCurveExp > 0 ? d.accelCurveExp : 2;
 let t = 0;
 let i = leg;
 o.tBreak = -1;
@@ -11407,7 +11616,13 @@ if(vHold < allow)allow = vHold;
 plantLeft -= h;
 }
 if(v < allow){
-v += accelAtSpeed(p,v)* h;
+let acc = 0;
+if(vm > 0){
+const vv = v === v && v !== Infinity && v !== -Infinity ? v : 0;
+const fr = vv <= 0 ? 0 : vv / vm;
+if(!(fr >= 1))acc = drive *(1 -(nExp === 2 ? fr * fr : Math.pow(fr,nExp)));
+}
+v += acc * h;
 if(v > allow)v = allow;
 }else if(v > allow){
 v -= dec * h;
@@ -12526,7 +12741,7 @@ runRoute(world,p,rr,q);
 }
 };
 // ---- [27] src/sim/linePlay.js ----
-__gl_defs[27]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BACK_PICKUP_RANGE:()=>BACK_PICKUP_RANGE,BASE_SHED_SEC:()=>BASE_SHED_SEC,BEATEN_TICKS:()=>BEATEN_TICKS,BLOCK_WIN_SEC:()=>BLOCK_WIN_SEC,COUNTER_ALT:()=>COUNTER_ALT,COUNTER_KEEP:()=>COUNTER_KEEP,COUNTER_SEC:()=>COUNTER_SEC,COUNTER_STALL:()=>COUNTER_STALL,COUNTER_SURPRISE:()=>COUNTER_SURPRISE,COUNTER_TAU:()=>COUNTER_TAU,DISENGAGE_DIST:()=>DISENGAGE_DIST,ENGAGE_GAP:()=>ENGAGE_GAP,MIRROR_OFFSET:()=>MIRROR_OFFSET,MISSED_SACK_TICKS:()=>MISSED_SACK_TICKS,PASS_SET_DEPTH:()=>PASS_SET_DEPTH,PICKUP_RANGE:()=>PICKUP_RANGE,POCKET_BROKEN_INTEGRITY:()=>POCKET_BROKEN_INTEGRITY,POCKET_BROKEN_PRESSURE:()=>POCKET_BROKEN_PRESSURE,PRESSURE_EVENT_LEVEL:()=>PRESSURE_EVENT_LEVEL,PRESSURE_FAR:()=>PRESSURE_FAR,PRESSURE_NEAR:()=>PRESSURE_NEAR,PRESSURE_TIME_FAR:()=>PRESSURE_TIME_FAR,PRESSURE_TIME_NEAR:()=>PRESSURE_TIME_NEAR,QB_HIT_WINDOW_TICKS:()=>QB_HIT_WINDOW_TICKS,RUSH_LEAD_MAX_SEC:()=>RUSH_LEAD_MAX_SEC,RUSH_LEAD_POCKET_SEC:()=>RUSH_LEAD_POCKET_SEC,RUSH_LEAD_RUN_SPEED:()=>RUSH_LEAD_RUN_SPEED,SUSTAIN_BASE:()=>SUSTAIN_BASE,SUSTAIN_MAX:()=>SUSTAIN_MAX,SUSTAIN_POWER:()=>SUSTAIN_POWER,SUSTAIN_SHED:()=>SUSTAIN_SHED,getPressure:()=>getPressure,hasBlockingDuty:()=>hasBlockingDuty,init:()=>init,isActiveRusher:()=>isActiveRusher,isBlocker:()=>isBlocker,isBlocking:()=>isBlocking,nearestFreeRusher:()=>nearestFreeRusher,pocketInfo:()=>pocketInfo,pressureOn:()=>pressureOn,protectionAssignments:()=>protectionAssignments,qbHitTick:()=>qbHitTick,reachOf:()=>reachOf,resolveEngagements:()=>resolveEngagements,timeToQb:()=>timeToQb,updateBlockers:()=>updateBlockers,updateRushers:()=>updateRushers});__gl_require(0);__gl_require(2);__gl_require(17);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(26);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m17=__gl_peek(17),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m26=__gl_peek(26);const DT=__gl_m0.DT,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,secondsToTicks=__gl_m0.secondsToTicks,rngGauss=__gl_m2.rngGauss,rngNext=__gl_m2.rngNext,isRusher=__gl_m17.isRusher,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,pushPlayer=__gl_m20.pushPlayer,observe=__gl_m19.observe,observeAt=__gl_m19.observeAt,ballObservation=__gl_m19.ballObservation,observeFlags=__gl_m19.observeFlags,releasePerceived=__gl_m19.releasePerceived,FLAG_WINDUP=__gl_m19.FLAG_WINDUP,emit=__gl_m21.emit,endPlay=__gl_m21.endPlay,isReleased=__gl_m26.isReleased;
+__gl_defs[27]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BACK_PICKUP_RANGE:()=>BACK_PICKUP_RANGE,BASE_SHED_SEC:()=>BASE_SHED_SEC,BEATEN_TICKS:()=>BEATEN_TICKS,BLOCK_WIN_SEC:()=>BLOCK_WIN_SEC,COUNTER_ALT:()=>COUNTER_ALT,COUNTER_KEEP:()=>COUNTER_KEEP,COUNTER_SEC:()=>COUNTER_SEC,COUNTER_STALL:()=>COUNTER_STALL,COUNTER_SURPRISE:()=>COUNTER_SURPRISE,COUNTER_TAU:()=>COUNTER_TAU,DISENGAGE_DIST:()=>DISENGAGE_DIST,DL_STAYS_DECLARED:()=>DL_STAYS_DECLARED,ENGAGE_GAP:()=>ENGAGE_GAP,MIRROR_OFFSET:()=>MIRROR_OFFSET,MISSED_SACK_TICKS:()=>MISSED_SACK_TICKS,PASS_SET_DEPTH:()=>PASS_SET_DEPTH,PICKUP_RANGE:()=>PICKUP_RANGE,POCKET_BROKEN_INTEGRITY:()=>POCKET_BROKEN_INTEGRITY,POCKET_BROKEN_PRESSURE:()=>POCKET_BROKEN_PRESSURE,PRESSURE_EVENT_LEVEL:()=>PRESSURE_EVENT_LEVEL,PRESSURE_FAR:()=>PRESSURE_FAR,PRESSURE_NEAR:()=>PRESSURE_NEAR,PRESSURE_TIME_FAR:()=>PRESSURE_TIME_FAR,PRESSURE_TIME_NEAR:()=>PRESSURE_TIME_NEAR,QB_HIT_WINDOW_TICKS:()=>QB_HIT_WINDOW_TICKS,RUSH_LEAD_MAX_SEC:()=>RUSH_LEAD_MAX_SEC,RUSH_LEAD_POCKET_SEC:()=>RUSH_LEAD_POCKET_SEC,RUSH_LEAD_RUN_SPEED:()=>RUSH_LEAD_RUN_SPEED,SUSTAIN_BASE:()=>SUSTAIN_BASE,SUSTAIN_MAX:()=>SUSTAIN_MAX,SUSTAIN_POWER:()=>SUSTAIN_POWER,SUSTAIN_SHED:()=>SUSTAIN_SHED,getPressure:()=>getPressure,hasBlockingDuty:()=>hasBlockingDuty,init:()=>init,isActiveRusher:()=>isActiveRusher,isBlocker:()=>isBlocker,isBlocking:()=>isBlocking,nearestFreeRusher:()=>nearestFreeRusher,pocketInfo:()=>pocketInfo,pressureOn:()=>pressureOn,protectionAssignments:()=>protectionAssignments,qbHitTick:()=>qbHitTick,reachOf:()=>reachOf,resolveEngagements:()=>resolveEngagements,timeToQb:()=>timeToQb,updateBlockers:()=>updateBlockers,updateRushers:()=>updateRushers});__gl_require(0);__gl_require(2);__gl_require(17);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(26);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m17=__gl_peek(17),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m26=__gl_peek(26);const DT=__gl_m0.DT,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,secondsToTicks=__gl_m0.secondsToTicks,rngGauss=__gl_m2.rngGauss,rngNext=__gl_m2.rngNext,isRusher=__gl_m17.isRusher,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,pushPlayer=__gl_m20.pushPlayer,observe=__gl_m19.observe,observeAt=__gl_m19.observeAt,ballObservation=__gl_m19.ballObservation,observeFlags=__gl_m19.observeFlags,releasePerceived=__gl_m19.releasePerceived,FLAG_WINDUP=__gl_m19.FLAG_WINDUP,emit=__gl_m21.emit,endPlay=__gl_m21.endPlay,isReleased=__gl_m26.isReleased;
 const PASS_SET_DEPTH = 1.2;
 const PICKUP_RANGE = 7;
 const BACK_PICKUP_RANGE = 10;
@@ -12609,6 +12824,12 @@ const THREAT_OBS_TICKS = 10;
 const SLIDE_BACK_YD = 3.4;
 const SLIDE_BACK_COST = 2.5;
 const SWAP_FIT_MAX = 9;
+const DECLARE_BY_DEPTH = true;
+const DECLARE_DEPTH_W = 0.5;
+const DL_STAYS_DECLARED = true;
+const DROP_OUT_SPEED = 1.5;
+const DROP_OUT_YD = 1.5;
+const DL_DECLARE_TICKS = 60;
 const DECLARE_TICKS = 36;
 const GETOFF_FRAC = 0.8;
 const LANE_DEPTH = 0.4;
@@ -12813,8 +13034,9 @@ boxList.push(p);
 }
 }
 const insideOut =(a,b)=> Math.abs(a.y - cY)- Math.abs(b.y - cY)|| a.idx - b.idx;
+const threatOrder =(a,b)=> declareDist(a.y - cY,a.x - world.losX)- declareDist(b.y - cY,b.x - world.losX)|| a.idx - b.idx;
 downList.sort(insideOut);
-boxList.sort(insideOut);
+boxList.sort(DECLARE_BY_DEPTH ? threatOrder : insideOut);
 const backs =[];
 const taken = new Uint8Array(n);
 for(let i = 0;i < OFFENSE_COUNT && i < n;i++){
@@ -12885,11 +13107,13 @@ for(let j = 0;j < ol.length;j++){
 const lp = ol[j].brain.lp;
 if(lp.kind !== 'man' || lp.strict || lp.manIdx >= 0)continue;
 let pick = null;
-let pd = 3.5;
+let pd = DECLARE_BY_DEPTH ? Infinity : 3.5;
 for(let k = 0;k < boxList.length;k++){
 const dfd = boxList[k];
 if(taken[dfd.idx]||(half &&(dfd.y - cY)* dir > 0.5))continue;
-const dd = Math.abs(ol[j].homeY - dfd.y);
+const lat = Math.abs(ol[j].homeY - dfd.y);
+if(lat >= 3.5)continue;
+const dd = DECLARE_BY_DEPTH ? declareDist(lat,dfd.x - world.losX): lat;
 if(dd < pd){
 pd = dd;
 pick = dfd;
@@ -12931,6 +13155,9 @@ const r = players[i];
 if(isRusher(r.assignment))ensureRushLp(world,line,r);
 }
 return line;
+}
+function declareDist(lateral,depth){
+return Math.abs(lateral)+ DECLARE_DEPTH_W * Math.max(0,depth);
 }
 function isBlocker(player){
 if(player.team !== 'O' || player.pos === 'QB')return false;
@@ -13088,6 +13315,7 @@ const dx = OBS.x - los;
 const dy = Math.abs(OBS.y - cY);
 if(line.down[i]){
 if(world.tick - world.snapTick < DECLARE_TICKS)th = dx <= DOWN_DEPTH + 0.6 ? 1 : 0;
+else if(DL_STAYS_DECLARED &&(p.pos === 'DE' || p.pos === 'DT')&& world.tick - world.snapTick < DL_DECLARE_TICKS)th = dy <= wide + 4 && OBS.vx < DROP_OUT_SPEED && dx <= DOWN_DEPTH + DROP_OUT_YD ? 1 : 0;
 else th = dy <= wide + 4 &&(dx < 0.6 ||(dx <= DOWN_DEPTH + 0.6 && OBS.vx < -1.5))? 1 : 0;
 }
 else if(dx < 0.8 && dy < wide + 1.5)th = 1;
@@ -14352,7 +14580,7 @@ if(st.pocketEndTick < 0 &&(pk.integrity < POCKET_BROKEN_INTEGRITY || pressure >=
 }
 };
 // ---- [28] src/sim/qbEval.js ----
-__gl_defs[28]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BREAK_MIN_TURN:()=>BREAK_MIN_TURN,BREAK_WIN_YD:()=>BREAK_WIN_YD,CONE_NEAR_MARGIN:()=>CONE_NEAR_MARGIN,DEEP_SHOT_COMP_MUL:()=>DEEP_SHOT_COMP_MUL,DEEP_SHOT_FROM_YD:()=>DEEP_SHOT_FROM_YD,DEEP_SHOT_FULL_YD:()=>DEEP_SHOT_FULL_YD,DEFENDER_ACCEL_TAU:()=>DEFENDER_ACCEL_TAU,DEFENDER_CLOSE_SPEED:()=>DEFENDER_CLOSE_SPEED,DEFENDER_REACT_SEC:()=>DEFENDER_REACT_SEC,EVAL_EVERY_TICKS:()=>EVAL_EVERY_TICKS,FIELD_MARGIN:()=>FIELD_MARGIN,GENERIC_VERTICAL_YD:()=>GENERIC_VERTICAL_YD,HORIZON_RISK_YD_PER_SEC:()=>HORIZON_RISK_YD_PER_SEC,LANE_ACCEL:()=>LANE_ACCEL,LANE_CLEAR_MARGIN_YD:()=>LANE_CLEAR_MARGIN_YD,LANE_DRIFT_FREE:()=>LANE_DRIFT_FREE,LANE_HALF_WIDTH:()=>LANE_HALF_WIDTH,LANE_MAX_SLIDE:()=>LANE_MAX_SLIDE,LANE_MOVE_SPEED:()=>LANE_MOVE_SPEED,LANE_REACT_SEC:()=>LANE_REACT_SEC,LOB_DIST:()=>LOB_DIST,MAX_LEAD_DIST:()=>MAX_LEAD_DIST,MAX_LEAD_SEC:()=>MAX_LEAD_SEC,MEMORY_UNCERTAINTY_MAX:()=>MEMORY_UNCERTAINTY_MAX,MEMORY_UNCERTAINTY_RATE:()=>MEMORY_UNCERTAINTY_RATE,MIN_ANTICIPATION_SEC:()=>MIN_ANTICIPATION_SEC,MISREAD_LANE_YD:()=>MISREAD_LANE_YD,MISREAD_WINDOW_YD:()=>MISREAD_WINDOW_YD,OFF_ROUTE_SEEN_YD:()=>OFF_ROUTE_SEEN_YD,OPEN_WINDOW_YD:()=>OPEN_WINDOW_YD,OVER_TOP_HELP_YD:()=>OVER_TOP_HELP_YD,OVER_TOP_STEP_YD:()=>OVER_TOP_STEP_YD,PLACEMENT_MAX_DIST:()=>PLACEMENT_MAX_DIST,RUSHER_DEPTH_YD:()=>RUSHER_DEPTH_YD,RUSHER_INT_SHARE:()=>RUSHER_INT_SHARE,RUSHER_LANE_HALF_WIDTH:()=>RUSHER_LANE_HALF_WIDTH,RUSH_DEEP_YD:()=>RUSH_DEEP_YD,SETTLED_LEAD_FRAC:()=>SETTLED_LEAD_FRAC,SETTLED_LEAD_SEC:()=>SETTLED_LEAD_SEC,SIGMA_BELIEF_CAP:()=>SIGMA_BELIEF_CAP,TIGHT_COVERAGE_YD:()=>TIGHT_COVERAGE_YD,TOUCH_CLEARANCE_YD:()=>TOUCH_CLEARANCE_YD,TOUCH_MAX_TIME_MUL:()=>TOUCH_MAX_TIME_MUL,UNDERCUT_PATH_YD:()=>UNDERCUT_PATH_YD,WAIT_CARRY_TAU:()=>WAIT_CARRY_TAU,WINDUP_READ_FRAC:()=>WINDUP_READ_FRAC,evaluateAll:()=>evaluateAll,evaluateAllTargets:()=>evaluateAllTargets,evaluateTarget:()=>evaluateTarget,init:()=>init,laneObstruction:()=>laneObstruction,leadPoint:()=>leadPoint,routeOutlook:()=>routeOutlook,updateVision:()=>updateVision,windowThresholds:()=>windowThresholds});__gl_require(0);__gl_require(19);__gl_require(25);__gl_require(24);__gl_require(3);__gl_require(2);__gl_require(26);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m3=__gl_peek(3),__gl_m19=__gl_peek(19),__gl_m24=__gl_peek(24),__gl_m25=__gl_peek(25),__gl_m26=__gl_peek(26);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,observe=__gl_m19.observe,observeFlags=__gl_m19.observeFlags,FLAG_ENGAGED=__gl_m19.FLAG_ENGAGED,FLAG_DOWN=__gl_m19.FLAG_DOWN,estimateFlightTime=__gl_m25.estimateFlightTime,flightTime=__gl_m25.flightTime,throwSpeed=__gl_m25.throwSpeed,releaseHeight=__gl_m25.releaseHeight,THROW_TYPES=__gl_m25.THROW_TYPES,ENGAGED_REACH_FRAC=__gl_m24.ENGAGED_REACH_FRAC,accuracySigmaAt=__gl_m3.accuracySigmaAt,baseValue=__gl_m3.baseValue,rngHash=__gl_m2.rngHash,rngHashNormal=__gl_m2.rngHashNormal,projectRoutePosition=__gl_m26.projectRoutePosition,nextBreakInfo=__gl_m26.nextBreakInfo,routeWaypoints=__gl_m26.routeWaypoints,routeProgress=__gl_m26.routeProgress,isReleased=__gl_m26.isReleased,qbRouteAlt=__gl_m26.qbRouteAlt,settledAtEnd=__gl_m26.settledAtEnd;
+__gl_defs[28]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BREAK_MIN_TURN:()=>BREAK_MIN_TURN,BREAK_WIN_YD:()=>BREAK_WIN_YD,CONE_NEAR_MARGIN:()=>CONE_NEAR_MARGIN,DEEP_SHOT_COMP_MUL:()=>DEEP_SHOT_COMP_MUL,DEEP_SHOT_FROM_YD:()=>DEEP_SHOT_FROM_YD,DEEP_SHOT_FULL_YD:()=>DEEP_SHOT_FULL_YD,DEFENDER_ACCEL_TAU:()=>DEFENDER_ACCEL_TAU,DEFENDER_CLOSE_SPEED:()=>DEFENDER_CLOSE_SPEED,DEFENDER_REACT_SEC:()=>DEFENDER_REACT_SEC,EVAL_EVERY_TICKS:()=>EVAL_EVERY_TICKS,FIELD_MARGIN:()=>FIELD_MARGIN,GENERIC_VERTICAL_YD:()=>GENERIC_VERTICAL_YD,HORIZON_RISK_YD_PER_SEC:()=>HORIZON_RISK_YD_PER_SEC,LANE_ACCEL:()=>LANE_ACCEL,LANE_AWAY_COS:()=>LANE_AWAY_COS,LANE_AWAY_SPEED:()=>LANE_AWAY_SPEED,LANE_CLEAR_MARGIN_YD:()=>LANE_CLEAR_MARGIN_YD,LANE_DRIFT_FREE:()=>LANE_DRIFT_FREE,LANE_HALF_WIDTH:()=>LANE_HALF_WIDTH,LANE_MAX_SLIDE:()=>LANE_MAX_SLIDE,LANE_MOVE_SPEED:()=>LANE_MOVE_SPEED,LANE_NEEDS_EYES:()=>LANE_NEEDS_EYES,LANE_REACT_SEC:()=>LANE_REACT_SEC,LOB_DIST:()=>LOB_DIST,MAX_LEAD_DIST:()=>MAX_LEAD_DIST,MAX_LEAD_SEC:()=>MAX_LEAD_SEC,MEMORY_UNCERTAINTY_MAX:()=>MEMORY_UNCERTAINTY_MAX,MEMORY_UNCERTAINTY_RATE:()=>MEMORY_UNCERTAINTY_RATE,MIN_ANTICIPATION_SEC:()=>MIN_ANTICIPATION_SEC,MISREAD_LANE_YD:()=>MISREAD_LANE_YD,MISREAD_WINDOW_YD:()=>MISREAD_WINDOW_YD,OFF_ROUTE_SEEN_YD:()=>OFF_ROUTE_SEEN_YD,OPEN_WINDOW_YD:()=>OPEN_WINDOW_YD,OVER_TOP_HELP_YD:()=>OVER_TOP_HELP_YD,OVER_TOP_STEP_YD:()=>OVER_TOP_STEP_YD,PLACEMENT_MAX_DIST:()=>PLACEMENT_MAX_DIST,PLACE_MOVING_SPEED:()=>PLACE_MOVING_SPEED,PLACE_WITHIN_REACH:()=>PLACE_WITHIN_REACH,RUSHER_DEPTH_YD:()=>RUSHER_DEPTH_YD,RUSHER_INT_SHARE:()=>RUSHER_INT_SHARE,RUSHER_LANE_HALF_WIDTH:()=>RUSHER_LANE_HALF_WIDTH,RUSH_DEEP_YD:()=>RUSH_DEEP_YD,SETTLED_LEAD_FRAC:()=>SETTLED_LEAD_FRAC,SETTLED_LEAD_SEC:()=>SETTLED_LEAD_SEC,SIGMA_BELIEF_CAP:()=>SIGMA_BELIEF_CAP,SMOOTH_LEVERAGE_RISK:()=>SMOOTH_LEVERAGE_RISK,STICKS_TAIL:()=>STICKS_TAIL,TIGHT_COVERAGE_YD:()=>TIGHT_COVERAGE_YD,TIGHT_NEEDS_MIRROR:()=>TIGHT_NEEDS_MIRROR,TIGHT_REL_SPEED:()=>TIGHT_REL_SPEED,TOUCH_CLEARANCE_YD:()=>TOUCH_CLEARANCE_YD,TOUCH_MAX_TIME_MUL:()=>TOUCH_MAX_TIME_MUL,UNDERCUT_PATH_YD:()=>UNDERCUT_PATH_YD,VERTICAL_BY_ROUTE:()=>VERTICAL_BY_ROUTE,WAIT_CARRY_TAU:()=>WAIT_CARRY_TAU,WINDOW_LOOK:()=>WINDOW_LOOK,WINDUP_READ_FRAC:()=>WINDUP_READ_FRAC,evaluateAll:()=>evaluateAll,evaluateAllTargets:()=>evaluateAllTargets,evaluateTarget:()=>evaluateTarget,init:()=>init,laneObstruction:()=>laneObstruction,leadPoint:()=>leadPoint,routeOutlook:()=>routeOutlook,updateVision:()=>updateVision,windowThresholds:()=>windowThresholds});__gl_require(0);__gl_require(19);__gl_require(25);__gl_require(24);__gl_require(3);__gl_require(2);__gl_require(26);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m3=__gl_peek(3),__gl_m19=__gl_peek(19),__gl_m24=__gl_peek(24),__gl_m25=__gl_peek(25),__gl_m26=__gl_peek(26);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,observe=__gl_m19.observe,observeMemo=__gl_m19.observeMemo,observeFlags=__gl_m19.observeFlags,FLAG_ENGAGED=__gl_m19.FLAG_ENGAGED,FLAG_DOWN=__gl_m19.FLAG_DOWN,estimateFlightTime=__gl_m25.estimateFlightTime,flightTime=__gl_m25.flightTime,throwSpeed=__gl_m25.throwSpeed,releaseHeight=__gl_m25.releaseHeight,THROW_TYPES=__gl_m25.THROW_TYPES,ENGAGED_REACH_FRAC=__gl_m24.ENGAGED_REACH_FRAC,accuracySigmaAt=__gl_m3.accuracySigmaAt,baseValue=__gl_m3.baseValue,rngHash=__gl_m2.rngHash,rngHashNormal=__gl_m2.rngHashNormal,projectRoutePosition=__gl_m26.projectRoutePosition,nextBreakInfo=__gl_m26.nextBreakInfo,routeWaypoints=__gl_m26.routeWaypoints,routeProgress=__gl_m26.routeProgress,isReleased=__gl_m26.isReleased,qbRouteAlt=__gl_m26.qbRouteAlt,settledAtEnd=__gl_m26.settledAtEnd;
 const SIGMA_BELIEF_CAP = 1.5;
 const REF_PASSER = Object.freeze({accSigmaShort: baseValue('accSigmaShort',{}),accSigmaMedium: baseValue('accSigmaMedium',{}),accSigmaDeep: baseValue('accSigmaDeep',{})});
 const EVAL_EVERY_TICKS = 6;
@@ -14394,6 +14622,14 @@ const DEEP_SHOT_FULL_YD = 30;
 const DEEP_SHOT_COMP_MUL = 0.6;
 const OVER_TOP_HELP_YD = 3.5;
 const OVER_TOP_STEP_YD = 1.0;
+const WINDOW_LOOK = true;
+const TIGHT_NEEDS_MIRROR = true;
+const TIGHT_REL_SPEED = 3.5;
+const SMOOTH_LEVERAGE_RISK = true;
+const VERTICAL_BY_ROUTE = true;
+const PLACE_WITHIN_REACH = true;
+const PLACE_MOVING_SPEED = 4;
+const STICKS_TAIL = true;
 const ND = 32;
 const REC ={x: 0,y: 0,vx: 0,vy: 0,age: 0,ticks: 0};
 const DEF ={x: 0,y: 0,vx: 0,vy: 0,age: 0,ticks: 0};
@@ -14469,12 +14705,15 @@ first = true;
 const m = qs.mem;
 const look = Math.atan2(qs.lookY - q.y,qs.lookX - q.x);
 const half = num(qs.visionHalfAngle,0.56)+ CONE_NEAR_MARGIN;
+const hasWin = WINDOW_LOOK &&(qs.readTarget >= 0 || !!qs.committed)&& typeof qs.winX === 'number' && typeof qs.winY === 'number';
+const look2 = hasWin ? Math.atan2(qs.winY - q.y,qs.winX - q.x): 0;
 for(let i = OFFENSE_COUNT;i < n;i++){
-observe(world,qs.idx,i,DEF);
+observeMemo(world,qs.idx,i,DEF);
 const dx = DEF.x - q.x;
 const dy = DEF.y - q.y;
-const off = angDiff(Math.atan2(dy,dx),look);
-if(first || off <= half ||(dx * dx + dy * dy < 20.25 && off < 1.75)){
+const ang = Math.atan2(dy,dx);
+const off = angDiff(ang,look);
+if(first || off <= half ||(hasWin && angDiff(ang,look2)<= half)||(dx * dx + dy * dy < 20.25 && off < 1.75)){
 m.x[i]= DEF.x + DEF.vx * DEF.age;
 m.y[i]= DEF.y + DEF.vy * DEF.age;
 m.vx[i]= DEF.vx;
@@ -14483,7 +14722,7 @@ m.t[i]= world.tick;
 }
 }
 }
-function loadDefenders(world,q,lookAng,extraDelayTicks){
+function loadDefenders(world,q,lookAng,extraDelayTicks,lookAng2){
 const players = world.players;
 const n = players.length;
 const qs = world.qb;
@@ -14506,12 +14745,14 @@ DUNC[i]= 0;
 DSEEN[i]= 1;
 continue;
 }
-observe(world,qs.idx,i,DEF,extraDelayTicks);
+if(extraDelayTicks > 0)observe(world,qs.idx,i,DEF,extraDelayTicks);
+else observeMemo(world,qs.idx,i,DEF);
 let seen = true;
 if(mem && mem.t[i]>= 0 && world.tick - mem.t[i]> 1){
 const dx = DEF.x - q.x;
 const dy = DEF.y - q.y;
-seen = dx * dx + dy * dy < 20.25 || angDiff(Math.atan2(dy,dx),lookAng)<= half;
+const ang = Math.atan2(dy,dx);
+seen = dx * dx + dy * dy < 20.25 || angDiff(ang,lookAng)<= half ||(lookAng2 === lookAng2 && angDiff(ang,lookAng2)<= half);
 }
 if(seen){
 DX[i]= DEF.x + DEF.vx * DEF.age;
@@ -14738,7 +14979,7 @@ if(run < 0)run = 0;
 const closing = sp > 0.5 ? sp * cosA : 0;
 const reach = burstReach(run,closing);
 let m = dist - reach - 0.5 * DUNC[i];
-if(s < TIGHT_COVERAGE_YD && DSEEN[i]=== 1){
+if(s < TIGHT_COVERAGE_YD && DSEEN[i]=== 1 && !(TIGHT_NEEDS_MIRROR && relSpeed2(vx,vy)> TIGHT_REL_SPEED * TIGHT_REL_SPEED)){
 const tx = cx - rx;
 const ty = cy - ry;
 const tl = Math.sqrt(tx * tx + ty * ty);
@@ -14785,6 +15026,11 @@ SCAN.relU = 0;
 SCAN.relV = 0;
 }
 }
+function relSpeed2(vx,vy){
+const ax = vx - REC.vx;
+const ay = vy - REC.vy;
+return ax * ax + ay * ay;
+}
 function burstReach(run,v0){
 if(!(run > 0))return 0;
 const top = 1.2 * DEFENDER_CLOSE_SPEED;
@@ -14799,6 +15045,9 @@ const h = b && b.heightIn > 0 ? b.heightIn : 73;
 const a = b && b.armIn > 0 ? b.armIn : 32;
 return(0.86 * h + a)/ 36;
 }
+const LANE_NEEDS_EYES = true;
+const LANE_AWAY_SPEED = 4;
+const LANE_AWAY_COS = -0.17;
 function laneScan(world,fx,fy,tx,ty,T,z0,z1,pre){
 const players = world.players;
 const n = players.length;
@@ -14852,6 +15101,15 @@ const rusher = !locked && DX[i]< rushLine &&(DX[i]< rushLine - RUSH_DEEP_YD ||(v
 const stand = standingReachOf(players[i])* tipScale;
 const jump =(standingReachOf(players[i])+(rusher ? 0.4 : 1)* GENERIC_VERTICAL_YD)* tipScale;
 const lateral = locked ? 0.35 : rusher ? RUSHER_LANE_HALF_WIDTH : LANE_HALF_WIDTH;
+let away = false;
+if(LANE_NEEDS_EYES && !locked && !rusher){
+const sp2 = vx * vx + vy * vy;
+if(sp2 > LANE_AWAY_SPEED * LANE_AWAY_SPEED){
+const qx = fx - DX[i];
+const qy = fy - DY[i];
+away = vx * qx + vy * qy < LANE_AWAY_COS * Math.sqrt(sp2 *(qx * qx + qy * qy));
+}
+}
 for(let k = 0;k < 4;k++){
 let f = f0 + k *(2.2 /(len > 6 ? len : 6));
 if(f > 0.88)f = 0.88;
@@ -14859,7 +15117,9 @@ const tf = T * f;
 const z = z0 +(z1 - z0)* f + arc * f *(1 - f);
 let move = 0;
 let reachZ = stand;
-if(!locked){
+if(away){
+reachZ = stand;
+}else if(!locked){
 const settled = vx * vx + vy * vy < LANE_SETTLED_SPEED2;
 const te = rusher ? tf : tf +(settled && pre > 0 ? pre : head);
 if(te > LANE_REACT_SEC && !rusher)move = te - LANE_REACT_SEC;
@@ -14998,6 +15258,9 @@ WAIT = ROUTE.preBreak && ROUTE.onRoute && ROUTE.breakIn > lead ? ROUTE.breakIn -
 const waited = WAIT;
 let type = 'bullet';
 solveCatchPoint(world,q,receiverIdx,type,0,windup);
+if(WINDOW_LOOK && !OMNI && qs.sawStem && !ROUTE.preBreak &&(qs.readTarget === receiverIdx ||(qs.committed && qs.targetIdx === receiverIdx))){
+loadDefenders(world,q,lookAng,hurry > 0 ? Math.round(hurry * 5): 0,Math.atan2(SOL.y - q.y,SOL.x - q.x));
+}
 const z0 = releaseHeight(q);
 let z1 = THROW_TYPES[type].aimZ;
 scanDefenders(world,q,SOL.x,SOL.y,rx,ry,windup,SOL.t,SOL.anticipated);
@@ -15052,7 +15315,12 @@ const anticipated = SOL.anticipated;
 let aimX = catchX;
 let aimY = catchY;
 let projSep = SCAN.projSep;
-const vertical = REC.vx > 4.5 && Math.abs(REC.vy)< 0.6 * REC.vx && !anticipated;
+let vertical = REC.vx > 4.5 && Math.abs(REC.vy)< 0.6 * REC.vx && !anticipated;
+if(vertical && VERTICAL_BY_ROUTE && ROUTE.known && ROUTE.onRoute){
+const gx = catchX - rx;
+const gy = catchY - ry;
+if(gx * gx + gy * gy > 4 && Math.abs(gy)> 0.6 * gx)vertical = false;
+}
 let ux = catchX - q.x;
 let uy = catchY - q.y;
 const ul = Math.sqrt(ux * ux + uy * uy);
@@ -15100,8 +15368,22 @@ if(wl > 0.2){
 wx /= wl;
 wy /= wl;
 const shift = 0.8 *(1 - projSep / 2.5);
-aimX = catchX + wx * shift;
-aimY = catchY + wy * shift;
+let sx = wx * shift;
+let sy = wy * shift;
+if(PLACE_WITHIN_REACH && rsp > PLACE_MOVING_SPEED && SCAN.sep >= TIGHT_COVERAGE_YD){
+const gx = catchX - rx;
+const gy = catchY - ry;
+const gl = Math.sqrt(gx * gx + gy * gy);
+if(gl > 1){
+const f =(sx * gx + sy * gy)/ gl;
+if(f > 0){
+sx -=(f * gx)/ gl;
+sy -=(f * gy)/ gl;
+}
+}
+}
+aimX = catchX + sx;
+aimY = catchY + sy;
 placed = true;
 }
 }
@@ -15173,7 +15455,9 @@ let intCatch = 0;
 if(SCAN.idx >= 0){
 const horizon = WINDUP_READ_FRAC * windup + flight + waited;
 const there = clamp01(1 - projSep /(2.5 + HORIZON_RISK_YD_PER_SEC *(horizon > 0.7 ? horizon - 0.7 : 0)));
-const pos = SCAN.relU > 0.5 ? 0.34 : SCAN.relU > -0.5 ? 0.16 : 0.07;
+const ru = SCAN.relU;
+const pos = !SMOOTH_LEVERAGE_RISK ?(ru > 0.5 ? 0.34 : ru > -0.5 ? 0.16 : 0.07)
+: ru >= 1 ? 0.34 : ru >= 0 ? 0.16 + 0.18 * ru : ru > -1 ? 0.16 + 0.09 * ru : 0.07;
 intCatch = there * there * pos * intScale;
 if(SCAN.second < 2)intCatch += 0.06 *(1 - SCAN.second / 2);
 }
@@ -15220,7 +15504,13 @@ let sticks = 1;
 const short = toSticks - 0.5 * yac;
 if(down >= 3){
 if(short <= 0)sticks = toSticks <= 0 ? 1.25 : 1.1;
-else sticks = Math.max(down >= 4 ? 0.15 : 0.3,1 -(down >= 4 ? 0.2 : 0.14)* short);
+else if(!STICKS_TAIL)sticks = Math.max(down >= 4 ? 0.15 : 0.3,1 -(down >= 4 ? 0.2 : 0.14)* short);
+else{
+const floor = down >= 4 ? 0.15 : 0.3;
+const slope = down >= 4 ? 0.2 : 0.14;
+const knee =(1 - floor)/ slope;
+sticks = short <= knee ? 1 - slope * short :(floor * knee)/ short;
+}
 }else if(toSticks <= 0){
 sticks = 1.08;
 }
@@ -15373,7 +15663,7 @@ if(m)m.tick = world.tick;
 }
 };
 // ---- [29] src/sim/qbBrain.js ----
-__gl_defs[29]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BAIL_MARGIN_SEC:()=>BAIL_MARGIN_SEC,BLIND_FEEL_BASE:()=>BLIND_FEEL_BASE,BLIND_FEEL_GAIN:()=>BLIND_FEEL_GAIN,BLIND_SIDE_FIELD_ANGLE:()=>BLIND_SIDE_FIELD_ANGLE,BLIND_SIDE_SEE_ANGLE:()=>BLIND_SIDE_SEE_ANGLE,CLOCK_BASE_SEC:()=>CLOCK_BASE_SEC,CLOCK_GRACE_SEC:()=>CLOCK_GRACE_SEC,CONFIRM_LATE_AHEAD_SEC:()=>CONFIRM_LATE_AHEAD_SEC,CONFIRM_LATE_SEC:()=>CONFIRM_LATE_SEC,CONFIRM_MAX_SEC:()=>CONFIRM_MAX_SEC,CONFIRM_MIN_SEC:()=>CONFIRM_MIN_SEC,COVER_MIN_DIST:()=>COVER_MIN_DIST,DEEP_SAFETY_DX:()=>DEEP_SAFETY_DX,DROP_DEPTH:()=>DROP_DEPTH,ESCAPE_ACCEL_TAU:()=>ESCAPE_ACCEL_TAU,ESCAPE_LOOK_SEC:()=>ESCAPE_LOOK_SEC,ESCAPE_MARGIN_SEC:()=>ESCAPE_MARGIN_SEC,ESCAPE_MIN_ETA_SEC:()=>ESCAPE_MIN_ETA_SEC,ESCAPE_PURSUIT_SPEED:()=>ESCAPE_PURSUIT_SPEED,ESCAPE_REACH_YD:()=>ESCAPE_REACH_YD,ETA_ERR_BASE:()=>ETA_ERR_BASE,ETA_ERR_GAIN:()=>ETA_ERR_GAIN,EYE_FIXED_SEC:()=>EYE_FIXED_SEC,EYE_SEC_PER_RAD:()=>EYE_SEC_PER_RAD,FEEL_FAR:()=>FEEL_FAR,FEEL_NEAR:()=>FEEL_NEAR,FIRST_READ_PATIENCE_SEC:()=>FIRST_READ_PATIENCE_SEC,HOT_EYE_SHARE:()=>HOT_EYE_SHARE,HOT_RECOG_SHARE:()=>HOT_RECOG_SHARE,HOT_RISK_MUL:()=>HOT_RISK_MUL,LANE_DECISIVE_SEC:()=>LANE_DECISIVE_SEC,LANE_SETTLED_SPEED:()=>LANE_SETTLED_SPEED,MOF_DEPTH_YD:()=>MOF_DEPTH_YD,MOF_HALF_WIDTH_YD:()=>MOF_HALF_WIDTH_YD,OUTLET_LOOK_SEC:()=>OUTLET_LOOK_SEC,PUMP_LATEST_FRAC:()=>PUMP_LATEST_FRAC,PUMP_LATEST_SKILL:()=>PUMP_LATEST_SKILL,PUMP_RISK_MUL:()=>PUMP_RISK_MUL,PUMP_RISK_SKILL:()=>PUMP_RISK_SKILL,QB_DECISION_EVENTS:()=>QB_DECISION_EVENTS,RELEASE_BAIL_EXTRA:()=>RELEASE_BAIL_EXTRA,RELEASE_BAIL_MIN:()=>RELEASE_BAIL_MIN,RUN_COMMIT_TICKS:()=>RUN_COMMIT_TICKS,RUSH_SEE_ANGLE:()=>RUSH_SEE_ANGLE,SCRAMBLE_MAX_DEPTH:()=>SCRAMBLE_MAX_DEPTH,SCRAMBLE_MAX_SEC:()=>SCRAMBLE_MAX_SEC,SITTING_SPEED:()=>SITTING_SPEED,SITTING_YD:()=>SITTING_YD,SLOW_READER_DWELL:()=>SLOW_READER_DWELL,TACKLE_BOX_HALF:()=>TACKLE_BOX_HALF,THROWAWAY_MAX_DIST:()=>THROWAWAY_MAX_DIST,THROWAWAY_OUT_YD:()=>THROWAWAY_OUT_YD,THROWAWAY_TIME_FRAC:()=>THROWAWAY_TIME_FRAC,decisionLog:()=>decisionLog,describeDecision:()=>describeDecision,init:()=>init,update:()=>update});__gl_require(0);__gl_require(2);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(25);__gl_require(26);__gl_require(28);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m25=__gl_peek(25),__gl_m26=__gl_peek(26),__gl_m28=__gl_peek(28);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,rngNext=__gl_m2.rngNext,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,observe=__gl_m19.observe,observeAt=__gl_m19.observeAt,observeFlags=__gl_m19.observeFlags,reactionTicks=__gl_m19.reactionTicks,FLAG_ENGAGED=__gl_m19.FLAG_ENGAGED,FLAG_DOWN=__gl_m19.FLAG_DOWN,emit=__gl_m21.emit,endPlay=__gl_m21.endPlay,throwBall=__gl_m25.throwBall,routeWaypoints=__gl_m26.routeWaypoints,isReleased=__gl_m26.isReleased,qbRouteAlt=__gl_m26.qbRouteAlt,evaluateTarget=__gl_m28.evaluateTarget,evaluateAll=__gl_m28.evaluateAll,updateVision=__gl_m28.updateVision,windowThresholds=__gl_m28.windowThresholds,laneObstruction=__gl_m28.laneObstruction,EVAL_EVERY_TICKS=__gl_m28.EVAL_EVERY_TICKS;
+__gl_defs[29]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BAIL_MARGIN_SEC:()=>BAIL_MARGIN_SEC,BLIND_FEEL_BASE:()=>BLIND_FEEL_BASE,BLIND_FEEL_GAIN:()=>BLIND_FEEL_GAIN,BLIND_SIDE_FIELD_ANGLE:()=>BLIND_SIDE_FIELD_ANGLE,BLIND_SIDE_SEE_ANGLE:()=>BLIND_SIDE_SEE_ANGLE,CLIMB_MIN_FRAC:()=>CLIMB_MIN_FRAC,CLOCK_AWARE_PROGRESSION:()=>CLOCK_AWARE_PROGRESSION,CLOCK_BASE_SEC:()=>CLOCK_BASE_SEC,CLOCK_GRACE_SEC:()=>CLOCK_GRACE_SEC,CONFIRM_LATE_AHEAD_SEC:()=>CONFIRM_LATE_AHEAD_SEC,CONFIRM_LATE_SEC:()=>CONFIRM_LATE_SEC,CONFIRM_MAX_SEC:()=>CONFIRM_MAX_SEC,CONFIRM_MIN_SEC:()=>CONFIRM_MIN_SEC,CONFIRM_WINDOW:()=>CONFIRM_WINDOW,COVER_MIN_DIST:()=>COVER_MIN_DIST,DEEP_SAFETY_DX:()=>DEEP_SAFETY_DX,DROP_DEPTH:()=>DROP_DEPTH,ESCAPE_ACCEL_TAU:()=>ESCAPE_ACCEL_TAU,ESCAPE_LOOK_SEC:()=>ESCAPE_LOOK_SEC,ESCAPE_MARGIN_SEC:()=>ESCAPE_MARGIN_SEC,ESCAPE_MIN_ETA_SEC:()=>ESCAPE_MIN_ETA_SEC,ESCAPE_PURSUIT_SPEED:()=>ESCAPE_PURSUIT_SPEED,ESCAPE_REACH_YD:()=>ESCAPE_REACH_YD,ETA_ANTICIPATES_BURST:()=>ETA_ANTICIPATES_BURST,ETA_ERR_BASE:()=>ETA_ERR_BASE,ETA_ERR_GAIN:()=>ETA_ERR_GAIN,ETA_FLOOR:()=>ETA_FLOOR,ETA_FLOOR_MIN:()=>ETA_FLOOR_MIN,ETA_GENERIC_ACCEL:()=>ETA_GENERIC_ACCEL,ETA_GENERIC_TOP:()=>ETA_GENERIC_TOP,ETA_SENSE_FULL_FLOOR:()=>ETA_SENSE_FULL_FLOOR,EYE_FIXED_SEC:()=>EYE_FIXED_SEC,EYE_SEC_PER_RAD:()=>EYE_SEC_PER_RAD,FEEL_FAR:()=>FEEL_FAR,FEEL_NEAR:()=>FEEL_NEAR,FIRST_READ_PATIENCE_SEC:()=>FIRST_READ_PATIENCE_SEC,HIGH_LOW_BY_FEET:()=>HIGH_LOW_BY_FEET,HIGH_LOW_CLOSING_MARGIN:()=>HIGH_LOW_CLOSING_MARGIN,HIGH_LOW_CONFLICT_YD:()=>HIGH_LOW_CONFLICT_YD,HIGH_LOW_DECLARED_SPEED:()=>HIGH_LOW_DECLARED_SPEED,HIGH_LOW_HOLD_SEC:()=>HIGH_LOW_HOLD_SEC,HIGH_LOW_NEEDS_CONFLICT:()=>HIGH_LOW_NEEDS_CONFLICT,HIGH_LOW_OVER_TOP_YD:()=>HIGH_LOW_OVER_TOP_YD,HIGH_LOW_RANGE_YD:()=>HIGH_LOW_RANGE_YD,HOLD_AGGR:()=>HOLD_AGGR,HOLD_CLOCK_RESERVE_SEC:()=>HOLD_CLOCK_RESERVE_SEC,HOLD_FIRST_READ:()=>HOLD_FIRST_READ,HOLD_MAX_DWELL_SEC:()=>HOLD_MAX_DWELL_SEC,HOLD_MAX_FELT:()=>HOLD_MAX_FELT,HOT_BREAKLESS_ON_STEM:()=>HOT_BREAKLESS_ON_STEM,HOT_EYES_SPEED:()=>HOT_EYES_SPEED,HOT_EYE_SHARE:()=>HOT_EYE_SHARE,HOT_LANDMARK_YD:()=>HOT_LANDMARK_YD,HOT_NEEDS_EYES:()=>HOT_NEEDS_EYES,HOT_RECOG_SHARE:()=>HOT_RECOG_SHARE,HOT_RISK_MUL:()=>HOT_RISK_MUL,LANE_DECISIVE_SEC:()=>LANE_DECISIVE_SEC,LANE_SETTLED_SPEED:()=>LANE_SETTLED_SPEED,LOOK_COST_SEC:()=>LOOK_COST_SEC,MOF_DEPTH_YD:()=>MOF_DEPTH_YD,MOF_HALF_WIDTH_YD:()=>MOF_HALF_WIDTH_YD,OUTLET_LOOK_SEC:()=>OUTLET_LOOK_SEC,PASSING_REL_SPEED:()=>PASSING_REL_SPEED,POST_BREAK_BEAT_SEC:()=>POST_BREAK_BEAT_SEC,PUMP_COMP_DROP:()=>PUMP_COMP_DROP,PUMP_LATEST_FRAC:()=>PUMP_LATEST_FRAC,PUMP_LATEST_SKILL:()=>PUMP_LATEST_SKILL,PUMP_ON_COLLAPSE:()=>PUMP_ON_COLLAPSE,PUMP_RISK_MUL:()=>PUMP_RISK_MUL,PUMP_RISK_SKILL:()=>PUMP_RISK_SKILL,QB_DECISION_EVENTS:()=>QB_DECISION_EVENTS,QUICK_OUTLET:()=>QUICK_OUTLET,RELEASE_BAIL_EXTRA:()=>RELEASE_BAIL_EXTRA,RELEASE_BAIL_MIN:()=>RELEASE_BAIL_MIN,RUB_CARRY_COS:()=>RUB_CARRY_COS,RUB_CARRY_DIST:()=>RUB_CARRY_DIST,RUB_CARRY_SPEED:()=>RUB_CARRY_SPEED,RUB_TIMING:()=>RUB_TIMING,RUN_COMMIT_TICKS:()=>RUN_COMMIT_TICKS,RUSH_SEE_ANGLE:()=>RUSH_SEE_ANGLE,SCRAMBLE_MAX_DEPTH:()=>SCRAMBLE_MAX_DEPTH,SCRAMBLE_MAX_SEC:()=>SCRAMBLE_MAX_SEC,SITTING_SPEED:()=>SITTING_SPEED,SITTING_YD:()=>SITTING_YD,SLOW_READER_DWELL:()=>SLOW_READER_DWELL,STICKS_AWARE:()=>STICKS_AWARE,STICKS_REACH_YD:()=>STICKS_REACH_YD,TACKLE_BOX_HALF:()=>TACKLE_BOX_HALF,THROWAWAY_MAX_DIST:()=>THROWAWAY_MAX_DIST,THROWAWAY_OUT_YD:()=>THROWAWAY_OUT_YD,THROWAWAY_TIME_FRAC:()=>THROWAWAY_TIME_FRAC,VERTICAL_CLEAR_BEAT:()=>VERTICAL_CLEAR_BEAT,VERTICAL_CLEAR_GROW_YD:()=>VERTICAL_CLEAR_GROW_YD,VERTICAL_CLEAR_SEC:()=>VERTICAL_CLEAR_SEC,VERTICAL_MIN_SPEED:()=>VERTICAL_MIN_SPEED,burstEta:()=>burstEta,decisionLog:()=>decisionLog,describeDecision:()=>describeDecision,init:()=>init,update:()=>update});__gl_require(0);__gl_require(2);__gl_require(20);__gl_require(19);__gl_require(24);__gl_require(21);__gl_require(25);__gl_require(26);__gl_require(28);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m24=__gl_peek(24),__gl_m25=__gl_peek(25),__gl_m26=__gl_peek(26),__gl_m28=__gl_peek(28);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,rngNext=__gl_m2.rngNext,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,observe=__gl_m19.observe,observeMemo=__gl_m19.observeMemo,observeAt=__gl_m19.observeAt,observeFlags=__gl_m19.observeFlags,reactionTicks=__gl_m19.reactionTicks,FLAG_ENGAGED=__gl_m19.FLAG_ENGAGED,FLAG_DOWN=__gl_m19.FLAG_DOWN,DEFAULT_FOV_HALF_ANGLE=__gl_m19.DEFAULT_FOV_HALF_ANGLE,LOOK_BACK_HALF_ANGLE=__gl_m24.LOOK_BACK_HALF_ANGLE,BACKFIELD_LOOK_DX=__gl_m24.BACKFIELD_LOOK_DX,emit=__gl_m21.emit,endPlay=__gl_m21.endPlay,throwBall=__gl_m25.throwBall,routeWaypoints=__gl_m26.routeWaypoints,isReleased=__gl_m26.isReleased,qbRouteAlt=__gl_m26.qbRouteAlt,evaluateTarget=__gl_m28.evaluateTarget,evaluateAll=__gl_m28.evaluateAll,updateVision=__gl_m28.updateVision,windowThresholds=__gl_m28.windowThresholds,laneObstruction=__gl_m28.laneObstruction,EVAL_EVERY_TICKS=__gl_m28.EVAL_EVERY_TICKS,BREAK_MIN_TURN=__gl_m28.BREAK_MIN_TURN;
 const DROP_DEPTH = Object.freeze({gun_quick: 6,gun_3: 7,gun_5: 8.5,uc_3: 4.5,uc_5: 7,uc_7: 9,pistol: 7});
 const CLOCK_BASE_SEC = 3.6;
 const CLOCK_GRACE_SEC = 0.9;
@@ -15419,10 +15709,10 @@ const SPEC_CLEAR ={dist: 0,height: 0};
 const POS_WORD ={ILB: 'linebacker',OLB: 'linebacker',LB: 'linebacker',CB: 'cornerback',S: 'safety',NB: 'nickel back',DE: 'end',DT: 'tackle'};
 const SHELL_WORD =['zero-high','single-high','two-high','three-deep'];
 function r2(v){
-return Math.round(v * 100)/ 100;
+return Math.round(v * 100)/ 100 + 0;
 }
 function r1(v){
-return Math.round(v * 10)/ 10;
+return Math.round(v * 10)/ 10 + 0;
 }
 function clamp01(v){
 return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -15462,11 +15752,12 @@ function sinceSnap(world){
 return(world.tick - world.snapTick)* DT;
 }
 function seeDefender(world,i,o){
-observe(world,world.qb.idx,i,OBS2);
+observeMemo(world,world.qb.idx,i,OBS2);
 o.x = OBS2.x + OBS2.vx * OBS2.age;
 o.y = OBS2.y + OBS2.vy * OBS2.age;
 o.vx = OBS2.vx;
 o.vy = OBS2.vy;
+o.age = OBS2.age;
 return o;
 }
 function readPicture(world,ahead,o){
@@ -15752,6 +16043,7 @@ pic.delay = delay;
 pic.late = !!late;
 q.confirm = pic;
 if(!late)q.confirms = 1;
+if(!late)q.safeties = pic.deep;
 if(changed){
 q.delayUntilTick = world.tick + Math.round(delay / DT);
 const was = q.order.slice();
@@ -15791,6 +16083,14 @@ q.cycle = 0;
 q.readStartTick = -1;
 q.readReadyTick = 0;
 q.lastReadIdx = -1;
+q.glance = false;
+q.safeties = null;
+q.clearTick = -1;
+q.clearProj = 0;
+q.sawStem = false;
+q.openTick = -9;
+q.winX = null;
+q.winY = null;
 q.postBreakTick = -1;
 q.keyIdx = -1;
 q.keyPhase = 0;
@@ -15917,6 +16217,25 @@ const ETA_ERR_BASE = 0.1;
 const ETA_ERR_GAIN = 0.25;
 const BLIND_FEEL_BASE = 1.0;
 const BLIND_FEEL_GAIN = 2.5;
+const ETA_ANTICIPATES_BURST = true;
+const ETA_FLOOR = 4.5;
+const ETA_FLOOR_MIN = 2;
+const ETA_SENSE_FULL_FLOOR = 0.92;
+const ETA_GENERIC_ACCEL = 8;
+const ETA_GENERIC_TOP = 7.5;
+function burstEta(dist,closing,age){
+const a = ETA_GENERIC_ACCEL;
+const top = closing > ETA_GENERIC_TOP ? closing : ETA_GENERIC_TOP;
+let v0 =(closing > 0 ? closing : 0)+ a * age;
+let d = dist - 1;
+if(v0 > top)v0 = top;
+else d -= 0.5 * a * age * age;
+if(d <= 0)return 0;
+const t1 =(top - v0)/ a;
+const d1 = v0 * t1 + 0.5 * a * t1 * t1;
+if(d1 >= d)return(-v0 + Math.sqrt(v0 * v0 + 2 * a * d))/ a;
+return t1 +(d - d1)/ top;
+}
 function feelPressure(world){
 const q = world.qb;
 const p = world.players[q.idx];
@@ -15969,7 +16288,15 @@ q.etaErr[i]=(rngNext(world.rng)+ rngNext(world.rng)- 1)* 2.45 *(ETA_ERR_BASE + E
 q.freeSeen[i]= world.tick;
 let lv = clamp01((FEEL_FAR - dist)/(FEEL_FAR - FEEL_NEAR));
 lv *= dull;
-let e =(Math.max(0,dist - 1)/ Math.max(closing,4.5))*(1 + q.etaErr[i]);
+let e;
+if(ETA_ANTICIPATES_BURST){
+const w = sense / ETA_SENSE_FULL_FLOOR;
+e = Math.max(0,dist - 1)/ Math.max(closing,w < 1 ? ETA_FLOOR_MIN +(ETA_FLOOR - ETA_FLOOR_MIN)* w : ETA_FLOOR);
+if(w > 1)e +=((sense - ETA_SENSE_FULL_FLOOR)/(1 - ETA_SENSE_FULL_FLOOR))*(burstEta(dist,closing,KEY.age)- e);
+}else{
+e = Math.max(0,dist - 1)/ Math.max(closing,ETA_FLOOR);
+}
+e *= 1 + q.etaErr[i];
 if(e < 0)e = 0;
 if(lv > level)level = lv;
 if(e < eta){
@@ -16099,6 +16426,20 @@ best = i;
 }
 return best;
 }
+function inConflict(x,y,hi,lo){
+if(x > hi.catchX + HIGH_LOW_OVER_TOP_YD)return false;
+const sx = hi.catchX - lo.catchX;
+const sy = hi.catchY - lo.catchY;
+const l2 = sx * sx + sy * sy;
+let t = l2 > 1e-6 ?((x - lo.catchX)* sx +(y - lo.catchY)* sy)/ l2 : 0;
+t = t < 0 ? 0 : t > 1 ? 1 : t;
+const dx = lo.catchX + sx * t - x;
+const dy = lo.catchY + sy * t - y;
+if(dx * dx + dy * dy > HIGH_LOW_CONFLICT_YD * HIGH_LOW_CONFLICT_YD)return false;
+const dh2 =(x - hi.catchX)*(x - hi.catchX)+(y - hi.catchY)*(y - hi.catchY);
+const dl2 =(x - lo.catchX)*(x - lo.catchX)+(y - lo.catchY)*(y - lo.catchY);
+return(dh2 < dl2 ? dh2 : dl2)<= HIGH_LOW_RANGE_YD * HIGH_LOW_RANGE_YD;
+}
 function closeRead(world,outcome,e){
 const q = world.qb;
 const h = q.reads.length > 0 ? q.reads[q.reads.length - 1]: null;
@@ -16131,6 +16472,12 @@ q.readTarget = idx;
 q.readIdx = k;
 q.readId = world.players[idx].id;
 q.readStartTick = world.tick;
+q.glance = false;
+q.clearTick = -1;
+q.sawStem = false;
+q.openTick = -9;
+q.winX = null;
+q.winY = null;
 q.postBreakTick = -1;
 q.winOpen = false;
 q.keyIdx = -1;
@@ -16245,6 +16592,27 @@ let nextPos = q.orderPos + 1;
 if(q.pairK >= 0 && nextPos < q.order.length && q.order[nextPos]=== q.pairK && outcome !== 'defer')nextPos++;
 let nextWhy = '';
 let tail;
+let shortOnTime = false;
+if(CLOCK_AWARE_PROGRESSION && outcome !== 'defer' && nextPos < q.order.length){
+const left = q.clock - sinceSnap(world)- p.d.releaseTime;
+const per = p.d.readTime * clockMulOf(q)+ LOOK_COST_SEC;
+let fit = Math.floor(left / per);
+if(fit < 1)fit = 1;
+if(q.order.length - nextPos > fit){
+let cd = -1;
+for(let j = q.order.length - 1;j >= nextPos;j--){
+if(prog[q.order[j]].kind === 'checkdown'){
+cd = j;
+break;
+}
+}
+if(cd >= 0 && cd -(fit - 1)> nextPos){
+nextPos = cd -(fit - 1);
+nextWhy = `Short on time, ${p.id} comes down to`;
+shortOnTime = !!QUICK_OUTLET && nextPos === cd;
+}
+}
+}
 if(nextPos < q.order.length){
 const nk = q.order[nextPos];
 tail = `${p.id} progresses to the ${routeLabel(world,entryTarget(world,nk),nk)} (${prog[nk].targetId})`;
@@ -16269,7 +16637,13 @@ text,
 data,
 });
 if(nextPos < q.order.length){
+if(shortOnTime && QUICK_OUTLET === 'throw'){
+q.readTarget = -1;
+q.orderPos = nextPos;
+if(tryOutlet(world,1))return;
+}
 startRead(world,nextPos,nextWhy);
+if(shortOnTime && QUICK_OUTLET === 'glance')q.glance = true;
 }else if(q.fallbackK >= 0){
 const pos = q.order.indexOf(q.fallbackK);
 q.fallbackK = -1;
@@ -16335,6 +16709,8 @@ text = `${p.id} commits to ${who}: ${r1(e.sep)} yd of separation, ${r1(e.projSep
 emit(world,'throw_commit',{actor: p,target: r,text,data});
 }
 const THROWAWAY_TIME_FRAC = 1.05;
+const PUMP_ON_COLLAPSE = true;
+const PUMP_COMP_DROP = 0.2;
 const PUMP_RISK_MUL = 2;
 const SLOW_READER_DWELL = 0.8;
 const PUMP_LATEST_FRAC = 0.35;
@@ -16523,13 +16899,123 @@ const dx = q.setX - p.x;
 const dy = q.setY - p.y;
 return Math.sqrt(dx * dx + dy * dy)/ Math.max(2,p.speed)<= p.d.releaseTime * 0.6;
 }
+const RUB_TIMING = true;
+const RUB_CARRY_DIST = 6;
+const RUB_CARRY_SPEED = 3;
+const RUB_CARRY_COS = 0.6;
+const RUB_A ={x: 0,y: 0,vx: 0,vy: 0,age: 0,ticks: 0};
+const RUB_B ={x: 0,y: 0,vx: 0,vy: 0,age: 0,ticks: 0};
+const RUB_D ={x: 0,y: 0,vx: 0,vy: 0,age: 0};
+function rubPending(world,entry,idx){
+const q = world.qb;
+const oi = world.byId ? world.byId[entry.rubWith]: undefined;
+if(oi === undefined || oi === idx || oi >= OFFENSE_COUNT)return false;
+const a = world.players[idx];
+const b = world.players[oi];
+if(!b.route || b.role === 'block')return false;
+const side = a.homeY - b.homeY;
+if(side === 0)return false;
+observe(world,q.idx,idx,RUB_A);
+observe(world,q.idx,oi,RUB_B);
+const gap = RUB_A.y + RUB_A.vy * RUB_A.age -(RUB_B.y + RUB_B.vy * RUB_B.age);
+if(gap * side <= 0)return false;
+if(Math.abs(RUB_A.vy)< 1 || RUB_A.vy * side > 0)return false;
+const sp = Math.sqrt(RUB_A.vx * RUB_A.vx + RUB_A.vy * RUB_A.vy);
+for(let i = OFFENSE_COUNT;i < world.players.length;i++){
+if(observeFlags(world,q.idx,i)&(FLAG_ENGAGED | FLAG_DOWN))continue;
+seeDefender(world,i,RUB_D);
+const dx = RUB_D.x -(RUB_A.x + RUB_A.vx * RUB_A.age);
+const dy = RUB_D.y -(RUB_A.y + RUB_A.vy * RUB_A.age);
+if(dx * dx + dy * dy > RUB_CARRY_DIST * RUB_CARRY_DIST)continue;
+const ds = Math.sqrt(RUB_D.vx * RUB_D.vx + RUB_D.vy * RUB_D.vy);
+if(ds < RUB_CARRY_SPEED)continue;
+if(RUB_D.vx * RUB_A.vx + RUB_D.vy * RUB_A.vy > RUB_CARRY_COS * ds * sp)return true;
+}
+return false;
+}
 function shouldDefer(world,e){
 const q = world.qb;
 const sit = world.play && world.play.situation ? world.play.situation : null;
 const down = sit ? num(sit.down,1): 1;
 if(down < 3 || e.sticks >= 0.85 || q.cycle >= 2)return false;
 if(q.felt.level > 0.45 || sinceSnap(world)> q.clock - 0.7)return false;
-return q.orderPos + 1 < q.order.length || q.cycle < 1;
+if(!STICKS_AWARE)return q.orderPos + 1 < q.order.length || q.cycle < 1;
+return laterReadReachesSticks(world,q.orderPos + 1);
+}
+const STICKS_AWARE = true;
+const STICKS_REACH_YD = 1;
+function moneyDown(world){
+const sit = world.play && world.play.situation ? world.play.situation : null;
+return STICKS_AWARE &&(sit ? num(sit.down,1): 1)>= 3;
+}
+function entryReachesSticks(world,k){
+const idx = entryTarget(world,k);
+if(idx < 0)return false;
+routeEnd(world,idx,SPOT);
+return SPOT.x + world.losX >= num(world.firstDownX,world.losX + 10)- STICKS_REACH_YD;
+}
+function laterReadReachesSticks(world,from){
+const q = world.qb;
+const prog = progOf(world);
+for(let j = from;j < q.order.length;j++){
+const k = q.order[j];
+if(prog[k].kind === 'read' && entryReachesSticks(world,k))return true;
+}
+return false;
+}
+const CLOCK_AWARE_PROGRESSION = true;
+const QUICK_OUTLET = 'throw';
+const LOOK_COST_SEC = 0.12;
+const CONFIRM_WINDOW = true;
+const HOLD_FIRST_READ = true;
+const POST_BREAK_BEAT_SEC = 0.5;
+const HOLD_MAX_DWELL_SEC = 2.3;
+const HOLD_MAX_FELT = 0.35;
+const HOLD_CLOCK_RESERVE_SEC = 0.6;
+const HOLD_AGGR = 0.6;
+function holdsPrimary(world){
+if(moneyDown(world))return true;
+windowThresholds(world,TH);
+return TH.aggr >= HOLD_AGGR;
+}
+const CLIMB_MIN_FRAC = 0.35;
+function isFirstRead(q){
+return q.reads.length <= 1 ||(q.reads.length === 2 && q.reads[0].kind === 'alert');
+}
+function sittingOnSpot(world,e){
+if(e.arrivalDefenderIdx < 0 || e.projSep >= e.needSep)return false;
+seeDefender(world,e.arrivalDefenderIdx,KEY);
+const dx = KEY.x - e.catchX;
+const dy = KEY.y - e.catchY;
+return dx * dx + dy * dy <= SITTING_YD * SITTING_YD && KEY.vx * KEY.vx + KEY.vy * KEY.vy < SITTING_SPEED * SITTING_SPEED;
+}
+const VERTICAL_CLEAR_BEAT = true;
+const VERTICAL_CLEAR_SEC = 0.4;
+const VERTICAL_CLEAR_GROW_YD = 0.05;
+const VERTICAL_MIN_SPEED = 6;
+const PASSING_REL_SPEED = 3.5;
+function passingUnderneath(world,e,idx){
+if(!e.onRoute || e.nearestDefenderIdx < 0 || e.sep > 4)return false;
+observe(world,world.qb.idx,idx,OBS);
+if(OBS.vx < VERTICAL_MIN_SPEED || Math.abs(OBS.vy)> 0.6 * OBS.vx)return false;
+seeDefender(world,e.nearestDefenderIdx,KEY);
+return KEY.x < OBS.x + OBS.vx * OBS.age + 1 && OBS.vx - KEY.vx > PASSING_REL_SPEED;
+}
+function middleReadClosed(q){
+if(typeof q.safeties === 'number')return q.safeties === 1;
+return !!q.presnap && q.presnap.deep === 1;
+}
+function routeClimbsAfterBreak(world,idx){
+const wps = routeWaypoints(world,idx,qbRouteAlt(world,idx));
+if(!wps || wps.length === 0)return false;
+const p = world.players[idx];
+const b = wps[wps.length - 1];
+const ax = wps.length > 1 ? wps[wps.length - 2].x : num(p.homeX,p.x);
+const ay = wps.length > 1 ? wps[wps.length - 2].y : num(p.homeY,p.y);
+const dx = b.x - ax;
+const dy = b.y - ay;
+const len = Math.sqrt(dx * dx + dy * dy);
+return len > 0.5 && dx / len > CLIMB_MIN_FRAC;
 }
 function workRead(world){
 const q = world.qb;
@@ -16539,6 +17025,10 @@ const plan = planOf(world);
 const idx = q.readTarget;
 const k = q.order[q.orderPos];
 const entry = prog[k];
+if(!entry){
+q.readTarget = -1;
+return;
+}
 const cm = clockMulOf(q);
 if(q.keyPhase === 1 && q.keyIdx >= 0){
 seeDefender(world,q.keyIdx,KEY);
@@ -16552,11 +17042,14 @@ if(((world.tick - q.readReadyTick)& 1)=== 1)return;
 OPTS.windup = -1;
 OPTS.hurry = hurryOf(q);
 const e = evaluateTarget(world,idx,EV,OPTS);
+q.winX = q.sawStem && !e.preBreak ? r2(e.catchX): null;
+q.winY = q.sawStem && !e.preBreak ? r2(e.catchY): null;
 const dwell =(world.tick - q.readReadyTick)* DT;
 const kindMul = entry.kind === 'alert' ? 0.6 : entry.kind === 'checkdown' ? 0.7 : 1;
 const slowRead = 1 - clamp01(num(p.d.optionReadSkill,0.5));
-const need = p.d.readTime * kindMul * cm *(q.cycle >= 1 ? 0.7 : 1)*(1 + SLOW_READER_DWELL * slowRead * Math.sqrt(slowRead));
+const need = q.glance ? 0 : p.d.readTime * kindMul * cm *(q.cycle >= 1 ? 0.7 : 1)*(1 + SLOW_READER_DWELL * slowRead * Math.sqrt(slowRead));
 if(!e.preBreak && q.postBreakTick < 0)q.postBreakTick = world.tick;
+if(e.preBreak)q.sawStem = true;
 if(q.keyPhase === 0 && e.windowOpen !== q.winOpen){
 q.winOpen = e.windowOpen;
 emit(world,e.windowOpen ? 'window_open' : 'window_closed',{
@@ -16580,13 +17073,38 @@ const hi = e.catchX >= e2.catchX ? e : e2;
 const lo = hi === e ? e2 : e;
 const dHi = Math.hypot(KEY.x + KEY.vx * 0.5 - hi.catchX,KEY.y + KEY.vy * 0.5 - hi.catchY);
 const dLo = Math.hypot(KEY.x + KEY.vx * 0.5 - lo.catchX,KEY.y + KEY.vy * 0.5 - lo.catchY);
-const sinks = dHi < dLo;
+let sinks = dHi < dLo;
+let rule = 'distance';
+const dHiNow = Math.hypot(KEY.x - hi.catchX,KEY.y - hi.catchY);
+const dLoNow = Math.hypot(KEY.x - lo.catchX,KEY.y - lo.catchY);
+if(HIGH_LOW_NEEDS_CONFLICT && !inConflict(KEY.x,KEY.y,hi,lo)){
+sinks = true;
+rule = 'no_conflict';
+}else if(HIGH_LOW_BY_FEET){
+const ksp = Math.sqrt(KEY.vx * KEY.vx + KEY.vy * KEY.vy);
+const hx = hi.catchX - KEY.x;
+const hy = hi.catchY - KEY.y;
+const lx = lo.catchX - KEY.x;
+const ly = lo.catchY - KEY.y;
+const hl = Math.sqrt(hx * hx + hy * hy)|| 1;
+const ll = Math.sqrt(lx * lx + ly * ly)|| 1;
+const cHi =(KEY.vx * hx + KEY.vy * hy)/ hl;
+const cLo =(KEY.vx * lx + KEY.vy * ly)/ ll;
+if(ksp > HIGH_LOW_DECLARED_SPEED && Math.abs(cHi - cLo)> HIGH_LOW_CLOSING_MARGIN){
+sinks = cHi > cLo;
+rule = 'feet';
+}else if(dwell < need + HIGH_LOW_HOLD_SEC){
+return;
+}
+}
 const pick = sinks ? lo : hi;
 emit(world,'read_progress',{
 actor: p,
 target: world.players[pick.receiverIdx],
-text: `High-low on ${defLabel(kd)}: he ${sinks ? 'sinks under the deeper route' : 'squats on the short route'} (${r1(dHi)} yd from the high, ${r1(dLo)} yd from the low) -> ${p.id} takes ${world.players[pick.receiverIdx].id} ${sinks ? 'low' : 'high'}.`,
-data:{key: kd.id,sinks,distHigh: r2(dHi),distLow: r2(dLo),high: world.players[hi.receiverIdx].id,low: world.players[lo.receiverIdx].id,pick: world.players[pick.receiverIdx].id},
+text: rule === 'no_conflict'
+? `High-low on ${defLabel(kd)}: he is out of it (${r1(dHiNow)} yd from the high, ${r1(dLoNow)} yd from the low - not between the two routes), so nobody is sitting on the short route -> ${p.id} takes ${world.players[pick.receiverIdx].id} low.`
+: `High-low on ${defLabel(kd)}: he ${sinks ? 'sinks under the deeper route' : 'squats on the short route'} (${rule === 'feet' ? 'his feet are taking him to the ' +(sinks ? 'high' : 'low')+ ' route; ' : 'he has not declared, so by where he stands: '}${r1(dHi)} yd from the high, ${r1(dLo)} yd from the low) -> ${p.id} takes ${world.players[pick.receiverIdx].id} ${sinks ? 'low' : 'high'}.`,
+data:{key: kd.id,sinks,rule,nowHigh: r2(dHiNow),nowLow: r2(dLoNow),distHigh: r2(dHi),distLow: r2(dLo),high: world.players[hi.receiverIdx].id,low: world.players[lo.receiverIdx].id,pick: world.players[pick.receiverIdx].id},
 });
 if(pick !== e){
 closeRead(world,'key',e);
@@ -16623,9 +17141,15 @@ startEyeMove(world,OBS.x,OBS.y,cm);
 return;
 }
 let ok = e.windowOpen;
+if(CONFIRM_WINDOW){
+const prevTick = q.openTick;
+q.openTick = ok ? world.tick : -9;
+if(ok && !(e.anticipation && e.preBreak)&& world.tick - prevTick > 2)return;
+}
 if(ok && entry.kind === 'alert')ok = e.projSep >= 1.3 * e.needSep && e.intRisk <= 0.8 * e.maxInt;
 if(ok){
 if(!feetReady(world))return;
+if(RUB_TIMING && entry.rubWith && rubPending(world,entry,idx))return;
 if(shouldDefer(world,e)){
 if(e.score > q.fallbackScore){
 q.fallbackK = k;
@@ -16640,9 +17164,35 @@ return;
 }
 const tSnap = sinceSnap(world);
 if(entry.minTime > 0 && tSnap < entry.minTime)return;
-const blockedNow = laneDecisive(e)|| e.reasons.indexOf('not_released')>= 0;
+const notReleased = e.reasons.indexOf('not_released')>= 0;
+if(HOLD_FIRST_READ && entry.kind === 'read' && q.cycle < 1 && !notReleased && isFirstRead(q)&& q.felt.level < HOLD_MAX_FELT && tSnap < q.clock - HOLD_CLOCK_RESERVE_SEC
+&& !routeClimbsAfterBreak(world,idx)&& middleReadClosed(q)&& holdsPrimary(world)){
+if(e.preBreak){
+const settledLane = !!e.laneBlocked && e.laneBlockerSpeed < LANE_SETTLED_SPEED;
+if(e.breakIn <= FIRST_READ_PATIENCE_SEC && dwell < HOLD_MAX_DWELL_SEC && !settledLane && !sittingOnSpot(world,e)){
+if(moneyDown(world)&& q.orderPos + 1 < q.order.length && prog[q.order[q.orderPos + 1]].kind === 'read'){
+const e2 = evaluateTarget(world,entryTarget(world,q.order[q.orderPos + 1]),EV2,OPTS);
+if(e2.windowOpen && e2.sticks >= 1){
+leaveRead(world,e,'reject',`${recvLabel(world,idx,k)} has not broken yet and the next read is open for the first down`);
+return;
+}
+}
+return;
+}
+}else if(q.sawStem && q.postBreakTick >= 0 &&(world.tick - q.postBreakTick)* DT < POST_BREAK_BEAT_SEC && dwell < HOLD_MAX_DWELL_SEC + POST_BREAK_BEAT_SEC){
+return;
+}
+}
+if(VERTICAL_CLEAR_BEAT && entry.kind === 'read' && !e.preBreak && !notReleased && q.cycle < 1 && q.felt.level < HOLD_MAX_FELT
+&& tSnap < q.clock - HOLD_CLOCK_RESERVE_SEC && passingUnderneath(world,e,idx)){
+const growing = q.clearTick < 0 || e.projSep > q.clearProj + VERTICAL_CLEAR_GROW_YD;
+if(q.clearTick < 0)q.clearTick = world.tick;
+q.clearProj = e.projSep;
+if(growing &&(world.tick - q.clearTick)* DT < VERTICAL_CLEAR_SEC)return;
+}
+const blockedNow = laneDecisive(e)|| notReleased;
 if(entry.kind !== 'alert' && e.preBreak && !blockedNow){
-const first = q.reads.length <= 1 ||(q.reads.length === 2 && q.reads[0].kind === 'alert');
+const first = isFirstRead(q);
 const patience =(first ? FIRST_READ_PATIENCE_SEC : 0.5)*(q.cycle >= 1 ? 0.5 : 1);
 const maxDwell = first ? 2.3 : 1.7;
 if(e.breakIn <= patience +(e.anticipationLead > 0 ? e.anticipationLead : 0)&& dwell < maxDwell && e.geomOpen)return;
@@ -16656,8 +17206,66 @@ why = `Alert ${recvLabel(world,idx,k)} is not clean enough for the shot (${r1(e.
 }
 leaveRead(world,e,laneDecisive(e)? 'lane' : 'reject',why);
 }
+const HIGH_LOW_BY_FEET = true;
+const HIGH_LOW_NEEDS_CONFLICT = true;
+const HIGH_LOW_CONFLICT_YD = 6;
+const HIGH_LOW_RANGE_YD = 12;
+const HIGH_LOW_OVER_TOP_YD = 3;
+const HIGH_LOW_CLOSING_MARGIN = 0.6;
+const HIGH_LOW_DECLARED_SPEED = 1.5;
+const HIGH_LOW_HOLD_SEC = 0.35;
 const HOT_RECOG_SHARE = 0.55;
 const HOT_EYE_SHARE = 0.4;
+const HOT_NEEDS_EYES = true;
+const HOT_EYES_SPEED = 3;
+const HOT_BREAKLESS_ON_STEM = true;
+const HOT_LANDMARK_YD = 2;
+function onBreaklessStem(world,idx,k){
+const wps = routeWaypoints(world,idx,qbRouteAlt(world,idx));
+if(!wps || wps.length === 0)return false;
+const r = world.players[idx];
+let ax = num(r.homeX,r.x);
+let ay = num(r.homeY,r.y);
+let prev = null;
+for(let i = 0;i < wps.length;i++){
+const dx = wps[i].x - ax;
+const dy = wps[i].y - ay;
+if(dx * dx + dy * dy > 0.25){
+const a = Math.atan2(dy,dx);
+if(prev !== null){
+let d = a - prev;
+while(d > Math.PI)d -= 2 * Math.PI;
+while(d < -Math.PI)d += 2 * Math.PI;
+if(Math.abs(d)>= BREAK_MIN_TURN)return false;
+}
+prev = a;
+}
+ax = wps[i].x;
+ay = wps[i].y;
+}
+const entry = k >= 0 ? progOf(world)[k]: null;
+if(entry && entry.minTime > 0 && sinceSnap(world)>= entry.minTime)return false;
+observe(world,world.qb.idx,idx,OBS2);
+const last = wps[wps.length - 1];
+const dx = last.x -(OBS2.x + OBS2.vx * OBS2.age);
+const dy = last.y -(OBS2.y + OBS2.vy * OBS2.age);
+return dx * dx + dy * dy > HOT_LANDMARK_YD * HOT_LANDMARK_YD;
+}
+function backTurned(world,idx,preBreak){
+const q = world.qb;
+const p = world.players[q.idx];
+observe(world,q.idx,idx,OBS2);
+const rx = OBS2.x + OBS2.vx * OBS2.age;
+const ry = OBS2.y + OBS2.vy * OBS2.age;
+const rel = HOT_BREAKLESS_ON_STEM ? p.d.releaseTime : 0;
+if(rx + OBS2.vx * rel < world.losX + BACKFIELD_LOOK_DX)return false;
+const sp = Math.sqrt(OBS2.vx * OBS2.vx + OBS2.vy * OBS2.vy);
+if(sp < HOT_EYES_SPEED)return false;
+const dx = p.x - rx;
+const dy = p.y - ry;
+const d = Math.sqrt(dx * dx + dy * dy)|| 1;
+return(OBS2.vx * dx + OBS2.vy * dy)/(sp * d)< Math.cos(preBreak ? DEFAULT_FOV_HALF_ANGLE : LOOK_BACK_HALF_ANGLE);
+}
 function tryHot(world){
 const q = world.qb;
 const p = world.players[q.idx];
@@ -16678,7 +17286,7 @@ OPTS.hurry = Math.max(0.4,hurryOf(q));
 let best = -1;
 let bestK = -1;
 let bestScore = -9;
-for(let pass = 0;pass < 3 && best < 0;pass++){
+for(let pass = moneyDown(world)? 2 : 0;pass < 3 && best < 0;pass++){
 for(let j = 0;j <(pass < 2 ? prog.length : world.eligible.length);j++){
 let idx;
 let k = -1;
@@ -16693,6 +17301,7 @@ for(let m = 0;m < prog.length;m++)if(entryTarget(world,m)=== idx)k = m;
 if(idx < 0)continue;
 const e = evaluateTarget(world,idx,EV2,OPTS);
 if(e.dist > 22 || !e.released || e.laneBlocked)continue;
+if(HOT_NEEDS_EYES &&(k < 0 ||(prog[k].kind !== 'hot' && prog[k].kind !== 'checkdown'))&& backTurned(world,idx,e.preBreak ||(HOT_BREAKLESS_ON_STEM && onBreaklessStem(world,idx,k))))continue;
 if(e.intRisk > HOT_RISK_MUL * TH.maxInt || e.compProb < TH.needComp - 0.15 || e.projSep < 0.5 * TH.needSep)continue;
 if(e.score > bestScore){
 bestScore = e.score;
@@ -16872,7 +17481,7 @@ OPTS.hurry = Math.max(0.3,hurryOf(q));
 let best = -1;
 let bestK = -1;
 let bestScore = -9;
-for(let pass = 0;pass < 2 && best < 0;pass++){
+for(let pass = moneyDown(world)? 1 : 0;pass < 2 && best < 0;pass++){
 for(let j = 0;j <(pass === 0 ? prog.length : world.eligible.length);j++){
 let idx;
 let k = -1;
@@ -17069,7 +17678,8 @@ OPTS.hurry = 0;
 const e = evaluateTarget(world,q.targetIdx,EV,OPTS);
 const jumped = e.laneBlocked && e.laneDefenderIdx >= 0;
 const floated = !jumped && e.clearDist > 0;
-if(e.intRisk > riskMul * e.maxInt){
+const collapsed = PUMP_ON_COLLAPSE && !e.windowOpen && q.lastEval && q.lastEval.how === 'outlet' && e.compProb < num(q.lastEval.compProb,0)- PUMP_COMP_DROP;
+if(e.intRisk > riskMul * e.maxInt || collapsed){
 q.aborts++;
 q.committed = false;
 q.windup = 0;
@@ -17088,7 +17698,9 @@ text: jumped
 : `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world,e.receiverIdx,k)}.`
 : floated
 ? `${p.id} pulls the ball down: a defender has stepped into the lane to ${recvLabel(world,e.receiverIdx,k)} and the ball over him would hang too long.`
-: `${p.id} pulls the ball down: the throw to ${recvLabel(world,e.receiverIdx,k)} is being driven on (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%).`,
+: e.intRisk > riskMul * e.maxInt
+? `${p.id} pulls the ball down: the throw to ${recvLabel(world,e.receiverIdx,k)} is being driven on (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%).`
+: `${p.id} pulls the ball down: the window for ${recvLabel(world,e.receiverIdx,k)} has closed during his motion (he now puts it at ${pct(e.compProb)} to complete, ${pct(e.intRisk)} interception risk).`,
 data: evalData(world,e),
 });
 q.reads.push({id: q.readId,k,kind: 'pump',route: routeLabel(world,e.receiverIdx,k),start: r2(t),end: null,dwell: 0,outcome: null,key: null});
@@ -17230,7 +17842,7 @@ return out;
 }
 };
 // ---- [30] src/sim/matchRules.js ----
-__gl_defs[30]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BANJO_WINDOW_SEC:()=>BANJO_WINDOW_SEC,BLOWN_CALL_SEC:()=>BLOWN_CALL_SEC,DEFAULT_CARRY_DEPTH:()=>DEFAULT_CARRY_DEPTH,DEFAULT_UNDER_DEPTH:()=>DEFAULT_UNDER_DEPTH,MATCH_RECOG_FRAC:()=>MATCH_RECOG_FRAC,POACH_DEPTH_FRAC:()=>POACH_DEPTH_FRAC,WALL_RELEASE_YD:()=>WALL_RELEASE_YD,WHEEL_INSIDE_YD:()=>WHEEL_INSIDE_YD,classifyRelease:()=>classifyRelease,describeMatch:()=>describeMatch,hasPassed:()=>hasPassed,init:()=>init,isBlindTo:()=>isBlindTo,markPassed:()=>markPassed,matchRecognitionTicks:()=>matchRecognitionTicks,matchState:()=>matchState,receiverNumbers:()=>receiverNumbers,resolve:()=>resolve,setBlind:()=>setBlind});__gl_require(0);__gl_require(2);__gl_require(19);__gl_require(21);__gl_require(17);__gl_require(13);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m13=__gl_peek(13),__gl_m17=__gl_peek(17),__gl_m19=__gl_peek(19),__gl_m21=__gl_peek(21);const DT=__gl_m0.DT,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,rngNext=__gl_m2.rngNext,observe=__gl_m19.observe,emit=__gl_m21.emit,matchRuleSpec=__gl_m17.matchRuleSpec,analyseOffense=__gl_m13.analyseOffense;
+__gl_defs[30]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{ABSENT_KEEPS_READING:()=>ABSENT_KEEPS_READING,BANJO_WINDOW_SEC:()=>BANJO_WINDOW_SEC,BLOWN_CALL_SEC:()=>BLOWN_CALL_SEC,CROSSER_MAX_DEPTH:()=>CROSSER_MAX_DEPTH,CROSSER_MIN_SPEED:()=>CROSSER_MIN_SPEED,CROSSER_REACH_YD:()=>CROSSER_REACH_YD,DEFAULT_CARRY_DEPTH:()=>DEFAULT_CARRY_DEPTH,DEFAULT_UNDER_DEPTH:()=>DEFAULT_UNDER_DEPTH,MATCH_RECOG_FRAC:()=>MATCH_RECOG_FRAC,POACH_DEPTH_FRAC:()=>POACH_DEPTH_FRAC,WALL_RELEASE_YD:()=>WALL_RELEASE_YD,WHEEL_INSIDE_YD:()=>WHEEL_INSIDE_YD,classifyRelease:()=>classifyRelease,describeMatch:()=>describeMatch,hasPassed:()=>hasPassed,init:()=>init,isBlindTo:()=>isBlindTo,markPassed:()=>markPassed,matchRecognitionTicks:()=>matchRecognitionTicks,matchState:()=>matchState,receiverNumbers:()=>receiverNumbers,resolve:()=>resolve,setBlind:()=>setBlind});__gl_require(0);__gl_require(2);__gl_require(19);__gl_require(21);__gl_require(17);__gl_require(13);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m13=__gl_peek(13),__gl_m17=__gl_peek(17),__gl_m19=__gl_peek(19),__gl_m21=__gl_peek(21);const DT=__gl_m0.DT,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,rngNext=__gl_m2.rngNext,observe=__gl_m19.observe,emit=__gl_m21.emit,matchRuleSpec=__gl_m17.matchRuleSpec,analyseOffense=__gl_m13.analyseOffense;
 const DEFAULT_CARRY_DEPTH = 8;
 const DEFAULT_UNDER_DEPTH = 5;
 const MATCH_RECOG_FRAC = 0.7;
@@ -17306,6 +17918,9 @@ rule: a.rule,side,sgn: side === 'L' ? 1 : -1,
 k1: mine.length > 0 ? mine[0]: -1,
 k2: mine.length > 1 ? mine[1]: -1,
 k3: mine.length > 2 ? mine[2]: back,
+o1: nums[other].length > 0 ? nums[other][0]: -1,
+o2: nums[other].length > 1 ? nums[other][1]: -1,
+o3: nums[other].length > 2 ? nums[other][2]: -1,
 x3: a.rule === 'q_safety' && a.call === 'solo' && nums[other].length > 2 ? nums[other][2]: -1,
 bunch: !!(nums.bunch[side]|| nums.stack[side]),
 mode: 'zone',targetIdx: -1,trigger: null,role: null,
@@ -17313,7 +17928,7 @@ fired: false,firedTick: -1,converted: false,
 cand: -1,candTick: -1,cand2: -1,cand2Tick: -1,
 swapped: false,carryTo: 0,passTo: null,passed: false,look: -1,
 callRecv: -1,callTick: -1,callWhen: null,callFrom: -1,
-seenTicks: 0,last: 'undeclared',
+seenTicks: 0,last: 'undeclared',crossIdx: -1,crossTick: -1,
 };
 }
 function ensure(world,p,a,numsIn){
@@ -17399,6 +18014,9 @@ if(idx < 0)return 'nobody';
 if(idx === m.k1)return '#1';
 if(idx === m.k2)return '#2';
 if(idx === m.k3 || idx === m.x3)return '#3';
+if(idx === m.o1)return 'far-side #1';
+if(idx === m.o2)return 'far-side #2';
+if(idx === m.o3)return 'far-side #3';
 return 'the receiver';
 }
 function recvText(world,m,idx){
@@ -17612,6 +18230,30 @@ function fullMatch(t,rel){
 if(t.when === 'vertical')return rel.depth >= Math.max(1.5,num(t.depth,0));
 return true;
 }
+const ABSENT_KEEPS_READING = true;
+function readsKey3(trig){
+for(let k = 0;k < trig.length;k++)if(trig[k].key === '#3')return true;
+return false;
+}
+const CROSSER_MAX_DEPTH = 8;
+const CROSSER_MIN_SPEED = 2.5;
+const CROSSER_REACH_YD = 9;
+const OBSC ={x: 0,y: 0,vx: 0,vy: 0,age: 0,ticks: 0};
+function crosserComing(world,p,m,exceptIdx){
+for(let i = 0;i < OFFENSE_COUNT;i++){
+if(i === exceptIdx)continue;
+const r = world.players[i];
+if(r.pos !== 'WR' && r.pos !== 'TE' && r.pos !== 'RB' && r.pos !== 'FB')continue;
+observe(world,p.idx,i,OBSC);
+const depth = OBSC.x + OBSC.vx * OBSC.age - world.losX;
+if(depth < 0.5 || depth > CROSSER_MAX_DEPTH)continue;
+if(OBSC.vy * m.sgn < CROSSER_MIN_SPEED || Math.abs(OBSC.vy)< Math.abs(OBSC.vx))continue;
+const off =(OBSC.y + OBSC.vy * OBSC.age - world.ballY)* m.sgn;
+if(off > -CROSSER_REACH_YD && off < 4)return i;
+}
+return -1;
+}
+const FIRST_CROSSER ={when: 'cross',key: 'any',then: 'man',doc: 'No #2: the first crosser into the hook is his man.'};
 function evalTriggers(world,p,m,spec){
 const tick = world.tick;
 const trig = spec.triggers;
@@ -17637,11 +18279,32 @@ m.trigger = 'absent';
 m.mode = 'zone';
 return;
 }
+if(ABSENT_KEEPS_READING && m.k3 >= 0 && readsKey3(trig)){
+m.mode = 'zone';
+m.trigger = 'absent';
+const cx = crosserComing(world,p,m,-1);
+if(cx !== m.crossIdx){
+m.crossIdx = cx;
+m.crossTick = tick;
+}
+if(cx >= 0 && tick - m.crossTick >= matchRecognitionTicks(p)){
+m.candTick = m.crossTick;
+observe(world,p.idx,cx,OBSC);
+fire(world,p,m,spec,FIRST_CROSSER,cx,OBSC.x - world.losX,false);
+return;
+}
+break;
+}
 fire(world,p,m,spec,t,-1,0,true);
 return;
 }
 if(idx < 0 || isBlindTo(p,idx,tick))continue;
 readRelease(world,p.idx,idx,spec.carryDepth,spec.underDepth,REL);
+if(ABSENT_KEEPS_READING && t.key === '#3' && t.when === 'out' && m.k2 < 0 && m.k3 >= 0 && REL.cls !== 'absent' && REL.cls !== 'undeclared'){
+const lateral = Math.abs(REL.vy)> Math.abs(REL.vx);
+REL.cls = lateral && REL.vy * m.sgn > 0 &&(REL.y - world.ballY)* m.sgn > -1 ? 'out' : REL.cls === 'out' ? 'cross' : REL.cls;
+if(REL.cls === 'out' && crosserComing(world,p,m,idx)>= 0)continue;
+}
 if(!preMatch(t,REL))continue;
 cand = k;
 candKey = idx;
@@ -17901,7 +18564,7 @@ default: return `${p.id} (${label}) is playing his zone${m.trigger ? ` after rea
 }
 };
 // ---- [31] src/sim/coverageBrain.js ----
-__gl_defs[31]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BREAK_RANGE:()=>BREAK_RANGE,CUT_ANGLE_DEG:()=>CUT_ANGLE_DEG,DEEP_CARRY_MIN_DEPTH:()=>DEEP_CARRY_MIN_DEPTH,DEEP_CARRY_YD:()=>DEEP_CARRY_YD,DEEP_INCOMING_VY:()=>DEEP_INCOMING_VY,FEEL_BASE:()=>FEEL_BASE,FEEL_PER_AWR:()=>FEEL_PER_AWR,HANDS_CUE_RANGE:()=>HANDS_CUE_RANGE,HANDS_CUE_SEC:()=>HANDS_CUE_SEC,LEVERAGE_YD:()=>LEVERAGE_YD,MAN_RECOG_FRAC:()=>MAN_RECOG_FRAC,MAN_TRAIL_DEPTH:()=>MAN_TRAIL_DEPTH,RALLY_CUSHION_FRAC:()=>RALLY_CUSHION_FRAC,RALLY_CUSHION_MAX:()=>RALLY_CUSHION_MAX,RALLY_MIN_UNDER:()=>RALLY_MIN_UNDER,SIM_SHOW_SEC:()=>SIM_SHOW_SEC,TRAIL_UNDER:()=>TRAIL_UNDER,ZONE_BLOWN_SEC:()=>ZONE_BLOWN_SEC,ZONE_READ_FRAC:()=>ZONE_READ_FRAC,coverageTargetIdx:()=>coverageTargetIdx,currentResponsibility:()=>currentResponsibility,describeDefender:()=>describeDefender,init:()=>init,isCoverageDefender:()=>isCoverageDefender,threatsInZone:()=>threatsInZone,trueSeparation:()=>trueSeparation,update:()=>update});__gl_require(0);__gl_require(2);__gl_require(17);__gl_require(15);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(25);__gl_require(30);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m15=__gl_peek(15),__gl_m17=__gl_peek(17),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m25=__gl_peek(25),__gl_m30=__gl_peek(30);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,rngNext=__gl_m2.rngNext,isRusher=__gl_m17.isRusher,zoneBounds=__gl_m15.zoneBounds,zoneContains=__gl_m15.zoneContains,zoneFamily=__gl_m15.zoneFamily,zoneGeometry=__gl_m15.zoneGeometry,zoneLabel=__gl_m15.zoneLabel,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,timeToReach=__gl_m20.timeToReach,arriveSpeed=__gl_m20.arriveSpeed,observe=__gl_m19.observe,ballObservation=__gl_m19.ballObservation,releasePerceived=__gl_m19.releasePerceived,inVisionCone=__gl_m19.inVisionCone,gazeAngle=__gl_m19.gazeAngle,reactionTicks=__gl_m19.reactionTicks,observeFlags=__gl_m19.observeFlags,FLAG_WINDUP=__gl_m19.FLAG_WINDUP,FLAG_TRACKING=__gl_m19.FLAG_TRACKING,DEFAULT_FOV_HALF_ANGLE=__gl_m19.DEFAULT_FOV_HALF_ANGLE,emit=__gl_m21.emit,predictLanding=__gl_m25.predictLanding,resolveMatch=__gl_m30.resolve,isBlindTo=__gl_m30.isBlindTo,setBlind=__gl_m30.setBlind,markPassed=__gl_m30.markPassed,hasPassed=__gl_m30.hasPassed,describeMatch=__gl_m30.describeMatch;
+__gl_defs[31]=function(__gl_exports,__gl_require,__gl_peek){"use strict";__gl_def(__gl_exports,{BREAK_RANGE:()=>BREAK_RANGE,CUT_ANGLE_DEG:()=>CUT_ANGLE_DEG,DEEP_CARRY_MIN_DEPTH:()=>DEEP_CARRY_MIN_DEPTH,DEEP_CARRY_YD:()=>DEEP_CARRY_YD,DEEP_INCOMING_VY:()=>DEEP_INCOMING_VY,FEEL_BASE:()=>FEEL_BASE,FEEL_PER_AWR:()=>FEEL_PER_AWR,FLAT_TRIGGER_MAX_SEC:()=>FLAT_TRIGGER_MAX_SEC,FLAT_TRIGGER_SKILL0:()=>FLAT_TRIGGER_SKILL0,HANDS_CUE_RANGE:()=>HANDS_CUE_RANGE,HANDS_CUE_SEC:()=>HANDS_CUE_SEC,LEVERAGE_YD:()=>LEVERAGE_YD,MAN_RECOG_FRAC:()=>MAN_RECOG_FRAC,MAN_TRAIL_DEPTH:()=>MAN_TRAIL_DEPTH,RALLY_CUSHION_FRAC:()=>RALLY_CUSHION_FRAC,RALLY_CUSHION_MAX:()=>RALLY_CUSHION_MAX,RALLY_MAN_LATE_SEC:()=>RALLY_MAN_LATE_SEC,RALLY_MAN_MAX_SEC:()=>RALLY_MAN_MAX_SEC,RALLY_MAN_MIN_SPEED:()=>RALLY_MAN_MIN_SPEED,RALLY_MAN_NEAR_YD:()=>RALLY_MAN_NEAR_YD,RALLY_MIN_UNDER:()=>RALLY_MIN_UNDER,RALLY_TO_MAN:()=>RALLY_TO_MAN,SIM_SHOW_SEC:()=>SIM_SHOW_SEC,TRAIL_UNDER:()=>TRAIL_UNDER,ZONE_BLOWN_SEC:()=>ZONE_BLOWN_SEC,ZONE_READ_FRAC:()=>ZONE_READ_FRAC,coverageTargetIdx:()=>coverageTargetIdx,currentResponsibility:()=>currentResponsibility,describeDefender:()=>describeDefender,flatTriggerSec:()=>flatTriggerSec,init:()=>init,isCoverageDefender:()=>isCoverageDefender,threatsInZone:()=>threatsInZone,trueSeparation:()=>trueSeparation,update:()=>update});__gl_require(0);__gl_require(2);__gl_require(17);__gl_require(15);__gl_require(20);__gl_require(19);__gl_require(21);__gl_require(25);__gl_require(30);var __gl_m0=__gl_peek(0),__gl_m2=__gl_peek(2),__gl_m15=__gl_peek(15),__gl_m17=__gl_peek(17),__gl_m19=__gl_peek(19),__gl_m20=__gl_peek(20),__gl_m21=__gl_peek(21),__gl_m25=__gl_peek(25),__gl_m30=__gl_peek(30);const DT=__gl_m0.DT,FIELD=__gl_m0.FIELD,OFFENSE_COUNT=__gl_m0.OFFENSE_COUNT,rngNext=__gl_m2.rngNext,isRusher=__gl_m17.isRusher,zoneBounds=__gl_m15.zoneBounds,zoneContains=__gl_m15.zoneContains,zoneFamily=__gl_m15.zoneFamily,zoneGeometry=__gl_m15.zoneGeometry,zoneLabel=__gl_m15.zoneLabel,setIntent=__gl_m20.setIntent,arriveIntent=__gl_m20.arriveIntent,stopIntent=__gl_m20.stopIntent,timeToReach=__gl_m20.timeToReach,arriveSpeed=__gl_m20.arriveSpeed,observe=__gl_m19.observe,ballObservation=__gl_m19.ballObservation,releasePerceived=__gl_m19.releasePerceived,inVisionCone=__gl_m19.inVisionCone,gazeAngle=__gl_m19.gazeAngle,reactionTicks=__gl_m19.reactionTicks,observeFlags=__gl_m19.observeFlags,FLAG_WINDUP=__gl_m19.FLAG_WINDUP,FLAG_TRACKING=__gl_m19.FLAG_TRACKING,DEFAULT_FOV_HALF_ANGLE=__gl_m19.DEFAULT_FOV_HALF_ANGLE,emit=__gl_m21.emit,predictLanding=__gl_m25.predictLanding,resolveMatch=__gl_m30.resolve,isBlindTo=__gl_m30.isBlindTo,setBlind=__gl_m30.setBlind,markPassed=__gl_m30.markPassed,hasPassed=__gl_m30.hasPassed,describeMatch=__gl_m30.describeMatch;
 const BREAK_RANGE = 18;
 const MAN_TRAIL_DEPTH = 1.0;
 const TRAIL_UNDER = 1.0;
@@ -17944,6 +18607,11 @@ const PLANT_MIN_SPEED = 2.5;
 const PLANT_COS = -0.26;
 const ANTICIPATE_BASE = 0.2;
 const ANTICIPATE_SKILL = 0.7;
+const FLAT_TRIGGER_MAX_SEC = 1.3;
+const FLAT_TRIGGER_SKILL0 = 0.5;
+function flatTriggerSec(zoneSkill){
+return FLAT_TRIGGER_MAX_SEC * clamp((zoneSkill - FLAT_TRIGGER_SKILL0)/(1 - FLAT_TRIGGER_SKILL0),0,1);
+}
 const EYES_ON_YD = 3;
 const EYE_READ_FROM = 0.6;
 const EYE_READ_RAMP = 0.6;
@@ -18307,7 +18975,9 @@ TG.prim = -1;
 TG.run = false;
 if(z.flat && deepK >= 0 && shK >= 0){
 const out = lmY >= ballY ? 1 : -1;
-if((TH.y[shK]- lmY)* out > 1.5 ||(TH.vy[shK]* out > 2.5 &&(TH.y[shK]- lmY)* out > -3))deepK = -1;
+const vOut = TH.vy[shK]* out;
+const off =(TH.y[shK]- lmY)* out;
+if(off > 1.5 ||(vOut > 2.5 && off > -3 - flatTriggerSec(zs)* vOut))deepK = -1;
 }
 if(deepK >= 0){
 const bx = TH.x[deepK];
@@ -18787,6 +19457,11 @@ arriveIntent(p,world.losX + depth,clamp(qy + BALL.vy * 0.25,1,FIELD.WIDTH - 1),p
 const RALLY_CUSHION_MAX = 4;
 const RALLY_CUSHION_FRAC = 0.2;
 const RALLY_MIN_UNDER = 2;
+const RALLY_TO_MAN = true;
+const RALLY_MAN_LATE_SEC = 0.3;
+const RALLY_MAN_MAX_SEC = 1.0;
+const RALLY_MAN_NEAR_YD = 4;
+const RALLY_MAN_MIN_SPEED = 3;
 function breakOnBall(world,p,cov,i){
 const tick = world.tick;
 if(!BALL.released || !releasePerceived(world,i))return false;
@@ -18900,9 +19575,44 @@ const ty = LAND.y - uy * 0.6;
 if(dist < 0.4)stopIntent(p,BALL.x,BALL.y);
 else arriveIntent(p,tx,ty,p.d.maxSpeed,'run',BALL.x,BALL.y);
 }else{
-setIntent(p,LAND.x +(dist > 1e-6 ?(lx / dist)* 0.5 : 0),LAND.y +(dist > 1e-6 ?(ly / dist)* 0.5 : 0),p.d.maxSpeed,'run',BALL.x,BALL.y);
+let tx = LAND.x +(dist > 1e-6 ?(lx / dist)* 0.5 : 0);
+let ty = LAND.y +(dist > 1e-6 ?(ly / dist)* 0.5 : 0);
+if(RALLY_TO_MAN && eta - rem > RALLY_MAN_LATE_SEC){
+const k = rallyReceiver(world,i,rem);
+if(k >= 0){
+observe(world,i,k,CUE);
+if(CUE.vx * CUE.vx + CUE.vy * CUE.vy > RALLY_MAN_MIN_SPEED * RALLY_MAN_MIN_SPEED){
+let late = clamp(eta - rem,0,RALLY_MAN_MAX_SEC);
+for(let n = 0;n < 2;n++){
+const qx = LAND.x + CUE.vx * late - p.x;
+const qy = LAND.y + CUE.vy * late - p.y;
+late = clamp(timeToReach(p,p.speed,Math.sqrt(qx * qx + qy * qy))- rem,0,RALLY_MAN_MAX_SEC);
+}
+tx = LAND.x + CUE.vx * late;
+ty = LAND.y + CUE.vy * late;
+}
+}
+}
+setIntent(p,tx,ty,p.d.maxSpeed,'run',BALL.x,BALL.y);
 }
 return true;
+}
+function rallyReceiver(world,i,rem){
+let best = -1;
+let bd2 = RALLY_MAN_NEAR_YD * RALLY_MAN_NEAR_YD;
+for(let r = 0;r < OFFENSE_COUNT;r++){
+const t = world.players[r];
+if(!t || t.pos === 'QB' || t.pos === 'OL')continue;
+observe(world,i,r,CUE);
+const px = CUE.x + CUE.vx *(CUE.age + rem)- LAND.x;
+const py = CUE.y + CUE.vy *(CUE.age + rem)- LAND.y;
+const d2 = px * px + py * py;
+if(d2 < bd2){
+bd2 = d2;
+best = r;
+}
+}
+return best;
 }
 function presnap(world){
 for(let i = OFFENSE_COUNT;i < world.players.length;i++){

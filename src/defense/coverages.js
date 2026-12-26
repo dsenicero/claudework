@@ -376,6 +376,9 @@ function matchRole(ctx, costKey, rule, side, zoneId, extra) {
   return p;
 }
 
+/** Base zone of the weak apex in the Quarters solo check (3x1, weak corner MEG): the weak hook, not a second man under #1. */
+export const SOLO_WEAK_APEX_ZONE = 'hook';
+
 function assignQuartersMatch(ctx) {
   const S = ctx.strong;
   const W = ctx.weak;
@@ -392,7 +395,10 @@ function assignQuartersMatch(ctx) {
   matchRole(ctx, 'deepHalf', 'q_safety', 'R', 'deep_quarter_3', { call: callOf('R') });
   matchRole(ctx, 'middle', 'q_hook', S, 'middle_hook', { call: callOf(S) });
   matchRole(ctx, 'apex', 'q_apex', S, zs('curl_flat', S), { call: callOf(S) });
-  matchRole(ctx, 'underWeak', 'q_apex', W, zs('curl_flat', W), { call: callOf(W) });
+  // Solo check (3x1): the weak corner is already locked on the single receiver, so a curl-flat drop under him would
+  // put two defenders on one route and nobody in the weak hook, where the back and the first crosser arrive. The
+  // weak apex with no #2 plays the weak HOOK ("final 3": the back or the first crosser); his rule set is unchanged.
+  matchRole(ctx, 'underWeak', 'q_apex', W, zs(trips ? SOLO_WEAK_APEX_ZONE : 'curl_flat', W), { call: callOf(W) });
   return extras(ctx, ['robber']);
 }
 
@@ -880,7 +886,7 @@ function buildRule(rule, P, technique) {
           trig('out', '#2', 'flat', { depth: P.carryDepth }, '#2 to the flat: take him (first to the flat is mine).'),
           trig('under', '#2', 'wall', { depth: P.carryDepth, passTo: 'q_hook' }, '#2 under: wall him, pass him to the hook defender, expand to the curl of #1.'),
           trig('out', '#3', 'flat', { depth: P.underDepth }, 'Back / #3 to the flat: expand and take him.'),
-          trig('absent', '#2', 'zone', {}, 'No #2: play curl-to-flat off #1.'),
+          trig('absent', '#2', 'zone', {}, 'No #2: play your zone - curl-to-flat off #1, or in the solo check (3x1, corner locked on #1) the weak hook: the back or the first crosser.'),
         ],
         passOff: [
           { give: '#2', to: 'q_safety', when: 'vertical', minDepth: P.carryTo, doc: 'Release #2 to the safety at the carry limit.' },

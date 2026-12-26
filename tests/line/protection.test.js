@@ -335,7 +335,10 @@ test('recognition: blocking awareness sets how fast a blocker takes a rusher who
   const looks = [
     withScheme('man', buildPlay({ defense: { coverageId: 'zone_blitz' } })),
     withScheme('max', buildPlay({ defense: { coverageId: 'cover0_blitz' } })),
-    withScheme('man', buildPlay({ defense: { coverageId: 'cover0' } })),
+    // (phase 5: against Cover 0 man protection now counts the walked-up Mike before the snap - depth-aware
+    // declaration, pinned in tests/regression/phase5-rush.test.js - so that look no longer has an uncounted rusher;
+    // a slide does: its zone blockers declare nobody and have to recognise the fifth man)
+    withScheme('slide_r', buildPlay({ defense: { coverageId: 'cover0' } })),
   ];
   const withBwr = (base, bwr) => playWith(base, (p) => setAttrs(p.offense.players.filter((x) => x.pos === 'OL' || x.id === 'RB'), { bwr }));
   let total = 0;

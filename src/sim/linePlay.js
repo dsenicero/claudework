@@ -192,6 +192,13 @@ const THREAT_OBS_TICKS = 10; // the protection reads who is coming from the pict
 const SLIDE_BACK_YD = 3.4; // an uncovered slide blocker comes back for a rusher at most this far behind his gap (yd) ...
 const SLIDE_BACK_COST = 2.5; // ... as a worse fit than anything in front of him
 const SWAP_FIT_MAX = 9; // a lineman takes over the back's rusher only when his own cost for that man is below this
+const DECLARE_BY_DEPTH = true; // the protection count ranks box defenders by depth as well as lateral offset
+const DECLARE_DEPTH_W = 0.5; // a yard of depth off the ball counts as this much lateral offset in that ranking
+/** Phase 5 final: for DL_DECLARE_TICKS (1.0 s) a down lineman stays a counted rusher until he is seen dropping out (moving off the line faster than DROP_OUT_SPEED yd/s, or DROP_OUT_YD beyond a line alignment). */
+export const DL_STAYS_DECLARED = true;
+const DROP_OUT_SPEED = 1.5;
+const DROP_OUT_YD = 1.5;
+const DL_DECLARE_TICKS = 60;
 const DECLARE_TICKS = 36; // by 0.6 s a man on the line has shown whether he is rushing
 const GETOFF_FRAC = 0.8; // share of his reaction time a rusher needs to get off on the snap
 const LANE_DEPTH = 0.4; // rush-lane landmark this far behind the line (yd)
@@ -426,8 +433,11 @@ export function init(world) {
     }
   }
   const insideOut = (a, b) => Math.abs(a.y - cY) - Math.abs(b.y - cY) || a.idx - b.idx;
+  // Box defenders are counted nearest threat first (DECLARE_BY_DEPTH): a linebacker walked up to 2.5 yd is declared
+  // before a safety 7 yd deep who happens to stand closer to the centre line. Public pre-snap alignment only.
+  const threatOrder = (a, b) => declareDist(a.y - cY, a.x - world.losX) - declareDist(b.y - cY, b.x - world.losX) || a.idx - b.idx;
   downList.sort(insideOut);
-  boxList.sort(insideOut);
+  boxList.sort(DECLARE_BY_DEPTH ? threatOrder : insideOut);
 
   // --- blockers
   const backs = [];
@@ -503,11 +513,13 @@ export function init(world) {
     const lp = ol[j].brain.lp;
     if (lp.kind !== 'man' || lp.strict || lp.manIdx >= 0) continue;
     let pick = null;
-    let pd = 3.5;
+    let pd = DECLARE_BY_DEPTH ? Infinity : 3.5;
     for (let k = 0; k < boxList.length; k++) {
       const dfd = boxList[k];
       if (taken[dfd.idx] || (half && (dfd.y - cY) * dir > 0.5)) continue;
-      const dd = Math.abs(ol[j].homeY - dfd.y);
+      const lat = Math.abs(ol[j].homeY - dfd.y);
+      if (lat >= 3.5) continue;
+      const dd = DECLARE_BY_DEPTH ? declareDist(lat, dfd.x - world.losX) : lat;
       if (dd < pd) {
         pd = dd;
         pick = dfd;
@@ -554,6 +566,11 @@ export function init(world) {
     if (isRusher(r.assignment)) ensureRushLp(world, line, r);
   }
   return line;
+}
+
+/** How far a box defender is from being a blocker's problem at the snap: lateral offset plus a share of his depth. */
+function declareDist(lateral, depth) {
+  return Math.abs(lateral) + DECLARE_DEPTH_W * Math.max(0, depth);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -785,6 +802,13 @@ function markThreats(world, line) {
           // a man on the line counts until it is clear he is not coming: by DECLARE_TICKS a rusher has crossed the
           // line or is driving downhill; a defender who is still sitting there is covering somebody
           if (world.tick - world.snapTick < DECLARE_TICKS) th = dx <= DOWN_DEPTH + 0.6 ? 1 : 0;
+          // (phase 5 final) a down LINEMAN (end / tackle: his position is public) is a rusher until he is SEEN
+          // dropping out - backing off the line or already deep. Before this a lineman slow off the ball (Reaction
+          // 25: still in his stance at 0.6 s) stopped counting, his blocker's clock on him restarted when he did
+          // come, and the blocker was "not set" for a man he had been staring at since the snap: Reaction 25 gave
+          // 36 sacks and 249 pressures in 400 snaps against 9 and 88 at Reaction 50.
+          // (for DL_DECLARE_TICKS: a lineman still standing on the line 1 s after the snap is not rushing)
+          else if (DL_STAYS_DECLARED && (p.pos === 'DE' || p.pos === 'DT') && world.tick - world.snapTick < DL_DECLARE_TICKS) th = dy <= wide + 4 && OBS.vx < DROP_OUT_SPEED && dx <= DOWN_DEPTH + DROP_OUT_YD ? 1 : 0;
           else th = dy <= wide + 4 && (dx < 0.6 || (dx <= DOWN_DEPTH + 0.6 && OBS.vx < -1.5)) ? 1 : 0;
         }
         else if (dx < 0.8 && dy < wide + 1.5) th = 1;

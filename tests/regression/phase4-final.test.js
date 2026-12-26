@@ -194,7 +194,10 @@ test('play-by-play: an out-of-bounds or return-tackle spot is a yard line, never
     for (const coverageId of ['cover3', 'cover1', 'tampa2']) {
       for (let seed = 12340; seed < 12352; seed++) {
         for (const e of light(conceptId, coverageId, seed).events) {
-          const m = /(?:out of bounds at the|tackles \w+ at the) (.+?)\./.exec(e.text || '');
+          // (phase 5: a tackle on a return can end "... at the OWN 27 with a diving stop." / "... with help."; the
+          // manner is not part of the spot. The claim is unchanged - the spot itself must be a yard line - and such
+          // sentences are now checked instead of failing to parse.)
+          const m = /(?:out of bounds at the|tackles \w+ at the) (.+?)(?: with help| with a diving stop)?\./.exec(e.text || '');
           if (!m) continue;
           seen++;
           assert.match(m[1], /^(?:OWN|OPP) \d{1,2}$|^50$/, `${conceptId}/${coverageId}#${seed}: "${e.text}"`);

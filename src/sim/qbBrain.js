@@ -54,11 +54,12 @@
 import { DT, FIELD, OFFENSE_COUNT } from '../core/constants.js';
 import { rngNext } from '../core/rng.js';
 import { setIntent, arriveIntent, stopIntent } from './kinematics.js';
-import { observe, observeAt, observeFlags, reactionTicks, FLAG_ENGAGED, FLAG_DOWN } from './perception.js';
+import { observe, observeMemo, observeAt, observeFlags, reactionTicks, FLAG_ENGAGED, FLAG_DOWN, DEFAULT_FOV_HALF_ANGLE } from './perception.js';
+import { LOOK_BACK_HALF_ANGLE, BACKFIELD_LOOK_DX } from './catch.js';
 import { emit, endPlay } from './events.js';
 import { throwBall } from './ball.js';
 import { routeWaypoints, isReleased, qbRouteAlt } from './routeRunner.js';
-import { evaluateTarget, evaluateAll, updateVision, windowThresholds, laneObstruction, EVAL_EVERY_TICKS } from './qbEval.js';
+import { evaluateTarget, evaluateAll, updateVision, windowThresholds, laneObstruction, EVAL_EVERY_TICKS, BREAK_MIN_TURN } from './qbEval.js';
 
 /** Depth of the set point behind the line of scrimmage by drop type (yd). */
 export const DROP_DEPTH = Object.freeze({ gun_quick: 6, gun_3: 7, gun_5: 8.5, uc_3: 4.5, uc_5: 7, uc_7: 9, pistol: 7 });
@@ -134,12 +135,13 @@ const SPEC_CLEAR = { dist: 0, height: 0 };
 const POS_WORD = { ILB: 'linebacker', OLB: 'linebacker', LB: 'linebacker', CB: 'cornerback', S: 'safety', NB: 'nickel back', DE: 'end', DT: 'tackle' };
 const SHELL_WORD = ['zero-high', 'single-high', 'two-high', 'three-deep'];
 
+// (+ 0: a small negative rounds to -0, which JSON writes as 0 - the recording must survive a round trip unchanged)
 function r2(v) {
-  return Math.round(v * 100) / 100;
+  return Math.round(v * 100) / 100 + 0;
 }
 
 function r1(v) {
-  return Math.round(v * 10) / 10;
+  return Math.round(v * 10) / 10 + 0;
 }
 
 function clamp01(v) {
@@ -191,11 +193,12 @@ function sinceSnap(world) {
 
 // Perceived defender, extrapolated to now. Writes KEY-like { x, y, vx, vy } into `o`.
 function seeDefender(world, i, o) {
-  observe(world, world.qb.idx, i, OBS2);
+  observeMemo(world, world.qb.idx, i, OBS2);
   o.x = OBS2.x + OBS2.vx * OBS2.age;
   o.y = OBS2.y + OBS2.vy * OBS2.age;
   o.vx = OBS2.vx;
   o.vy = OBS2.vy;
+  o.age = OBS2.age;
   return o;
 }
 
@@ -513,6 +516,7 @@ function postsnapConfirm(world, late) {
   pic.late = !!late;
   q.confirm = pic;
   if (!late) q.confirms = 1;
+  if (!late) q.safeties = pic.deep; // deep safeties counted at the first confirmation (the late glance only asks about the middle)
   if (changed) {
     q.delayUntilTick = world.tick + Math.round(delay / DT);
     const was = q.order.slice();
@@ -559,6 +563,14 @@ export function init(world) {
   q.readStartTick = -1;
   q.readReadyTick = 0; // tick his eyes arrive on the read
   q.lastReadIdx = -1; // the receiver of the read before this one (a second look at the same man is cheap)
+  q.glance = false; // the read he is on is a glance at his check-down with the clock nearly out (no read time)
+  q.safeties = null; // deep safeties he counted at the first post-snap confirmation
+  q.clearTick = -1; // tick the vertical clearing beat started on the read he is on
+  q.clearProj = 0; // ... and the window he projected on the look before
+  q.sawStem = false; // the read he is on was seen before its break during this look
+  q.openTick = -9; // last decision tick the read he is on showed an open window
+  q.winX = null; // catch point of his last evaluation of the read he is on (his eyes cover that window too)
+  q.winY = null;
   q.postBreakTick = -1;
   q.keyIdx = -1; // defender he is keying (high-low / defender-key reads)
   q.keyPhase = 0; // 1 = eyes on the key defender, 0 = on the receiver
@@ -716,6 +728,42 @@ export const ETA_ERR_GAIN = 0.25;
 export const BLIND_FEEL_BASE = 1.0;
 export const BLIND_FEEL_GAIN = 2.5;
 
+/**
+ * Phase 5: pocket awareness is the BIAS of his time-to-contact judgement, not only its spread. A rusher who has just
+ * come off a block is accelerating, and what the quarterback sees of him is a reaction time old, so "distance over
+ * the closing speed I see" runs long (measured 0.13 s long over the last 0.4 s before a sack). How much of the burst
+ * he expects is his pocket sense:
+ *   - the closing speed he assumes a loose rusher is AT LEAST coming at rises from ETA_FLOOR_MIN (sense 0: he takes
+ *     the slow first steps at face value) to ETA_FLOOR at sense ETA_SENSE_FULL_FLOOR (the old fixed 4.5 yd/s);
+ *   - above that sense he blends toward the full kinematic expectation (burstEta): the rusher has gone on
+ *     accelerating at ETA_GENERIC_ACCEL since the picture he has of him and will do so up to ETA_GENERIC_TOP.
+ * Generic numbers - he does not know the rusher's ratings. The neutral point sits at the stock quarterback's
+ * MEDIAN (sense 0.91 before per-play variance): the full expectation for everybody took the calibration sack rate
+ * from 4.1 to 2.6% (50 seeds). (Phase 5 final, correcting this comment: he does NOT simply "keep the old rule" -
+ * per-play variance puts his sense at 0.883 / 0.918 / 0.957 at the 5th / 50th / 95th percentile, the Phase 5
+ * verifier's measurement over 200 seeds, so the burst expectation is partly on for about half of his snaps.)
+ * Pocket Awareness 25 / 60 / 92 / 99 on 3,360 paired snaps: sacks 5.8 / 5.7 / 4.6 / 3.2%.
+ */
+export const ETA_ANTICIPATES_BURST = true;
+export const ETA_FLOOR = 4.5;
+export const ETA_FLOOR_MIN = 2;
+export const ETA_SENSE_FULL_FLOOR = 0.92;
+export const ETA_GENERIC_ACCEL = 8;
+export const ETA_GENERIC_TOP = 7.5;
+export function burstEta(dist, closing, age) {
+  const a = ETA_GENERIC_ACCEL;
+  const top = closing > ETA_GENERIC_TOP ? closing : ETA_GENERIC_TOP;
+  let v0 = (closing > 0 ? closing : 0) + a * age;
+  let d = dist - 1;
+  if (v0 > top) v0 = top;
+  else d -= 0.5 * a * age * age; // ... and is that much nearer than the picture says
+  if (d <= 0) return 0;
+  const t1 = (top - v0) / a;
+  const d1 = v0 * t1 + 0.5 * a * t1 * t1;
+  if (d1 >= d) return (-v0 + Math.sqrt(v0 * v0 + 2 * a * d)) / a;
+  return t1 + (d - d1) / top;
+}
+
 // What he sees and feels of the rush. Everything here is his own reaction-delayed observation (position, velocity
 // and the "locked up with a blocker / on the ground" body language through perception.observeFlags): he has no
 // access to linePlay's ground-truth pocket number, to a rusher's ratings or to who is about to shed.
@@ -777,7 +825,15 @@ function feelPressure(world) {
     q.freeSeen[i] = world.tick;
     let lv = clamp01((FEEL_FAR - dist) / (FEEL_FAR - FEEL_NEAR));
     lv *= dull;
-    let e = (Math.max(0, dist - 1) / Math.max(closing, 4.5)) * (1 + q.etaErr[i]);
+    let e;
+    if (ETA_ANTICIPATES_BURST) {
+      const w = sense / ETA_SENSE_FULL_FLOOR;
+      e = Math.max(0, dist - 1) / Math.max(closing, w < 1 ? ETA_FLOOR_MIN + (ETA_FLOOR - ETA_FLOOR_MIN) * w : ETA_FLOOR);
+      if (w > 1) e += ((sense - ETA_SENSE_FULL_FLOOR) / (1 - ETA_SENSE_FULL_FLOOR)) * (burstEta(dist, closing, KEY.age) - e);
+    } else {
+      e = Math.max(0, dist - 1) / Math.max(closing, ETA_FLOOR);
+    }
+    e *= 1 + q.etaErr[i];
     if (e < 0) e = 0;
     if (lv > level) level = lv;
     if (e < eta) {
@@ -930,6 +986,24 @@ function findKey(world, entry, ax, ay) {
   return best;
 }
 
+// Is a defender at (x, y) stretched by the pair? He stands within HIGH_LOW_CONFLICT_YD of the line between the two
+// catch points (so he can sink under the one or drive on the other) and is not over the top of the high one.
+function inConflict(x, y, hi, lo) {
+  if (x > hi.catchX + HIGH_LOW_OVER_TOP_YD) return false;
+  const sx = hi.catchX - lo.catchX;
+  const sy = hi.catchY - lo.catchY;
+  const l2 = sx * sx + sy * sy;
+  let t = l2 > 1e-6 ? ((x - lo.catchX) * sx + (y - lo.catchY) * sy) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const dx = lo.catchX + sx * t - x;
+  const dy = lo.catchY + sy * t - y;
+  if (dx * dx + dy * dy > HIGH_LOW_CONFLICT_YD * HIGH_LOW_CONFLICT_YD) return false;
+  // ... and one of the two balls is within his range: in the middle of two catch points 40 yd apart he plays neither
+  const dh2 = (x - hi.catchX) * (x - hi.catchX) + (y - hi.catchY) * (y - hi.catchY);
+  const dl2 = (x - lo.catchX) * (x - lo.catchX) + (y - lo.catchY) * (y - lo.catchY);
+  return (dh2 < dl2 ? dh2 : dl2) <= HIGH_LOW_RANGE_YD * HIGH_LOW_RANGE_YD;
+}
+
 function closeRead(world, outcome, e) {
   const q = world.qb;
   const h = q.reads.length > 0 ? q.reads[q.reads.length - 1] : null;
@@ -964,6 +1038,12 @@ function startRead(world, pos, why) {
   q.readIdx = k;
   q.readId = world.players[idx].id;
   q.readStartTick = world.tick;
+  q.glance = false;
+  q.clearTick = -1;
+  q.sawStem = false;
+  q.openTick = -9;
+  q.winX = null;
+  q.winY = null;
   q.postBreakTick = -1;
   q.winOpen = false;
   q.keyIdx = -1;
@@ -1094,6 +1174,31 @@ function leaveRead(world, e, outcome, textOverride) {
   if (q.pairK >= 0 && nextPos < q.order.length && q.order[nextPos] === q.pairK && outcome !== 'defer') nextPos++; // the pair was decided together
   let nextWhy = '';
   let tail;
+  let shortOnTime = false; // nothing fits any more but the check-down
+  // (phase 5) He knows his own clock. Every further look costs him an eye movement and a read; when the reads left
+  // on the progression no longer fit in front of the clock, the ones in the middle are dropped so that he still
+  // gets to his check-down with time to throw it - "one, two, check it down", not four full reads after a primary
+  // that took until its break. Nothing is skipped while the remaining reads fit.
+  if (CLOCK_AWARE_PROGRESSION && outcome !== 'defer' && nextPos < q.order.length) {
+    const left = q.clock - sinceSnap(world) - p.d.releaseTime;
+    const per = p.d.readTime * clockMulOf(q) + LOOK_COST_SEC;
+    let fit = Math.floor(left / per);
+    if (fit < 1) fit = 1;
+    if (q.order.length - nextPos > fit) {
+      let cd = -1;
+      for (let j = q.order.length - 1; j >= nextPos; j--) {
+        if (prog[q.order[j]].kind === 'checkdown') {
+          cd = j;
+          break;
+        }
+      }
+      if (cd >= 0 && cd - (fit - 1) > nextPos) {
+        nextPos = cd - (fit - 1);
+        nextWhy = `Short on time, ${p.id} comes down to`;
+        shortOnTime = !!QUICK_OUTLET && nextPos === cd;
+      }
+    }
+  }
   if (nextPos < q.order.length) {
     const nk = q.order[nextPos];
     tail = `${p.id} progresses to the ${routeLabel(world, entryTarget(world, nk), nk)} (${prog[nk].targetId})`;
@@ -1118,7 +1223,17 @@ function leaveRead(world, e, outcome, textOverride) {
     data,
   });
   if (nextPos < q.order.length) {
+    // (out of time for anything but his outlet: he knows where it is and gets it out with a glance - the same
+    // OUTLET_LOOK_SEC throw he makes when the progression has run out - instead of a full read of the check-down)
+    if (shortOnTime && QUICK_OUTLET === 'throw') {
+      q.readTarget = -1;
+      q.orderPos = nextPos;
+      if (tryOutlet(world, 1)) return;
+    }
     startRead(world, nextPos, nextWhy);
+    // (his eyes still have to get there - startRead's eye movement - but he does not study the check-down: the
+    // throw goes as soon as he sees the window, workRead's `need` is waived for this look)
+    if (shortOnTime && QUICK_OUTLET === 'glance') q.glance = true;
   } else if (q.fallbackK >= 0) {
     const pos = q.order.indexOf(q.fallbackK);
     q.fallbackK = -1;
@@ -1188,6 +1303,9 @@ function commit(world, e, how) {
 /** A throwaway travels at most this far (yd): beyond it he has no flat, safe ball out of bounds. */
 /** He only throws it away when, by his own feel, the rusher is at least this share of his release time away (else he eats it). */
 export const THROWAWAY_TIME_FRAC = 1.05;
+/** Phase 5 final: an outlet throw is also pulled down when its window has closed during the motion and his completion estimate has dropped this much since the commit. */
+export const PUMP_ON_COLLAPSE = true;
+export const PUMP_COMP_DROP = 0.2;
 /** Early in the motion he pulls the ball down when his own interception estimate has grown past this multiple of what he accepts. */
 export const PUMP_RISK_MUL = 2;
 /** Extra time on every read for a quarterback who reads coverage poorly: x (1 + this x (1 - optionReadSkill)^1.5). */
@@ -1411,6 +1529,53 @@ function feetReady(world) {
   return Math.sqrt(dx * dx + dy * dy) / Math.max(2, p.speed) <= p.d.releaseTime * 0.6;
 }
 
+/**
+ * Phase 5: a rub route is thrown OFF the mesh. A progression entry may name the receiver its route crosses
+ * (`rubWith`, set by the concept - Mesh's two crossers name each other; the quarterback knows his own play). While
+ * he sees a defender running WITH his crosser (within RUB_CARRY_DIST yd, faster than RUB_CARRY_SPEED, going the
+ * same way: man coverage's tell) he does not start the throw until he has SEEN the two crossers pass each
+ * other - the ball then goes to a man who is through the traffic, with his defender still in it. (Starting the arm
+ * one release time earlier, so that the ball comes out as they pass, was measured too: the crosser himself is
+ * bumped at the mesh after the ball is gone and it is led 1.8 yd in front of him - Cover 2 Man 25% complete.) Against a zone nobody runs with the crosser and he throws
+ * the window as before. Before this he threw the first crosser 0.3-0.6 s before the mesh (the crossers pass at
+ * 1.9 s; he still held the ball then on 27 / 18 / 3 of 100 seeds against Cover 1 / 2 Man / Cover 0).
+ */
+export const RUB_TIMING = true;
+export const RUB_CARRY_DIST = 6;
+export const RUB_CARRY_SPEED = 3;
+export const RUB_CARRY_COS = 0.6;
+const RUB_A = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+const RUB_B = { x: 0, y: 0, vx: 0, vy: 0, age: 0, ticks: 0 };
+const RUB_D = { x: 0, y: 0, vx: 0, vy: 0, age: 0 };
+function rubPending(world, entry, idx) {
+  const q = world.qb;
+  const oi = world.byId ? world.byId[entry.rubWith] : undefined;
+  if (oi === undefined || oi === idx || oi >= OFFENSE_COUNT) return false;
+  const a = world.players[idx];
+  const b = world.players[oi];
+  if (!b.route || b.role === 'block') return false; // the partner is not running a route any more (an edited play)
+  const side = a.homeY - b.homeY;
+  if (side === 0) return false;
+  observe(world, q.idx, idx, RUB_A);
+  observe(world, q.idx, oi, RUB_B);
+  const gap = RUB_A.y + RUB_A.vy * RUB_A.age - (RUB_B.y + RUB_B.vy * RUB_B.age);
+  if (gap * side <= 0) return false; // he has seen them pass each other
+  if (Math.abs(RUB_A.vy) < 1 || RUB_A.vy * side > 0) return false; // he is not running at the mesh (sat down, turned upfield)
+  // is somebody carrying him?
+  const sp = Math.sqrt(RUB_A.vx * RUB_A.vx + RUB_A.vy * RUB_A.vy);
+  for (let i = OFFENSE_COUNT; i < world.players.length; i++) {
+    if (observeFlags(world, q.idx, i) & (FLAG_ENGAGED | FLAG_DOWN)) continue;
+    seeDefender(world, i, RUB_D);
+    const dx = RUB_D.x - (RUB_A.x + RUB_A.vx * RUB_A.age);
+    const dy = RUB_D.y - (RUB_A.y + RUB_A.vy * RUB_A.age);
+    if (dx * dx + dy * dy > RUB_CARRY_DIST * RUB_CARRY_DIST) continue;
+    const ds = Math.sqrt(RUB_D.vx * RUB_D.vx + RUB_D.vy * RUB_D.vy);
+    if (ds < RUB_CARRY_SPEED) continue;
+    if (RUB_D.vx * RUB_A.vx + RUB_D.vy * RUB_A.vy > RUB_CARRY_COS * ds * sp) return true;
+  }
+  return false;
+}
+
 // Does this open read fall short of the sticks on a money down while better things may still come?
 function shouldDefer(world, e) {
   const q = world.qb;
@@ -1418,7 +1583,130 @@ function shouldDefer(world, e) {
   const down = sit ? num(sit.down, 1) : 1;
   if (down < 3 || e.sticks >= 0.85 || q.cycle >= 2) return false;
   if (q.felt.level > 0.45 || sinceSnap(world) > q.clock - 0.7) return false;
-  return q.orderPos + 1 < q.order.length || q.cycle < 1;
+  if (!STICKS_AWARE) return q.orderPos + 1 < q.order.length || q.cycle < 1;
+  // (phase 5) ... and only for something that can still get there: a read later in the order whose route ends at or
+  // past the marker (he knows his own routes). With nothing like that left, passing the open throw up only spends
+  // the time the rush needs.
+  return laterReadReachesSticks(world, q.orderPos + 1);
+}
+
+/** Phase 5: down-and-distance awareness in the progression (defer rule, outlet / hot ranking, clock-aware skipping). */
+export const STICKS_AWARE = true;
+/** A route "reaches the sticks" when its last point is within this (yd) of the marker or beyond it. */
+export const STICKS_REACH_YD = 1;
+
+function moneyDown(world) {
+  const sit = world.play && world.play.situation ? world.play.situation : null;
+  return STICKS_AWARE && (sit ? num(sit.down, 1) : 1) >= 3;
+}
+
+// Does the route of progression entry k end at / past the first-down marker?
+function entryReachesSticks(world, k) {
+  const idx = entryTarget(world, k);
+  if (idx < 0) return false;
+  routeEnd(world, idx, SPOT);
+  return SPOT.x + world.losX >= num(world.firstDownX, world.losX + 10) - STICKS_REACH_YD;
+}
+
+// Is there a real read at or after order position `from` whose route reaches the sticks?
+function laterReadReachesSticks(world, from) {
+  const q = world.qb;
+  const prog = progOf(world);
+  for (let j = from; j < q.order.length; j++) {
+    const k = q.order[j];
+    if (prog[k].kind === 'read' && entryReachesSticks(world, k)) return true;
+  }
+  return false;
+}
+
+/** With the clock running down he drops reads from the middle of the progression so the check-down still fits. */
+export const CLOCK_AWARE_PROGRESSION = true;
+/** With time for nothing but the check-down: 'glance' = his eyes travel there and he throws on sight (no read time); 'throw' = the tryOutlet throw at once; false = a full read. */
+export const QUICK_OUTLET = 'throw';
+/** Seconds one more look costs on top of his read time (eyes across the field, shoulders). */
+export const LOOK_COST_SEC = 0.12;
+/** A window must be open on two consecutive looks (2 ticks apart) before he commits; anticipation throws are exempt. */
+export const CONFIRM_WINDOW = true;
+/** Phase 5: the first real read of the play is held through its break and for a beat after it (see workRead). */
+export const HOLD_FIRST_READ = true;
+/** Seconds after his plant a receiver needs to be back up to speed: how long the passer watches a break develop. */
+export const POST_BREAK_BEAT_SEC = 0.5;
+/** Most time (s) he spends on that read up to its break (the beat after it comes on top). */
+export const HOLD_MAX_DWELL_SEC = 2.3;
+/** He stops holding once he feels this much pressure, or with less than this (s) left on his internal clock. */
+export const HOLD_MAX_FELT = 0.35;
+export const HOLD_CLOCK_RESERVE_SEC = 0.6;
+/**
+ * When he reads his primary through its break: on 3rd / 4th down, and on 1st / 2nd down when the plan's
+ * aggressiveness (blended with the situation, qbEval.windowThresholds) is at or above this. A default plan (0.5)
+ * on an early down keeps the earlier rule - leave a primary whose on-time picture is covered - because holding on
+ * every snap was measured to cost more than it gains while the shallow cross and the check-down stay as open as
+ * they are (notes/phase5-qb.md).
+ */
+export const HOLD_AGGR = 0.6;
+
+function holdsPrimary(world) {
+  if (moneyDown(world)) return true;
+  windowThresholds(world, TH);
+  return TH.aggr >= HOLD_AGGR;
+}
+/** A route "keeps climbing" when its last leg gains more than this share of its length in depth (0.35 = about 20 degrees upfield). */
+export const CLIMB_MIN_FRAC = 0.35;
+
+// The first real read of the play (an alert peek before it does not count).
+function isFirstRead(q) {
+  return q.reads.length <= 1 || (q.reads.length === 2 && q.reads[0].kind === 'alert');
+}
+
+// Is the defender he projects at the catch point SITTING on it right now (within SITTING_YD, slower than
+// SITTING_SPEED, as he perceives him) with no window projected? That is something he can see, not a forecast.
+function sittingOnSpot(world, e) {
+  if (e.arrivalDefenderIdx < 0 || e.projSep >= e.needSep) return false;
+  seeDefender(world, e.arrivalDefenderIdx, KEY);
+  const dx = KEY.x - e.catchX;
+  const dy = KEY.y - e.catchY;
+  return dx * dx + dy * dy <= SITTING_YD * SITTING_YD && KEY.vx * KEY.vx + KEY.vy * KEY.vy < SITTING_SPEED * SITTING_SPEED;
+}
+
+/** Phase 5: a vertical route running past an underneath defender is watched for up to this long (s) after he would have left it. */
+export const VERTICAL_CLEAR_BEAT = true;
+export const VERTICAL_CLEAR_SEC = 0.4;
+/** ... and only while his projected window grows by at least this (yd) from one look to the next. */
+export const VERTICAL_CLEAR_GROW_YD = 0.05;
+/** ... "vertical": downfield at more than this (yd/s); "pulling away": this much (yd/s) faster downfield than the defender. */
+export const VERTICAL_MIN_SPEED = 6;
+export const PASSING_REL_SPEED = 3.5;
+
+// Is this receiver running vertically on his route, with the defender nearest him underneath (on the passer's side)
+// and being left behind? Everything from what the passer perceives of the two players right now.
+function passingUnderneath(world, e, idx) {
+  if (!e.onRoute || e.nearestDefenderIdx < 0 || e.sep > 4) return false;
+  observe(world, world.qb.idx, idx, OBS);
+  if (OBS.vx < VERTICAL_MIN_SPEED || Math.abs(OBS.vy) > 0.6 * OBS.vx) return false;
+  seeDefender(world, e.nearestDefenderIdx, KEY);
+  return KEY.x < OBS.x + OBS.vx * OBS.age + 1 && OBS.vx - KEY.vx > PASSING_REL_SPEED;
+}
+
+// His own read of the shell: one deep safety (middle of the field closed)? Never the coverage call itself.
+// (the count of deep SAFETIES from his first post-snap confirmation, else the pre-snap picture: the late glance that
+// finds a linebacker running the deep middle - Tampa 2 - does not take the two safeties off the top of the route)
+function middleReadClosed(q) {
+  if (typeof q.safeties === 'number') return q.safeties === 1;
+  return !!q.presnap && q.presnap.deep === 1;
+}
+
+// Does his receiver's route keep gaining depth on its last leg (corner, post, a vertical)? His own play: allowed knowledge.
+function routeClimbsAfterBreak(world, idx) {
+  const wps = routeWaypoints(world, idx, qbRouteAlt(world, idx));
+  if (!wps || wps.length === 0) return false;
+  const p = world.players[idx];
+  const b = wps[wps.length - 1];
+  const ax = wps.length > 1 ? wps[wps.length - 2].x : num(p.homeX, p.x);
+  const ay = wps.length > 1 ? wps[wps.length - 2].y : num(p.homeY, p.y);
+  const dx = b.x - ax;
+  const dy = b.y - ay;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  return len > 0.5 && dx / len > CLIMB_MIN_FRAC;
 }
 
 function workRead(world) {
@@ -1429,6 +1717,12 @@ function workRead(world) {
   const idx = q.readTarget;
   const k = q.order[q.orderPos];
   const entry = prog[k];
+  if (!entry) {
+    // His eyes are on a man who is not the read the progression is at (a hot or outlet throw he pulled back down
+    // after the progression had run out): nothing to work - update() restarts him from the top.
+    q.readTarget = -1;
+    return;
+  }
   const cm = clockMulOf(q);
   // Eyes.
   if (q.keyPhase === 1 && q.keyIdx >= 0) {
@@ -1443,13 +1737,18 @@ function workRead(world) {
   OPTS.windup = -1;
   OPTS.hurry = hurryOf(q);
   const e = evaluateTarget(world, idx, EV, OPTS);
+  // where the ball would go: his eyes cover that window too from now on (qbEval.updateVision)
+  // (only once he has watched this route break - see qbEval WINDOW_LOOK)
+  q.winX = q.sawStem && !e.preBreak ? r2(e.catchX) : null;
+  q.winY = q.sawStem && !e.preBreak ? r2(e.catchY) : null;
   const dwell = (world.tick - q.readReadyTick) * DT;
   const kindMul = entry.kind === 'alert' ? 0.6 : entry.kind === 'checkdown' ? 0.7 : 1;
   // (a quarterback who reads coverage poorly needs longer on each receiver before he trusts what he sees: the same
   // (1 - optionReadSkill)^1.5 that sizes his misjudgements stretches the look by up to SLOW_READER_DWELL)
   const slowRead = 1 - clamp01(num(p.d.optionReadSkill, 0.5));
-  const need = p.d.readTime * kindMul * cm * (q.cycle >= 1 ? 0.7 : 1) * (1 + SLOW_READER_DWELL * slowRead * Math.sqrt(slowRead));
+  const need = q.glance ? 0 : p.d.readTime * kindMul * cm * (q.cycle >= 1 ? 0.7 : 1) * (1 + SLOW_READER_DWELL * slowRead * Math.sqrt(slowRead));
   if (!e.preBreak && q.postBreakTick < 0) q.postBreakTick = world.tick;
+  if (e.preBreak) q.sawStem = true; // he has watched this route on its stem during this look (so he sees it break)
 
   // Window transitions on the read he is looking at.
   if (q.keyPhase === 0 && e.windowOpen !== q.winOpen) {
@@ -1478,13 +1777,52 @@ function workRead(world) {
       const lo = hi === e ? e2 : e;
       const dHi = Math.hypot(KEY.x + KEY.vx * 0.5 - hi.catchX, KEY.y + KEY.vy * 0.5 - hi.catchY);
       const dLo = Math.hypot(KEY.x + KEY.vx * 0.5 - lo.catchX, KEY.y + KEY.vy * 0.5 - lo.catchY);
-      const sinks = dHi < dLo;
+      let sinks = dHi < dLo;
+      let rule = 'distance';
+      // (phase 5 final) A key has to be IN CONFLICT to be read: a defender standing between the two catch points,
+      // who can sink under the one or drive on the other (inConflict). The 'auto' key is picked from the two route
+      // ends; on crossers (Drive) that put his eyes on the free safety 23 yd from both catch points, and that
+      // safety's drift then "squatted on the short route" and sent the ball to a dig that was not open (Drive v
+      // Cover 2 Man: sacks 3.7 -> 30%). With the key out of the picture nobody is sitting on the short route: the
+      // low throw is the read, taken at the usual moment.
+      const dHiNow = Math.hypot(KEY.x - hi.catchX, KEY.y - hi.catchY);
+      const dLoNow = Math.hypot(KEY.x - lo.catchX, KEY.y - lo.catchY);
+      if (HIGH_LOW_NEEDS_CONFLICT && !inConflict(KEY.x, KEY.y, hi, lo)) {
+        sinks = true;
+        rule = 'no_conflict';
+      } else if (HIGH_LOW_BY_FEET) {
+        // (phase 5) The read is the defender's FEET, not a ruler: which of the two is he going to? Once he is seen
+        // moving (HIGH_LOW_DECLARED_SPEED) the answer is the catch point he is closing on faster. A defender who has
+        // not declared yet (still reading, flat-footed) is watched for up to HIGH_LOW_HOLD_SEC more; only then does
+        // the distance decide. Before this the distance alone decided, at one fixed moment: a linebacker 0.2 s late
+        // into his drop read as "squatting", and so did any key once the passer's own anticipation moved the high
+        // route's imagined catch point (Drive: sacks 5 -> 39 of 280 from Anticipation 25 -> 99).
+        // (phase 5 final: the two closing speeds have to differ by more than he can tell apart - what he sees of a
+        // defender's velocity carries noise - or the key has not declared either.)
+        const ksp = Math.sqrt(KEY.vx * KEY.vx + KEY.vy * KEY.vy);
+        const hx = hi.catchX - KEY.x;
+        const hy = hi.catchY - KEY.y;
+        const lx = lo.catchX - KEY.x;
+        const ly = lo.catchY - KEY.y;
+        const hl = Math.sqrt(hx * hx + hy * hy) || 1;
+        const ll = Math.sqrt(lx * lx + ly * ly) || 1;
+        const cHi = (KEY.vx * hx + KEY.vy * hy) / hl;
+        const cLo = (KEY.vx * lx + KEY.vy * ly) / ll;
+        if (ksp > HIGH_LOW_DECLARED_SPEED && Math.abs(cHi - cLo) > HIGH_LOW_CLOSING_MARGIN) {
+          sinks = cHi > cLo;
+          rule = 'feet';
+        } else if (dwell < need + HIGH_LOW_HOLD_SEC) {
+          return;
+        }
+      }
       const pick = sinks ? lo : hi;
       emit(world, 'read_progress', {
         actor: p,
         target: world.players[pick.receiverIdx],
-        text: `High-low on ${defLabel(kd)}: he ${sinks ? 'sinks under the deeper route' : 'squats on the short route'} (${r1(dHi)} yd from the high, ${r1(dLo)} yd from the low) -> ${p.id} takes ${world.players[pick.receiverIdx].id} ${sinks ? 'low' : 'high'}.`,
-        data: { key: kd.id, sinks, distHigh: r2(dHi), distLow: r2(dLo), high: world.players[hi.receiverIdx].id, low: world.players[lo.receiverIdx].id, pick: world.players[pick.receiverIdx].id },
+        text: rule === 'no_conflict'
+          ? `High-low on ${defLabel(kd)}: he is out of it (${r1(dHiNow)} yd from the high, ${r1(dLoNow)} yd from the low - not between the two routes), so nobody is sitting on the short route -> ${p.id} takes ${world.players[pick.receiverIdx].id} low.`
+          : `High-low on ${defLabel(kd)}: he ${sinks ? 'sinks under the deeper route' : 'squats on the short route'} (${rule === 'feet' ? 'his feet are taking him to the ' + (sinks ? 'high' : 'low') + ' route; ' : 'he has not declared, so by where he stands: '}${r1(dHi)} yd from the high, ${r1(dLo)} yd from the low) -> ${p.id} takes ${world.players[pick.receiverIdx].id} ${sinks ? 'low' : 'high'}.`,
+        data: { key: kd.id, sinks, rule, nowHigh: r2(dHiNow), nowLow: r2(dLoNow), distHigh: r2(dHi), distLow: r2(dLo), high: world.players[hi.receiverIdx].id, low: world.players[lo.receiverIdx].id, pick: world.players[pick.receiverIdx].id },
       });
       if (pick !== e) {
         // His eyes go to the partner: it becomes the read (the first of the pair is done).
@@ -1525,9 +1863,18 @@ function workRead(world) {
 
   // Throw?
   let ok = e.windowOpen;
+  // (phase 5: a window has to be there on two looks running before he starts his arm - one decision interval apart.
+  // What he sees of a defender's velocity is noisy and a reaction time old; a window that exists for one look only
+  // made him start the motion and pull it down three ticks later on 122 of 149 dig commits against Cover 2.)
+  if (CONFIRM_WINDOW) {
+    const prevTick = q.openTick;
+    q.openTick = ok ? world.tick : -9;
+    if (ok && !(e.anticipation && e.preBreak) && world.tick - prevTick > 2) return;
+  }
   if (ok && entry.kind === 'alert') ok = e.projSep >= 1.3 * e.needSep && e.intRisk <= 0.8 * e.maxInt; // a shot needs to be clean
   if (ok) {
     if (!feetReady(world)) return; // wait for the platform
+    if (RUB_TIMING && entry.rubWith && rubPending(world, entry, idx)) return; // thrown off the mesh, not before it
     if (shouldDefer(world, e)) {
       if (e.score > q.fallbackScore) {
         q.fallbackK = k;
@@ -1544,10 +1891,56 @@ function workRead(world) {
   // Stay on him, or move on?
   const tSnap = sinceSnap(world);
   if (entry.minTime > 0 && tSnap < entry.minTime) return;
-  const blockedNow = laneDecisive(e) || e.reasons.indexOf('not_released') >= 0;
+  const notReleased = e.reasons.indexOf('not_released') >= 0;
+  // The primary read of a timing concept is read THROUGH its break (phase 5). A real quarterback does not leave the
+  // dig a second before it breaks because linebackers who are still dropping "could get there": he leaves early only
+  // for what he can see now - a defender squatting on the spot, a settled body in the lane, a rusher he feels - and
+  // otherwise watches the break and the first steps out of it, which is when the window shows (the receiver is back
+  // up to speed about POST_BREAK_BEAT_SEC after his plant; the passer knows that from his own route).
+  // (and only behind a single-high shell as HE reads it - his pre-snap picture, corrected by the post-snap
+  // confirmation: the void such a route breaks into lies between the hook droppers and one deep safety. With two
+  // safeties sitting over it he does not wait for it. Measured, digs on Dagger thrown about 0.45 s after the break:
+  // 62% complete / 3% intercepted against Cover 3, 39-41% / 6.5-8% against Cover 2 and Tampa 2.)
+  // (only a route that breaks flat or back toward him - dig, out, curl, comeback. One that keeps climbing after its
+  // break - corner, post - attacks a deep defender who does not sink away while the passer waits: it is decided by
+  // leverage on the stem, as before.)
+  if (HOLD_FIRST_READ && entry.kind === 'read' && q.cycle < 1 && !notReleased && isFirstRead(q) && q.felt.level < HOLD_MAX_FELT && tSnap < q.clock - HOLD_CLOCK_RESERVE_SEC
+    && !routeClimbsAfterBreak(world, idx) && middleReadClosed(q) && holdsPrimary(world)) {
+    if (e.preBreak) {
+      const settledLane = !!e.laneBlocked && e.laneBlockerSpeed < LANE_SETTLED_SPEED;
+      if (e.breakIn <= FIRST_READ_PATIENCE_SEC && dwell < HOLD_MAX_DWELL_SEC && !settledLane && !sittingOnSpot(world, e)) {
+        // On 3rd / 4th down he does not wait on the stem of his primary while the next read is open for a throw
+        // that moves the chains (3rd & 2: the shallow cross in front of him IS the play): his eyes come down to it.
+        if (moneyDown(world) && q.orderPos + 1 < q.order.length && prog[q.order[q.orderPos + 1]].kind === 'read') {
+          const e2 = evaluateTarget(world, entryTarget(world, q.order[q.orderPos + 1]), EV2, OPTS);
+          if (e2.windowOpen && e2.sticks >= 1) {
+            leaveRead(world, e, 'reject', `${recvLabel(world, idx, k)} has not broken yet and the next read is open for the first down`);
+            return;
+          }
+        }
+        return;
+      }
+    } else if (q.sawStem && q.postBreakTick >= 0 && (world.tick - q.postBreakTick) * DT < POST_BREAK_BEAT_SEC && dwell < HOLD_MAX_DWELL_SEC + POST_BREAK_BEAT_SEC) {
+      return;
+    }
+  }
+  // A vertical route with no break left gets its look as it runs PAST the underneath defender, not only on the tick
+  // it is level with him (phase 5): a seam has no break for the two rules above to wait on, so it used to be judged
+  // once, shoulder to shoulder with the hook linebacker, and never again. While he can see the receiver pulling
+  // away from a defender who is underneath him he stays, for at most VERTICAL_CLEAR_SEC.
+  if (VERTICAL_CLEAR_BEAT && entry.kind === 'read' && !e.preBreak && !notReleased && q.cycle < 1 && q.felt.level < HOLD_MAX_FELT
+    && tSnap < q.clock - HOLD_CLOCK_RESERVE_SEC && passingUnderneath(world, e, idx)) {
+    // ... and only while the window he projects is still growing from look to look: once somebody over the top
+    // has become the defender who decides it (the single-high safety on a seam), waiting buys nothing.
+    const growing = q.clearTick < 0 || e.projSep > q.clearProj + VERTICAL_CLEAR_GROW_YD;
+    if (q.clearTick < 0) q.clearTick = world.tick; // the beat starts when he would otherwise have left
+    q.clearProj = e.projSep;
+    if (growing && (world.tick - q.clearTick) * DT < VERTICAL_CLEAR_SEC) return;
+  }
+  const blockedNow = laneDecisive(e) || notReleased;
   if (entry.kind !== 'alert' && e.preBreak && !blockedNow) {
     // A timing route that has not declared: wait for it when the break is near (longer for the first real read).
-    const first = q.reads.length <= 1 || (q.reads.length === 2 && q.reads[0].kind === 'alert');
+    const first = isFirstRead(q);
     const patience = (first ? FIRST_READ_PATIENCE_SEC : 0.5) * (q.cycle >= 1 ? 0.5 : 1);
     const maxDwell = first ? 2.3 : 1.7;
     if (e.breakIn <= patience + (e.anticipationLead > 0 ? e.anticipationLead : 0) && dwell < maxDwell && e.geomOpen) return;
@@ -1563,10 +1956,97 @@ function workRead(world) {
   leaveRead(world, e, laneDecisive(e) ? 'lane' : 'reject', why);
 }
 
+/** Phase 5: the high-low key is read from the defender's movement (which route he is closing on), not from a distance at one instant. */
+export const HIGH_LOW_BY_FEET = true;
+/** Phase 5 final: a high-low key has to stand between the two catch points (within HIGH_LOW_CONFLICT_YD of the line joining them, not over the top); otherwise nobody is squatting on the low route and the low throw is the read. */
+export const HIGH_LOW_NEEDS_CONFLICT = true;
+/** Reach (yd) of a key defender: farther than this from the line between the two catch points he is not stretched by them (about what an underneath defender covers during a short throw plus his break). */
+export const HIGH_LOW_CONFLICT_YD = 6;
+/** ... and no farther than this (yd) from the nearer of the two catch points. */
+export const HIGH_LOW_RANGE_YD = 12;
+/** A defender this far (yd) beyond the high route's catch point is over the top of the pair, not an underneath key. */
+export const HIGH_LOW_OVER_TOP_YD = 3;
+/** The two closing speeds must differ by more than this (yd/s) to be told apart (perception's velocity noise is 0.3-0.6 yd/s at 10-25 yd). */
+export const HIGH_LOW_CLOSING_MARGIN = 0.6;
+/** Perceived speed (yd/s) above which the key defender has declared where he is going. */
+export const HIGH_LOW_DECLARED_SPEED = 1.5;
+/** A key who has not declared is watched this much longer (s) before the distances decide. */
+export const HIGH_LOW_HOLD_SEC = 0.35;
 /** Share of his read time he needs to recognise a rusher as unblocked before he can throw hot. */
 export const HOT_RECOG_SHARE = 0.55;
 /** Share of a normal eye transition a hot throw to a receiver he was not looking at costs (he snaps his head and throws). */
 export const HOT_EYE_SHARE = 0.4;
+
+/**
+ * Phase 5: an unannounced hot throw needs a receiver who can see it coming. A man who is not the play's designated
+ * hot or check-down is not looking for the ball on his stem: while he runs (faster than HOT_EYES_SPEED) with the
+ * passer outside his field of view (perception's DEFAULT_FOV_HALF_ANGLE, 95 degrees, around his direction of
+ * travel) the quarterback - who knows his own play - does not throw it at his back. Out of his break he IS looking
+ * for it and only a man running straight away cannot see the passer (catch.js LOOK_BACK_HALF_ANGLE, the angle
+ * inside which catch.js lets a receiver read the throwing motion). Past the line only (catch.js BACKFIELD_LOOK_DX:
+ * a back in the backfield runs with his head turned). Before this the third pass of tryHot took any eligible:
+ * against the Cover 0 blitz a hot dig thrown up the stem was 13% complete / 38% intercepted (n=8), a seam 0% / 55%.
+ */
+export const HOT_NEEDS_EYES = true;
+export const HOT_EYES_SPEED = 3;
+/**
+ * Phase 5 final: a route with no break at all (seam, go) has no "out of his break" moment, so the rule above treated
+ * its runner as looking for the ball from the snap, and a seam 0.9 s into its stem was thrown hot at the back of
+ * his helmet (Four Verticals v the Cover 0 blitz: seam 160 hot targets, 10 complete, 24% of snaps intercepted).
+ * Such a runner is on his stem - the field-of-view test - until he is within HOT_LANDMARK_YD of the route's last
+ * landmark or, for a progression read with a minTime, until that time (when the play has him looking).
+ */
+export const HOT_BREAKLESS_ON_STEM = true;
+export const HOT_LANDMARK_YD = 2;
+function onBreaklessStem(world, idx, k) {
+  const wps = routeWaypoints(world, idx, qbRouteAlt(world, idx));
+  if (!wps || wps.length === 0) return false;
+  const r = world.players[idx];
+  let ax = num(r.homeX, r.x);
+  let ay = num(r.homeY, r.y);
+  let prev = null;
+  for (let i = 0; i < wps.length; i++) {
+    const dx = wps[i].x - ax;
+    const dy = wps[i].y - ay;
+    if (dx * dx + dy * dy > 0.25) {
+      const a = Math.atan2(dy, dx);
+      if (prev !== null) {
+        let d = a - prev;
+        while (d > Math.PI) d -= 2 * Math.PI;
+        while (d < -Math.PI) d += 2 * Math.PI;
+        if (Math.abs(d) >= BREAK_MIN_TURN) return false; // a route with a break: preBreak tells where he is on it
+      }
+      prev = a;
+    }
+    ax = wps[i].x;
+    ay = wps[i].y;
+  }
+  const entry = k >= 0 ? progOf(world)[k] : null;
+  if (entry && entry.minTime > 0 && sinceSnap(world) >= entry.minTime) return false;
+  observe(world, world.qb.idx, idx, OBS2);
+  const last = wps[wps.length - 1];
+  const dx = last.x - (OBS2.x + OBS2.vx * OBS2.age);
+  const dy = last.y - (OBS2.y + OBS2.vy * OBS2.age);
+  return dx * dx + dy * dy > HOT_LANDMARK_YD * HOT_LANDMARK_YD;
+}
+function backTurned(world, idx, preBreak) {
+  const q = world.qb;
+  const p = world.players[q.idx];
+  observe(world, q.idx, idx, OBS2);
+  const rx = OBS2.x + OBS2.vx * OBS2.age;
+  const ry = OBS2.y + OBS2.vy * OBS2.age;
+  // (phase 5 final: judged where he will be when the ball leaves - one release time on - not where he is now. A
+  // tight end 1 yd past the line at 0.85 s was "in the backfield" and so exempt; the ball left with him 4 yd
+  // downfield, his back to it.)
+  const rel = HOT_BREAKLESS_ON_STEM ? p.d.releaseTime : 0;
+  if (rx + OBS2.vx * rel < world.losX + BACKFIELD_LOOK_DX) return false;
+  const sp = Math.sqrt(OBS2.vx * OBS2.vx + OBS2.vy * OBS2.vy);
+  if (sp < HOT_EYES_SPEED) return false;
+  const dx = p.x - rx;
+  const dy = p.y - ry;
+  const d = Math.sqrt(dx * dx + dy * dy) || 1;
+  return (OBS2.vx * dx + OBS2.vy * dy) / (sp * d) < Math.cos(preBreak ? DEFAULT_FOV_HALF_ANGLE : LOOK_BACK_HALF_ANGLE);
+}
 
 // Hot: a free rusher he cannot outlast. Returns true when he acted.
 function tryHot(world) {
@@ -1593,7 +2073,9 @@ function tryHot(world) {
   let best = -1;
   let bestK = -1;
   let bestScore = -9;
-  for (let pass = 0; pass < 3 && best < 0; pass++) {
+  // (phase 5: on 3rd / 4th down every released receiver competes at once - the score carries the sticks - instead
+  // of the designated hot and the check-down getting the first refusal)
+  for (let pass = moneyDown(world) ? 2 : 0; pass < 3 && best < 0; pass++) {
     for (let j = 0; j < (pass < 2 ? prog.length : world.eligible.length); j++) {
       let idx;
       let k = -1;
@@ -1608,6 +2090,7 @@ function tryHot(world) {
       if (idx < 0) continue;
       const e = evaluateTarget(world, idx, EV2, OPTS);
       if (e.dist > 22 || !e.released || e.laneBlocked) continue;
+      if (HOT_NEEDS_EYES && (k < 0 || (prog[k].kind !== 'hot' && prog[k].kind !== 'checkdown')) && backTurned(world, idx, e.preBreak || (HOT_BREAKLESS_ON_STEM && onBreaklessStem(world, idx, k)))) continue;
       // With a free rusher coming the alternative is a sack: he accepts a tighter window than on a normal read.
       if (e.intRisk > HOT_RISK_MUL * TH.maxInt || e.compProb < TH.needComp - 0.15 || e.projSep < 0.5 * TH.needSep) continue;
       if (e.score > bestScore) {
@@ -1832,7 +2315,7 @@ function tryOutlet(world, relax) {
   let best = -1;
   let bestK = -1;
   let bestScore = -9;
-  for (let pass = 0; pass < 2 && best < 0; pass++) {
+  for (let pass = moneyDown(world) ? 1 : 0; pass < 2 && best < 0; pass++) {
     for (let j = 0; j < (pass === 0 ? prog.length : world.eligible.length); j++) {
       let idx;
       let k = -1;
@@ -2058,7 +2541,14 @@ export function update(world) {
         const jumped = e.laneBlocked && e.laneDefenderIdx >= 0;
         const floated = !jumped && e.clearDist > 0;
         // ... or a defender he can see is driving on the throw (they read the wind-up too): the same estimate
-        if (e.intRisk > riskMul * e.maxInt) {
+        // (phase 5 final) ... or, on an OUTLET throw - a receiver he found in one glance after the progression ran
+        // out, not one he had been reading - the window he started his arm for is gone: no longer open by his own
+        // thresholds AND his completion estimate has fallen by PUMP_COMP_DROP or more since the commit (demo seed:
+        // 87% / 1% at the commit, 58% / 8% at the release as the curl-flat defender drove on it, intercepted).
+        // (applied to every throw it pulled timing throws down on one noisy look - Mesh's shallow cross 0.08 s
+        // after the commit - and moved 110 of 150 snaps to the drag behind it: measured and cut back.)
+        const collapsed = PUMP_ON_COLLAPSE && !e.windowOpen && q.lastEval && q.lastEval.how === 'outlet' && e.compProb < num(q.lastEval.compProb, 0) - PUMP_COMP_DROP;
+        if (e.intRisk > riskMul * e.maxInt || collapsed) {
           q.aborts++;
           q.committed = false;
           q.windup = 0;
@@ -2077,7 +2567,9 @@ export function update(world) {
                 : `${p.id} pulls the ball down: ${defLabel(world.players[e.laneDefenderIdx])} jumped the lane to ${recvLabel(world, e.receiverIdx, k)}.`
               : floated
                 ? `${p.id} pulls the ball down: a defender has stepped into the lane to ${recvLabel(world, e.receiverIdx, k)} and the ball over him would hang too long.`
-                : `${p.id} pulls the ball down: the throw to ${recvLabel(world, e.receiverIdx, k)} is being driven on (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%).`,
+                : e.intRisk > riskMul * e.maxInt
+                  ? `${p.id} pulls the ball down: the throw to ${recvLabel(world, e.receiverIdx, k)} is being driven on (he now puts the interception risk at ${Math.round(e.intRisk * 100)}%).`
+                  : `${p.id} pulls the ball down: the window for ${recvLabel(world, e.receiverIdx, k)} has closed during his motion (he now puts it at ${pct(e.compProb)} to complete, ${pct(e.intRisk)} interception risk).`,
             data: evalData(world, e),
           });
           q.reads.push({ id: q.readId, k, kind: 'pump', route: routeLabel(world, e.receiverIdx, k), start: r2(t), end: null, dwell: 0, outcome: null, key: null });

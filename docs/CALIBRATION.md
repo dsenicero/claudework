@@ -3,8 +3,9 @@
 **Read this first.** Every number on this page is a *simulated estimate* produced by this model. Nothing here has
 been fitted to, or validated against, NFL tracking or play-by-play data. The "target bands" are coarse sanity
 ranges for a generic pass-heavy sample, chosen by hand; landing inside a band means "not obviously absurd", not
-"accurate". Several numbers are still outside their band and are listed as such below. The current numbers are in
-"Final state"; the sections after it are kept as history.
+"accurate". Several numbers are still outside their band and are listed as such below. **The current numbers are
+in "Phase 5 (final pass)".** Everything after that section is history and describes earlier trees: "Final state (end
+of Phase 4)" is commit `eded392`, and the five "Phase 5 (... repair)" sections are intermediate trees.
 
 ## How it is measured
 
@@ -28,10 +29,143 @@ The stock rosters are stars on both sides (skill positions 85-95, QB accuracy 82
 average roster, so the matrix is also run with the `average` profile: QB, receivers, coverage players and both
 lines set to 74 in the ratings the other profiles touch.
 
+## Phase 5 (final pass): the current table
+
+`node scripts/calibrate.mjs --n 150 --matrix --targets` (seed base 1000) and the same with `--seed 52000`, 25,200
+snaps each, stock rosters, final tree of Phase 5. HEAD is commit `eded392` (end of Phase 4); "before" is the tree
+as the five Phase 5 repairs left it, before the final pass. The HEAD and "before" columns at seed 52000 are the
+Phase 5 verifier's runs of the same command (`/tmp/gl-p5/verify-claims/out/cal_head.*`, `cal_work.*`); the final
+columns were run in the final session (`/tmp/gl-p5/final/cal_1000.*`, `cal_52000.*`).
+
+| metric | band | HEAD, seed 52000 | before, 52000 | final, 52000 | final, seed 1000 | |
+|---|---|---|---|---|---|---|
+| Completion % | 58-70 | **75.4** | **76.9** | **77.3** | **77.6** | over the band, 2 points worse than HEAD |
+| Yards / attempt | 6.0-8.5 | **8.6** | 7.9 | 7.8 | 7.8 | in band |
+| Interception % | 1.5-4 | 2.6 | 2.6 | 2.3 | 2.4 | in band |
+| Sack % | 4-9 | 4.1 | **3.3** | **3.5** | **3.6** | under the band |
+| Pressure % | 20-40 | 32 | 29 | 29 | 30 | in band |
+| Throwaway % | - | 2.7 | 2.6 | 2.9 | 2.7 | |
+| Scramble % | - | 0.4 | 0.4 | 0.4 | 0.5 | |
+| Explosive % (20+) | 6-12 | 8.8 | 6.4 | **5.8** | **5.7** | just under the band |
+| Touchdown % | 0-3 | 0.5 | 0.2 | 0.2 | 0.2 | in band |
+| Time to throw (mean, s) | 2.4-3.0 | **2.29** | **2.28** | **2.29** | **2.29** | under the band |
+| Air yards / completion | 6-10 | **5.0** | **5.0** | **5.0** | **5.0** | under the band |
+| YAC / completion | 3.5-6.5 | 6.4 | 5.2 | 5.0 | 5.0 | in band |
+| Drop % | 2-6 | 4.2 | 4.2 | 4.2 | 3.6 | in band |
+
+Out of band on the final tree: completion %, sack rate, explosive plays, time to throw, air yards (five; HEAD had
+four). **Phase 5 as a whole did not bring the passing game into its bands.** It moved yards / attempt and yards after
+the catch in, and moved the sack rate and explosive plays out. The passing game is still a short one: 84% of aimed
+throws travel 0-9 yd, 8% travel 10-19, 2.8% travel 20+ (mean intended air yards 5.4), and the check-release back is
+the target on 19% of throws (seed 1000).
+
+Paired differences on seed 52000 (the same 25,200 play / coverage / seed rows on both trees; 95% intervals):
+
+| | final - HEAD | final - before |
+|---|---|---|
+| Yards / play | -0.71 +/- 0.12 | -0.15 +/- 0.05 |
+| Sack % (all snaps) | -0.59 +/- 0.25 | +0.16 +/- 0.13 |
+| Interception % (all snaps) | -0.33 +/- 0.23 | -0.35 +/- 0.10 |
+| Explosive % | -2.95 +/- 0.38 | -0.54 +/- 0.16 |
+| Sack %, blitz snaps (3,600) | +1.33 +/- 0.58 | +1.44 +/- 0.42 |
+| Sack %, base calls (21,600) | -0.91 +/- 0.28 | -0.05 +/- 0.13 |
+| Explosive %, blitz snaps | -2.03 +/- 0.93 | +0.33 +/- 0.37 |
+| Quarters Match yards / play (1,800) | -2.47 +/- 0.52 | -1.42 +/- 0.42 |
+| Quarters Match sack % | +0.67 +/- 0.87 | +1.33 +/- 0.61 |
+
+By coverage family (final tree, seed 1000):
+
+| family | Comp % | Y/A | INT % | Sack % | Prs % | Expl % | TTT | Air | YAC |
+|---|---|---|---|---|---|---|---|---|---|
+| man | 75.3 | 7.8 | 2.5 | 4.3 | 25 | 7.4 | 2.32 | 5.2 | 5.1 |
+| two-deep zone | 82.5 | 8.7 | 2.0 | 2.4 | 23 | 6.4 | 2.32 | 5.8 | 4.7 |
+| three-deep zone | 79.8 | 7.5 | 3.0 | 3.4 | 23 | 4.6 | 2.38 | 4.9 | 4.5 |
+| quarters | 82.3 | 7.5 | 2.0 | 3.1 | 21 | 3.6 | 2.31 | 4.6 | 4.5 |
+| blitz | 66.3 | 7.2 | 2.1 | 5.1 | 72 | 5.4 | 1.98 | 3.9 | 7.1 |
+
+By play (final tree, seed 1000):
+
+| play | Comp % | Y/A | INT % | Sack % | Expl % | TTT | Air | YAC |
+|---|---|---|---|---|---|---|---|---|
+| dagger | 79.8 | 7.6 | 1.7 | 2.7 | 3.6 | 2.52 | 5.4 | 4.1 |
+| mesh | 81.4 | 8.4 | 2.5 | 3.6 | 4.3 | 2.04 | 4.8 | 5.5 |
+| four_verticals | 74.1 | 7.6 | 2.9 | 5.1 | 10.0 | 3.02 | 5.4 | 4.9 |
+| stick | 73.4 | 7.9 | 2.8 | 5.9 | 2.8 | 2.01 | 6.2 | 4.6 |
+| smash | 88.8 | 8.0 | 1.2 | 2.7 | 4.0 | 2.20 | 4.6 | 4.4 |
+| flood | 71.7 | 9.0 | 2.8 | 1.4 | 10.7 | 2.44 | 7.2 | 5.3 |
+| y_cross | 70.0 | 7.2 | 2.8 | 1.0 | 4.8 | 1.95 | 6.2 | 4.1 |
+| levels | 76.3 | 9.5 | 2.8 | 3.8 | 11.6 | 2.26 | 8.1 | 4.3 |
+| shallow_cross | 86.9 | 8.4 | 0.3 | 2.0 | 5.6 | 1.84 | 3.3 | 6.3 |
+| spacing | 79.1 | 5.5 | 2.8 | 3.9 | 0.7 | 1.89 | 3.4 | 3.6 |
+| mills | 62.5 | 4.9 | 4.7 | 8.9 | 3.2 | 3.22 | 4.6 | 3.3 |
+| drive | 85.7 | 9.4 | 1.1 | 2.8 | 7.6 | 2.23 | 2.2 | 8.8 |
+
+Cells to distrust (final tree, seed 1000): Four Verticals against the Cover 0 blitz 18% complete with 42% sacks;
+Four Verticals against Cover 2 14.7 Y/A, 36% explosive, 12% intercepted; against the zone blitz 19.2 Y/A; Levels
+against Cover 6 18.2 Y/A with 48% explosive and against Cover 3 42% explosive with 13% intercepted; Drive against
+Cover 1 16.5 Y/A with 53% explosive; Flood against Cover 2 Man 16.3; Mesh against Cover 3 Buzz 38% complete, 11%
+intercepted, 12% sacks; Spacing against Cover 3 Sky 59% complete with 13% intercepted; Stick against Quarters Match
+61% with 11% intercepted; Levels against Quarters Match 21% sacks; Mills is sacked on 12-21% against six coverages.
+
+### Football-logic checks on two seed bases (final tree)
+
+| check | seed 1000 | seed 52000 |
+|---|---|---|
+| Man: lower completion % than zone | ok, 75.3 vs 81.4 | ok, 73.3 vs 81.6 |
+| Man: more explosives than zone | ok, 7.4 vs 5.0 | ok, 6.5 vs 5.4 |
+| Blitz: more sacks than base calls | ok, 5.1 vs 3.4 | ok, 5.2 vs 3.2 |
+| Blitz: more explosives than base calls | **fails**, 5.4 vs 5.8 | ok, 6.0 vs 5.8 |
+| Quarters: fewer explosives than the Cover 3 family | ok, 3.6 vs 4.6 | ok, 4.0 vs 4.6 |
+| Four Verticals stresses Cover 3 more than Cover 4 | ok, Y/A 7.1 vs 6.1 | **fails**, Y/A 6.9 vs 7.1 |
+| Smash beats Cover 2 | ok, Y/A 7.0 vs 5.6 against Cover 3; corner route 18% of targets at 39% | ok, 7.8 vs 5.9; 20% at 52% |
+| Flood stresses the Cover 3 flat defender | ok, 72.0% for 8.2 Y/A (Cover 2: 13.1) | ok, 74.0% for 8.2 (Cover 2: 13.5) |
+| Mesh beats man | ok, 80.3% for 10.7 Y/A against 75.3% for 7.8 | ok, 80.0% for 10.4 against 73.3% for 7.4 |
+
+Eight of nine on each base, and a different check fails on each. Read it this way:
+
+* *Blitz explosives* and *Four Verticals against Cover 3 / Cover 4* flip with the seed base: neither is established.
+  Four Verticals is the check-down on 200 of 200 snaps against Cover 3 (and on 99-100 of 100 against Cover 4, the
+  verifier's count); the check compares two check-downs.
+* *Blitz sacks* is now a real difference (+1.44 +/- 0.42 points on blitz snaps against the tree before the final
+  pass) but most of it is one cell, Four Verticals against the Cover 0 blitz.
+* *Quarters explosives* holds on both bases after the weak-apex repair (it was 5.6 against 4.6, failing, on seed
+  52000 before it).
+* *Flood* passes although Flood gains more against Cover 2 than against Cover 3 on both bases: the check is too weak.
+* For reference: HEAD passes 5 of 9 on seed 52000; the tree before the final pass passed 8 of 9 on seed 1000 and 6
+  of 9 on seed 52000.
+
+The quarterback's own estimates (final tree, seed 1000): balls he rated 80-100% to complete at the commit were
+completed 83% of the time, 65-80% -> 78%, 50-65% -> 74%, 30-50% -> 70%, 0-30% -> 64%; interceptions by his estimate
+at the commit 0-2% -> 1.9%, 2-5% -> 3.0%, 5-8% -> 2.4%, 8-12% -> 4.6%, above 12% -> 5.7%. Throws by decision: read
+65%, hot 14%, anticipation 13%, outlet 5%, on the run 2%.
+
+### What the final pass changed, cell by cell (200 paired seeds, `hashSeed(314159, i)`)
+
+| cell | HEAD | before | final |
+|---|---|---|---|
+| Drive v Cover 2 Man | 13.1 yd, 3.0% sacks | 9.2 yd, 26.0% sacks | 11.8 yd, 3.5% sacks |
+| Four Verticals v Cover 0 blitz | 31 INT, 28% sacks | 49 INT, 20% sacks | 10 INT, 42% sacks |
+| Sail v Quarters Match | 6.9 yd, YAC 4.6 | 18.6 yd, YAC 16.0 | 5.9 yd, YAC 3.9 |
+| Drive v Quarters Match | 8.6 yd, YAC 6.9 | 14.8 yd, YAC 13.8 | 6.1 yd, YAC 5.2 |
+| Flood v Quarters Match | 14.7 yd, YAC 13.2 | 14.0 yd, YAC 12.9 | 4.6 yd, YAC 2.3 |
+| Dagger v Quarters Match | 14.5 yd, YAC 11.7 | 10.1 yd, YAC 6.0 | 7.6 yd, YAC 4.0 |
+| Dagger v Cover 3 (the demo play) | 6.6 yd, 2.0% sacks | 5.1 yd, 5.5% | 5.2 yd, 6.0% |
+| Mesh v Cover 3 Buzz | 8.0 yd, 0% sacks, 7 INT | 2.6 yd, 14%, 18 INT | 2.6 yd, 14%, 18 INT (not fixed) |
+| Hank v Cover 3 Sky | 5.8 yd, 3% sacks, 2 INT | 3.1 yd, 18%, 16 INT | 3.1 yd, 18%, 16 INT (not fixed) |
+| Four Verticals v Cover 2 | 6.3 yd, 2% explosive | 16.1 yd, 38% | 16.1 yd, 38% (not fixed) |
+| Four Verticals v Cover 3 | 10.1 yd | 7.5 yd | 7.5 yd (not fixed) |
+
+D-line Reaction (4 concepts x 4 coverages x 25 seeds = 400 snaps a level, the verifier's `dlrea.mjs`): sacks at 25 /
+35 / 50 / 99 were 36 / 12 / 9 / 7 and are 5 / 3 / 6 / 10; pressures were 249 / 112 / 88 / 99 and are 90 / 89 / 91 / 107.
+
+The roster-profile and one-rating-at-a-time tables further down this page were NOT re-run on the final tree. The
+Phase 5 verifier's 25-against-99 sweep (3,456 paired snaps a rating, before the final pass) is summarised in
+`DECISIONS.md`, "Known simplifications and limitations".
+
 ## Final state (end of Phase 4, after the final pass)
 
-`node scripts/calibrate.mjs --n 150 --matrix`, 25,200 snaps, stock rosters, final tree. This is the current table;
-everything below it on this page is history and describes earlier trees.
+`node scripts/calibrate.mjs --n 150 --matrix`, 25,200 snaps, stock rosters, the tree at the end of Phase 4 (commit
+`eded392`). History: the current table is "Phase 5 (final pass)" above.
 
 | metric | band | final (n=150) | |
 |---|---|---|---|
@@ -169,7 +303,8 @@ Other measurements on the final tree:
 * Levels against Cover 3 (300 seeds): the post is the target on 238 snaps: 138 complete for 29.1 yd on average,
   28 intercepted. Four Verticals against Cover 3: all 300 targets are the check-release back.
 * Speed: 300 default light plays in 2.76 s single-threaded on the build container (109 plays/s); the calibration
-  matrix ran at 357 plays/s on 4 threads.
+  matrix ran at 357 plays/s on 4 threads. (Phase 4 figures. After the Phase-5 speed repair: about 140 warm and 100
+  cold on one thread, about 510 on four - see "Phase 5 (speed repair)".)
 
 ### Known residual problems, final
 
@@ -189,6 +324,260 @@ Other measurements on the final tree:
 7. Ratings with no measurable effect on outcomes, or the wrong sign: table above.
 8. Runaway sack rates for a poor quarterback or a poor line (27-29%).
 9. Seventeen play / coverage cells above 15 Y/A: examples under the per-play table.
+
+## Phase 5 (speed repair): every number identical, engine about 1.19x faster
+
+The speed repair (`notes/phase5-perf.md`) changes no outcome. `node scripts/calibrate.mjs --n 150 --json` before and
+after it (25,200 snaps, stock rosters, seed base 1000) writes byte-identical row files and prints the same report,
+so the tables of the rush repair below are also the current ones: completion 77.1%, Y/A 7.9, INT 2.7%, sack 3.5%,
+pressure 30%, time to throw 2.28 s, air yards 5.1, YAC 5.2, explosive 6.2%; football-logic checks 8 of 9.
+
+| Speed (default play unless stated) | Before | After | Sample |
+|---|---|---|---|
+| Paired CPU time per play, one thread (ratio) | 1 | 1 / 1.196 and 1 / 1.188 | 2 runs x 4,800 plays per arm; control 1.004 |
+| Warm single thread, quiet host (plays/s, median of 5 x 400) | 119.0 / 117.2 / 120.8 | 140.1 / 139.9 / 141.5 | 3 interleaved runs |
+| Cold single thread, 300 plays in a fresh process (plays/s) | 90.4 / 89.8 / 90.5 | 101.7 / 99.6 / 100.8 | 3 runs |
+| This matrix on 4 threads, wall time (plays/s) | 422 / 427 | 508 / 516 | 2 x 25,200 plays |
+
+The single-thread target of 150 plays/s is not reached. The host's own speed moved by 10-15% within the session
+(the "before" tree read 126 at one point and 106 at another), so the ratios are the reliable figures.
+
+## Phase 5 (rush repair): Mesh beats man, explosives come into band, completion and sacks do not improve
+
+`node scripts/calibrate.mjs --n 150` (25,200 snaps, stock rosters, seed base 1000) on the tree after the Phase-5
+rating-effects repair ("before") and after the rush repair (`notes/phase5-rush.md`, DECISIONS.md "Phase 5 - rush"):
+
+| | comp % | Y/A | INT % | sack % | pressure % | TTT s | air / comp | YAC | explosive % |
+|---|---|---|---|---|---|---|---|---|---|
+| band | 58-70 | 6-8.5 | 1.5-4 | 4-9 | 20-40 | 2.4-3.0 | 6-10 | 3.5-6.5 | 6-12 |
+| before | 76.4 | 7.7 | 2.9 | 3.6 | 32 | 2.26 | 5.0 | 5.1 | 5.8 |
+| after | 77.1 | 7.9 | 2.7 | 3.5 | 30 | 2.28 | 5.1 | 5.2 | 6.2 |
+
+Out of band after: completion (**worse**, 76.4 -> 77.1), sack rate (**worse**, 3.6 -> 3.5, below the band), time to
+throw, air yards. Explosive plays came back into band. The quarterback now sees throwing lanes past defenders who
+are running away from him, and Mesh is completed against man; both add completions and take away sacks.
+
+By coverage family, after:
+
+| family | Comp % | Y/A | INT % | Sack % | Prs % | Expl % | TTT | Air | YAC |
+|---|---|---|---|---|---|---|---|---|---|
+| man | 74.5 | 7.9 | 2.4 | 4.7 | 27 | 8.6 | 2.36 | 5.4 | 5.2 |
+| two-deep zone | 82.6 | 8.7 | 1.9 | 2.4 | 22 | 6.4 | 2.32 | 5.8 | 4.7 |
+| three-deep zone | 79.4 | 7.5 | 3.0 | 3.5 | 24 | 4.7 | 2.38 | 4.9 | 4.5 |
+| quarters | 82.5 | 8.2 | 2.4 | 2.1 | 20 | 4.6 | 2.30 | 4.4 | 5.5 |
+| blitz | 64.8 | 7.1 | 4.2 | 3.9 | 68 | 5.2 | 1.88 | 3.8 | 7.1 |
+
+Football-logic checks, after (same run): eight of nine pass.
+
+| check | result |
+|---|---|
+| Man: lower completion % than zone | ok, 74.5 vs 81.4 |
+| Man: more explosives than zone | ok, 8.6 vs 5.3 |
+| Blitz: more sacks than base calls | ok, 3.9 vs 3.4 - a small margin (before, n=100: 3.6 vs 3.7) |
+| Blitz: more explosives than base calls | **fails**, 5.2 vs 6.4 |
+| Quarters: fewer explosives than the Cover 3 family | ok, 4.6 vs 4.7 - a hair |
+| Four Verticals stresses Cover 3 more than Cover 4 | ok, Y/A 7.1 vs 6.1 |
+| Smash beats Cover 2 | ok, Y/A 7.9 vs 5.6 against Cover 3; the corner route is 15% of targets at 60% - all of them the weak-side corner; the keyed one is thrown 0 times in 100 |
+| Flood stresses the Cover 3 flat defender | ok, 72.0% for 8.2 Y/A |
+| Mesh beats man | ok, 80.2% for 10.7 Y/A against 74.5% for 7.9 for all plays against man (before, n=100: 64.7% for 5.2) |
+
+Paired on the calibration seeds, 100 a cell, before -> after: both blitzes (2,400 snaps) sacks +0.33 +/- 0.17
+points, interceptions -0.42 +/- 0.28, -0.30 +/- 0.11 yd/play; the twelve base calls (14,400) sacks -0.33 +/- 0.08
+points, +0.40 +/- 0.03 yd/play. Cover 0: pressure 44 -> 27% of snaps, Y/A 5.9 -> 6.7.
+
+Mesh (Gun 2x2, 150 seeds a coverage, before -> after): Cover 1 86.1% / 6.4 Y/A -> 94.4% / 9.0; Cover 1 Robber
+77.0% / 6.5 -> 87.1% / 14.2 (sacks 8.7 -> 11.3%); Cover 2 Man 36.0% / 3.2 with 20.0% intercepted -> 84.7% / 12.5
+with 0.7%; Cover 0 52.4% / 6.6 -> 54.6% / 7.3; Cover 2, Cover 3, Quarters Match within 0.3 yd/play; Tampa 2 +0.9.
+
+Weak line and weak quarterback (scratch sweep, 480 snaps a level: Cover 1 / 2 / 3 / Quarters Match x 12 plays x 10
+seeds; all of a group's ratings set to one level), unchanged by this repair:
+
+| level | 40 | 55 / 58 | 65 / 66 | 74 | 82 / 85 | 90 | stock |
+|---|---|---|---|---|---|---|---|
+| line (pbk anc ftw bwr str awr), sack % | - | 33.1 | 22.9 | 17.1 | 9.4 | 2.7 | 3.3 |
+| quarterback (ten ratings), sack % | 28.8 | 13.3 | 11.5 | 5.4 | 3.3 | - | 3.3 |
+
+## Phase 5 (rating effects repair): two ratings repaired, the sack rate falls out of band
+
+`node scripts/calibrate.mjs --n 150` (25,200 snaps, stock rosters, seed base 1000) on the tree after the Phase-5 zone
+repair ("before") and after the rating-effects repair (`notes/phase5-attrs.md`, DECISIONS.md "Phase 5 - rating
+effects"):
+
+| | comp % | Y/A | INT % | sack % | pressure % | TTT s | air / comp | YAC | explosive % |
+|---|---|---|---|---|---|---|---|---|---|
+| band | 58-70 | 6-8.5 | 1.5-4 | 4-9 | 20-40 | 2.4-3.0 | 6-10 | 3.5-6.5 | 6-12 |
+| before | 75.3 | 7.6 | 3.0 | 4.6 | 34 | 2.28 | 5.1 | 4.9 | 6.0 |
+| after | 76.4 | 7.7 | 2.9 | 3.6 | 32 | 2.26 | 5.0 | 5.1 | 5.8 |
+
+**Worse after:** the sack rate (4.6 -> 3.6%) is now below its band, and completion (75.3 -> 76.4%), time to throw
+(2.28 -> 2.26 s), air yards (5.1 -> 5.0) and explosive plays (6.0 -> 5.8%) each moved further out. Out of band after:
+completion, sacks, time to throw, air yards, explosive plays. The same four football-logic checks fail (blitz sacks
+3.5 v 3.6, blitz explosives 5.3 v 5.9, quarters v Cover 3 explosives 4.7 v 4.5, Mesh v man).
+
+Where it comes from: the quarterback's high-low read now follows the key defender's feet, so against a defender who
+sinks he throws the low route at once instead of waiting on the high one. Toggling the two changes on 50 seeds
+(8,400 snaps): neither 5.1% sacks / 73.8% complete, the read alone 4.1 / 75.0, both 4.0 / 75.0 (these 50-seed runs
+were made with a third change in the tree that was later taken out, so compare them with each other only).
+
+| | comp % before | after | Y/A before | after | sack % before | after | median release s before | after |
+|---|---|---|---|---|---|---|---|---|
+| Drive | 72.2 | 80.7 | 9.2 | 9.8 | 13.8 | 6.4 | 2.43 | 2.50 |
+| Smash | 83.9 | 88.8 | 7.3 | 8.0 | 5.6 | 3.2 | 2.13 | 1.85 |
+| Levels | 76.0 | 75.8 | 8.8 | 9.3 | 1.2 | 0.9 | 1.85 | 2.12 |
+| Shallow Cross | 84.6 | 85.6 | 9.4 | 9.0 | 1.6 | 1.5 | 1.75 | 1.75 |
+| Flood | 72.0 | 72.2 | 9.8 | 9.9 | 1.4 | 1.2 | 2.57 | 2.58 |
+| the seven other plays | | | | | sack rate within 0.4 points | | | |
+
+| family | comp % before | after | sack % before | after |
+|---|---|---|---|---|
+| man | 71.0 | 71.8 | 5.5 | 5.4 |
+| zone2 (Cover 2, Tampa 2, Cover 6) | 78.7 | 81.9 | 5.3 | 2.3 |
+| zone3 | 79.9 | 79.7 | 3.6 | 3.6 |
+| zone4 (Cover 4 drop, Quarters Match) | 80.9 | 82.3 | 4.0 | 2.1 |
+| blitz | 66.1 | 65.7 | 3.6 | 3.5 |
+
+Per coverage after (comp % / Y/A / INT % / sack %): cover0 67.0 / 5.9 / 4.1 / 3.5; cover1 77.1 / 7.8 / 2.1 / 3.7;
+cover1_robber 76.7 / 7.5 / 1.9 / 5.9; cover2 80.4 / 8.0 / 2.8 / 2.8; cover2_man 66.3 / 7.0 / 3.8 / 8.7; tampa2
+86.0 / 9.0 / 1.7 / 2.5; cover3 75.8 / 7.1 / 3.3 / 4.9; cover3_buzz 75.6 / 7.1 / 3.7 / 3.6; cover3_sky 87.5 / 8.1 /
+1.7 / 2.3; cover4_drop 84.4 / 7.7 / 1.1 / 2.8; quarters_match 80.3 / 8.7 / 3.7 / 1.3; cover6 79.4 / 8.5 / 2.1 /
+1.7; cover0_blitz 57.6 / 6.1 / 6.9 / 4.6; zone_blitz 73.9 / 8.9 / 2.0 / 2.4.
+
+### Rating effects after the repair (25 v 99 on identical seeds, 12-play mix, `runPlayLight`)
+
+`cd /tmp/gl-p5/attrs && node h.mjs "$(cat primary.json)"` (harness and outputs are scratch files, not in the
+repository). +/- is one standard error of the paired difference; "pts" are percentage points of snaps.
+
+| rating (group, coverages) | N / arm | yd/play before | after | other, after |
+|---|---|---|---|---|
+| QB Anticipation (all 14) | 3,360 | -0.50 +/- 0.12 | -0.17 +/- 0.10 | sacks -0.8 +/- 0.3 pts, INT +0.4 +/- 0.2 |
+| QB Pocket Awareness (all 14) | 3,360 | -0.01 +/- 0.10 (N=1,680) | +0.01 +/- 0.09 | sacks 5.7 / 5.4 / 4.5 / 3.1% at 25 / 60 / 92 / 99 (was 5.5 -> 4.6 at 25 -> 99); throw-aways 2.4 -> 4.5% |
+| Cover players' Play Recognition (7 zone) | 3,360 | -0.04 +/- 0.21 (N=1,680) | -0.07 +/- 0.14 | completions -2.9 +/- 0.7 pts, INT +0.4 +/- 0.3, pressure -0.4 +/- 0.6 (was -2.2 +/- 0.9) |
+| Cover players' Man Coverage (4 man) | 1,632 | -0.04 +/- 0.14 | -0.11 +/- 0.14 | completions -2.0 +/- 0.9 pts. Not repaired |
+| Receivers' route running (all 14) | 1,680 | +0.17 +/- 0.14 | +0.22 +/- 0.13 | Not repaired |
+| Receivers' route running (4 man) | 1,632 | +0.16 +/- 0.14 | +0.26 +/- 0.14 | Not repaired |
+| Cover players' Acceleration (all 14) | 1,680 | -0.15 +/- 0.23 | -0.31 +/- 0.22 | pressure -3.2 +/- 1.0 pts (wrong way; was -4.4 +/- 1.0). Not repaired |
+
+By play, Anticipation after (N=280 each): Mesh -1.96 +/- 0.52, Mills -0.80 +/- 0.71 (interceptions 8 v 22), Stick
+-0.46 +/- 0.43, Shallow Cross +1.35 +/- 0.31, Dagger +0.40 +/- 0.25, Drive -0.04 +/- 0.16 (was -3.82 +/- 0.59), the
+other six within +/- 0.25. By play, defenders' Play Recognition in zone after (N=280 each): Dagger -1.74 +/- 0.28,
+Mesh -1.58 +/- 0.48, Mills -0.92 +/- 0.50, Spacing -0.45 +/- 0.26, and the wrong way on Levels +2.01 +/- 0.63,
+Shallow Cross +1.44 +/- 0.37, Four Verticals +1.39 +/- 0.56.
+
+## Phase 5 (zone coverage repair): yards after the catch and yards / attempt come into band
+
+`node scripts/calibrate.mjs --n 150` (25,200 snaps, stock rosters, seed base 1000) on the tree after the Phase-5
+quarterback repair ("before") and after the zone repair (`notes/phase5-zone.md`):
+
+| | comp % | Y/A | INT % | sack % | pressure % | TTT s | air / comp | YAC | explosive % |
+|---|---|---|---|---|---|---|---|---|---|
+| band | 58-70 | 6-8.5 | 1.5-4 | 4-9 | 20-40 | 2.4-3.0 | 6-10 | 3.5-6.5 | 6-12 |
+| before | 76.0 | 8.8 | 2.8 | 4.2 | 33 | 2.29 | 5.1 | 6.5 | 9.1 |
+| after | 75.3 | 7.6 | 3.0 | 4.6 | 34 | 2.28 | 5.1 | 4.9 | 6.0 |
+
+Out of band after: completion %, time to throw, air yards (all unchanged), and explosive plays, which the script
+now flags as just under its floor of 6 (it prints 6.0). Yards / attempt is in band for the first time.
+
+| coverage | Y/A before | after | YAC before | after | explosive % before | after | sack % before | after |
+|---|---|---|---|---|---|---|---|---|
+| cover0 | 8.8 | 5.7 | 8.7 | 4.0 | 10.8 | 3.2 | 3.5 | 3.5 |
+| cover1 | 10.3 | 7.6 | 8.9 | 5.3 | 18.2 | 10.3 | 4.4 | 4.4 |
+| cover1_robber | 8.2 | 6.8 | 5.4 | 3.6 | 11.6 | 8.0 | 6.1 | 6.1 |
+| cover2 | 8.0 | 7.6 | 4.7 | 4.2 | 7.9 | 6.7 | 5.8 | 6.1 |
+| cover2_man | 7.7 | 7.3 | 5.8 | 5.1 | 10.1 | 7.7 | 8.2 | 8.2 |
+| tampa2 | 8.9 | 8.8 | 4.6 | 4.9 | 5.8 | 4.9 | 3.8 | 4.1 |
+| cover3 | 8.2 | 7.0 | 5.2 | 3.8 | 6.9 | 5.2 | 3.1 | 4.7 |
+| cover3_buzz | 8.1 | 7.1 | 5.5 | 4.4 | 5.2 | 3.9 | 2.4 | 3.7 |
+| cover3_sky | 9.1 | 8.0 | 6.2 | 5.0 | 6.2 | 3.8 | 1.6 | 2.3 |
+| cover4_drop | 9.2 | 7.9 | 6.3 | 4.7 | 7.1 | 4.5 | 4.6 | 6.2 |
+| quarters_match | 10.4 | 8.4 | 7.9 | 5.5 | 12.8 | 6.8 | 2.5 | 1.8 |
+| cover6 | 8.9 | 8.2 | 4.6 | 3.8 | 9.2 | 7.8 | 5.2 | 5.7 |
+| cover0_blitz | 7.4 | 6.3 | 9.3 | 7.5 | 7.4 | 5.8 | 4.8 | 4.8 |
+| zone_blitz | 9.8 | 9.0 | 8.8 | 7.7 | 7.8 | 5.1 | 2.4 | 2.4 |
+
+The man coverages move too: the "play the man, not the empty catch point" rule applies to every defender who
+breaks on a ball he cannot reach in time, whatever his assignment. Quarters Match interceptions rose from 2.3 to
+3.8% and its sacks fell from 2.5 to 1.8% (under the band's 4).
+
+Football-logic checks: the same four fail, with smaller gaps for two of them - blitz sacks 3.6 against 4.7 for base
+calls, blitz explosives 5.4 against 6.1, quarters explosives 5.7 against Cover 3's 4.3 (was 9.9 against 6.1), Mesh
+against man 5.0 Y/A against 6.8 for all plays.
+
+Defect rows, 200 paired seeds each (1000-1199), demo play (Dagger from trips) unless stated; "+H across" is the
+editor's motion (route re-fitted):
+
+| row | | yd/play | YAC | explosive % | 20+ YAC, % of completions | INT | sacks |
+|---|---|---|---|---|---|---|---|
+| Cover 3, +H across | before | 21.1 | 17.6 | 77.5 | 10.2 | 1 | 0 |
+| | after | 11.1 | 6.9 | 14.0 | 0.5 | 2 | 0 |
+| Quarters Match, +H across | before | 29.9 | 26.6 | 66.0 | 64.0 | 0 | 1 |
+| | after | 11.6 | 7.2 | 4.0 | 3.7 | 0 | 1 |
+| Cover 6, +H across | before | 24.6 | 20.4 | 90.0 | 40.9 | 0 | 1 |
+| | after | 16.4 | 12.0 | 39.0 | 7.8 | 0 | 1 |
+| Cover 4 (drop), +H across | before | 23.9 | 19.5 | 90.0 | 39.2 | 0 | 1 |
+| | after | 15.9 | 11.5 | 39.0 | 7.8 | 0 | 1 |
+| Cover 2, +H across | before | 9.6 | 7.6 | 26.5 | 8.5 | 8 | 0 |
+| | after | 8.3 | 5.9 | 19.0 | 3.9 | 7 | 0 |
+| Quarters Match | before | 15.6 | 12.3 | 24.0 | 3.6 | 0 | 0 |
+| | after | 9.2 | 4.9 | 9.0 | 2.1 | 1 | 0 |
+| Cover 4 (drop) | before | 11.7 | 8.6 | 12.5 | 8.6 | 0 | 0 |
+| | after | 8.4 | 5.3 | 0.5 | 0.5 | 0 | 0 |
+| Cover 3 | before | 7.2 | 6.0 | 3.0 | 1.3 | 2 | 5 |
+| | after | 5.1 | 4.2 | 1.5 | 1.4 | 2 | 12 |
+| Shallow Cross v Cover 3 | before | 12.0 | 9.5 | 1.5 | 0.5 | 0 | 0 |
+| | after | 8.7 | 5.8 | 1.5 | 0.5 | 1 | 0 |
+| Levels v Quarters Match | before | 9.6 | 7.9 | 13.0 | 15.2 | 1 | 2 |
+| | after | 8.2 | 6.1 | 5.5 | 5.8 | 1 | 2 |
+| Levels v Cover 3 | before | 13.4 | 2.7 | 42.0 | 0.8 | 23 | 3 |
+| | after | 12.1 | 1.9 | 40.5 | 0.0 | 25 | 4 |
+| Scissors v Cover 2 | before | 1.4 | 2.5 | 0.0 | 0.0 | 39 | 16 |
+| | after | 4.4 | 2.9 | 1.5 | 0.6 | 1 | 13 |
+| Scissors v Cover 3 | before | 4.9 | 4.0 | 1.0 | 0.7 | 14 | 9 |
+| | after | 3.4 | 2.9 | 0.0 | 0.0 | 13 | 14 |
+
+Not improved: Levels against Cover 3 (the post is still thrown 153 times in 200 for 40% explosives and 25
+interceptions), Scissors (check-down on 123 / 182 of 200 snaps), Cover 6 and Cover 4 against H across (still
+16 yd/play), Cover 3 Sky against the demo play (9.8 yd/play, all check-downs). Worse: sacks against Cover 3 on the
+demo play (5 -> 12 of 200) and on Scissors (9 -> 14).
+
+Zone Coverage now moves yards on the crosser (120 paired seeds, the seven coverage players' `zcv` 40 against 95, H
+across): Cover 3 16.5 -> 9.7 yd/play, Cover 6 22.8 -> 10.4, Cover 4 (drop) 22.0 -> 9.8.
+
+## Phase 5 (quarterback repair): calibration did not move
+
+`node scripts/calibrate.mjs --n 150` on the Phase-5 tree (25,200 snaps, stock rosters, seed base 1000), against the
+same command on the tree before it:
+
+| | comp % | Y/A | INT % | sack % | pressure % | TTT s | air / comp | YAC | explosive % |
+|---|---|---|---|---|---|---|---|---|---|
+| band | 58-70 | 6-8.5 | 1.5-4 | 4-9 | 20-40 | 2.4-3.0 | 6-10 | 3.5-6.5 | 6-12 |
+| before Phase 5 | 76.0 | 8.6 | 2.8 | 4.1 | 33 | 2.28 | 5.0 | 6.3 | 8.7 |
+| after Phase 5 | 76.0 | 8.8 | 2.8 | 4.2 | 33 | 2.29 | 5.1 | 6.5 | 9.1 |
+
+Out of band, unchanged: completion %, yards / attempt (0.2 worse), time to throw, air yards. Target depth after:
+behind the line 4.3%, 0-9 yd 83.2%, 10-19 yd 10.2%, 20+ yd 2.2%. Throws by decision: read 63%, hot 17%,
+anticipation 13%, outlet 6%. Football-logic checks: the same four fail (blitz sacks 3.6 against 4.3 for base calls,
+blitz explosives 7.6 against 9.3, quarters explosives 9.9 against Cover 3's 6.1, Mesh against man 5.6 Y/A against
+8.8 for all plays).
+
+The matrix runs every play on 1st & 10 with the default plan, where Phase 5 deliberately changes little (the
+quarterback reads his primary through its break on 3rd / 4th down or with an aggressive plan). What Phase 5 does
+change, 200 paired seeds a row (seeds 1000-1199; scratch script, see `notes/phase5-qb.md`):
+
+| situation | | first downs % | check-down share | sack % | INT % | yd/play |
+|---|---|---|---|---|---|---|
+| Dagger v Cover 3, 3rd & 12 | before | 16.0 | 79% | 4.0 | 2.0 | 5.32 |
+| | after | 45.0 | 24% | 2.5 | 3.5 | 12.01 |
+| Dagger v Cover 3, 4th & 12 | before | 17.5 | 70% | 3.5 | 2.5 | 5.56 |
+| | after | 44.0 | 19% | 2.0 | 4.5 | 11.46 |
+| Dagger v Cover 2, 3rd & 12 | before | 3.0 | 99% | 13.5 | 0.0 | 3.55 |
+| | after | 12.5 | 95% | 0.5 | 0.5 | 8.96 |
+| Dagger v Cover 1, 3rd & 12 | before | 8.5 | 83% | 4.5 | 3.5 | 3.47 |
+| | after | 20.0 | 58% | 12.0 | 7.5 | 4.31 |
+| Four Verticals v Cover 2, 1st & 10 | before | 3.0 | 100% | 0.5 | 0.0 | 6.27 |
+| | after | 50.0 | 37% | 0.0 | 4.5 | 18.22 |
+
+The 12 yd/play on 3rd & 12 against Cover 3 and the 18 yd/play of Four Verticals against Cover 2 are too high: the
+dig gains 26 yd a completion and the seam 36. The tackling and deep-zone side of that was not worked on.
 
 ## History: Phase 4 simulation repair, before / after (150 seeds per cell, stock rosters)
 

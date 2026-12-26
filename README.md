@@ -36,7 +36,7 @@ Needs Node 20 or newer (built with Node 22). Nothing is downloaded: there are no
 a Playwright / Chromium installation that must already be on the machine.
 
 ```
-npm test                  # all unit, integration and integrity tests (1,368 tests, about 2.5 minutes)
+npm test                  # all unit, integration and integrity tests (1,418 tests, about 2.5 minutes)
 node scripts/build.mjs    # bundles src/ into index.html and dist/index.html
 node scripts/serve.mjs    # static server on http://localhost:5173 (PORT=8080 to change; --csp for a strict CSP)
 node scripts/smoke.mjs    # drives the built index.html in headless Chromium: desktop 1440x900 and phone 412x915
@@ -151,7 +151,7 @@ V8 (Node and Chromium) only.
 ## Limitations
 
 Read this before trusting a number. The complete list is the last section of `DECISIONS.md`; measurements are in
-`docs/CALIBRATION.md` under "Final state".
+`docs/CALIBRATION.md` under "Phase 5 (final pass)" and in `notes/phase5-final.md`.
 
 **Scope**
 - Pass plays only. No run game, play-action hand-off, screens with pulling linemen, penalties, fumbles or special
@@ -159,20 +159,31 @@ Read this before trusting a number. The complete list is the last section of `DE
 - One play at a time: no drives, clock or score carried between plays.
 - The defense does not react to down, distance, clock or score, and zone coverage does not adjust to motion.
 
-**Known football problems** (final tree, 150 seeds per play / coverage pair unless stated)
-- The passing game is too short and too easy: 76% completions, 5.0 air yards per completion, 2.28 s to throw,
-  8.6 yards per attempt. 84% of throws travel under 10 yards.
-- The demo play is Dagger, but its dig is not thrown against Cover 3 (0 of 200 seeds); the ball goes to the
-  shallow cross or the back.
-- Quarters Match gives up too much after the catch (14.8 yards per play on the demo play).
-- Sending the demo play's H receiver across in motion is worth about 22 yards per play against Cover 3. The
-  Optimizer finds this and labels it "too good to be true". It is a model weakness.
-- On third or fourth and long the quarterback still checks down on most snaps.
-- Levels' post against Cover 3 is far too productive; Four Verticals against Cover 3 is always a check-down.
-- Blitzes sack less often than base calls.
-- Man Coverage, receivers' route running and Pocket Awareness ratings change individual plays but not measurable
-  outcomes; defenders' Play Recognition slightly lowers their interceptions in zone.
-- A poor quarterback or a poor offensive line is sacked on 27-29% of dropbacks.
+**Known football problems** (final tree of Phase 5; 150 seeds per play / coverage pair on two seed bases, or 200
+paired seeds for single cells; "verifier" = measured by the Phase 5 verifiers before the last pass and not re-run)
+- The passing game is too short and too easy: 77.5% completions (sanity band 58-70), 5.0 air yards per completion
+  (6-10), 2.29 s to throw (2.4-3.0). 84% of throws travel under 10 yards. Sacks (3.5%) and gains of 20+ (5.8%) are
+  just under their bands. Five of these measures are out of band; at the end of Phase 4 it was four.
+- The demo play is Dagger, but its dig is not thrown against Cover 3 on first down (0 of 200 seeds); the play gains
+  5.2 yards (6.6 at the end of Phase 4) and the quarterback is under pressure on half the snaps.
+- Mesh against Cover 3 Buzz (2.6 yards a play, 14% sacks, 11% intercepted) and Hank against Cover 3 Sky (3.1 yards,
+  18% sacks) are broken: the flat defender jumps a throw the quarterback rates at 90%.
+- Four Verticals against Cover 2 gains 16 yards a play with 38% of snaps going for 20+; against Cover 3 it is
+  always the check-down; against the Cover 0 blitz the quarterback is sacked on 42% of snaps.
+- Sending the demo play's H receiver across in motion still gains 12-17 yards a play against Cover 3, Cover 6 and
+  Cover 4 (verifier): zone coverage does not re-align to motion. The Optimizer finds this and labels it "too good
+  to be true". It is a model weakness.
+- On third and long the offense converts less often than at the end of Phase 4 across 16 concepts (21.9% against
+  26.5%, verifier); against Tampa 2 a 4-yard check-down converts 3rd & 12 on 86% of snaps (verifier).
+- The check-down to the back gains 11-13 yards against two-deep zones (verifier). One receiver takes more than 85%
+  of the targets in about half of all play / coverage pairs (verifier).
+- Quarters Match against trips may now be too tight (Flood 4.6 yards a play; it was 14-19 before the last pass).
+- Ratings that work backwards or do nothing on 3,456 paired snaps (verifier): receivers' Short Route Running costs
+  0.37 yards a play; coverage defenders' Acceleration lowers the pressure rate; QB Anticipation, Strength, Medium
+  and Deep Route Running, D-line Pursuit and Play Recognition, Route Recognition and Man Coverage do not move yards.
+  D-line Reaction was backwards and is repaired.
+- A backup offensive line barely shows on Smash (5% sacks against an elite rush; 38% at the end of Phase 4).
+- A poor quarterback or a poor offensive line is sacked on 29-33% of dropbacks at ratings of 40 / 58.
 
 **Not built**
 - Free-drawn zones, custom personnel packages, substitutions, saved formations and route templates, printable
@@ -180,7 +191,9 @@ Read this before trusting a number. The complete list is the last section of `DE
 
 **Devices and speed**
 - Never run on a physical Android phone; only headless Chromium with touch emulation.
-- About 109 plays per second on one thread of the build machine; batches use up to three workers.
+- About 127 plays per second on one thread of the build machine once warm, measured like for like against 124 at
+  the end of Phase 4 (the engine is 11% faster per tick, the plays are 9% longer; the target was 150); batches use up
+  to three workers.
 - Determinism is verified on Chrome's engine only; Firefox or Safari could differ on some seeds.
 
 ## Where things are written down
@@ -189,5 +202,6 @@ Read this before trusting a number. The complete list is the last section of `DE
 - `DECISIONS.md` - every design choice; index at the top, limitations at the end.
 - `docs/CALIBRATION.md` - bands, final tables, residual problems, history.
 - `docs/FORMULAS.md` - every rating-to-physics formula and model constant.
-- `notes/phase4-final.md` - the last engineer's hand-off: verifier findings and what happened to each.
+- `notes/phase5-final.md` - the last engineer's hand-off for Phase 5: verifier findings and what happened to each.
+- `notes/phase4-final.md` - the same for Phase 4.
 - `notes/phase3-controls.md` - every control and what it changes.

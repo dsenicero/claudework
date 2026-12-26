@@ -216,13 +216,22 @@ test('overlays show recorded values: separation labels equal the recorded metric
 });
 
 test('pursuit only appears once a ball carrier is running after the catch; blocking only while pairs are engaged', () => {
-  const catchEvt = rec.events.find((e) => e.type === 'catch');
-  assert.ok(catchEvt, 'the demo seed completes the pass');
+  // (Phase 5 zone repair: on the demo seed the shallow cross is now intercepted by the curl-flat defender, so this
+  //  test takes the first seed from the demo seed upward whose recording has a catch and at least half a second of
+  //  run after it. What is asserted about the pursuit overlay is unchanged.)
+  let catchRec = null;
+  let catchEvt = null;
+  for (let seed = play.seed; seed < play.seed + 20 && !catchEvt; seed++) {
+    const r = seed === play.seed ? rec : runPlay(play, { seed }).recording;
+    const e = r.events.find((x) => x.type === 'catch');
+    if (e && r.frames[r.frames.length - 1].tick >= e.tick + 30) { catchRec = r; catchEvt = e; }
+  }
+  assert.ok(catchEvt, 'one of the 20 seeds from the demo seed upward completes the pass and runs after the catch');
   const before = fakeCtx();
-  DRAW.pursuit(before, makeView('replay', catchEvt.tick - 30, play, rec));
+  DRAW.pursuit(before, makeView('replay', catchEvt.tick - 30, play, catchRec));
   assert.equal(before.calls.stroke, 0);
   const after = fakeCtx();
-  DRAW.pursuit(after, makeView('replay', catchEvt.tick + 30, play, rec));
+  DRAW.pursuit(after, makeView('replay', catchEvt.tick + 30, play, catchRec));
   assert.ok(after.calls.stroke > 3);
   const pre = fakeCtx();
   DRAW.blocking(pre, makeView('replay', 0, play, rec));

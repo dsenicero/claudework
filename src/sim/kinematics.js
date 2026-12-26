@@ -224,14 +224,23 @@ export function timeToReach(player, fromSpeed, distance, capSpeed) {
   let vm = d.maxSpeed > 0 ? d.maxSpeed : 0;
   if (capSpeed > 0 && capSpeed < vm) vm = capSpeed;
   if (!(vm > 0)) return Infinity;
-  let v = num(fromSpeed, 0);
+  let v = +num(fromSpeed, 0);
   if (v < 0) v = 0;
   if (v > vm) v = vm;
   const h = 1 / 30;
   let x = 0;
   let t = 0;
+  // forwardAccelOf(d, v) is written out in the loop (its per-player constants hoisted) so the loop state stays in
+  // registers: same expressions, same order, bit for bit (pinned by tests/regression/phase5-perf.test.js)
+  const dvm = d.maxSpeed;
+  const drive = driveOf(d);
+  const n = d.accelCurveExp > 0 ? d.accelCurveExp : 2;
   for (let i = 0; i < 240; i++) {
-    const a = forwardAccelOf(d, v);
+    let a = 0;
+    if (dvm > 0) {
+      const f = v <= 0 ? 0 : v / dvm;
+      if (!(f >= 1)) a = drive * (1 - (n === 2 ? f * f : Math.pow(f, n)));
+    }
     let v2 = v + a * h;
     if (v2 > vm) v2 = vm;
     const stepLen = 0.5 * (v + v2) * h;
@@ -414,10 +423,10 @@ function coast(p, vx, vy, s, brake) {
 
 function stepPlayer(p, slow) {
   const d = p.d;
-  let vx = num(p.vx, 0);
-  let vy = num(p.vy, 0);
+  let vx = +num(p.vx, 0);
+  let vy = +num(p.vy, 0);
   let s = Math.sqrt(vx * vx + vy * vy);
-  let heading = num(p.heading, 0);
+  let heading = +num(p.heading, 0);
   if (!(p.x === p.x)) p.x = 0;
   if (!(p.y === p.y)) p.y = 0;
   const vmax = d.maxSpeed > 0 ? d.maxSpeed : 0;
@@ -491,7 +500,20 @@ function stepPlayer(p, slow) {
     const e = wrap(dirT - theta);
     const ae = e < 0 ? -e : e;
     if (ae > 1e-9) {
-      const grip = gripOf(d, s);
+      // gripOf(d, s), written out (s >= 0)
+      let grip = 0;
+      const lat = d.lateralAccel;
+      if (lat > 0) {
+        const gvm = d.maxSpeed;
+        if (!(gvm > 0)) grip = lat;
+        else {
+          const glo = PLANT_LO_FRAC * gvm;
+          const ghi = PLANT_HI_FRAC * gvm;
+          if (s >= ghi) grip = lat;
+          else if (s <= glo) grip = lat * (1 + PLANT_BOOST);
+          else grip = lat * (1 + (PLANT_BOOST * (ghi - s)) / (ghi - glo));
+        }
+      }
       if (ae > 0.05) {
         // speed at which the arc through the target is still possible
         const R = D / (2 * Math.sin(ae < HALF_PI ? ae : HALF_PI));
@@ -522,7 +544,28 @@ function stepPlayer(p, slow) {
 
   // longitudinal
   if (s < want) {
-    let a = forwardAccelOf(d, s) * ef;
+    // forwardAccelOf(d, s), written out
+    let fa = 0;
+    const fvm = d.maxSpeed;
+    if (fvm > 0) {
+      const fr = s <= 0 ? 0 : s / fvm;
+      if (!(fr >= 1)) {
+        const fn = d.accelCurveExp > 0 ? d.accelCurveExp : 2;
+        let drive = 0;
+        const da = d.accel;
+        if (da > 0) {
+          const dk = ((da * 4099) | 0) & 255;
+          if (DRIVE_KEY[dk] === da) drive = DRIVE_VAL[dk];
+          else {
+            drive = DRIVE_REF * Math.pow(da / DRIVE_REF, DRIVE_EXP);
+            DRIVE_KEY[dk] = da;
+            DRIVE_VAL[dk] = drive;
+          }
+        }
+        fa = drive * (1 - (fn === 2 ? fr * fr : Math.pow(fr, fn)));
+      }
+    }
+    let a = fa * ef;
     if (u > 0) a *= Math.sqrt(1 - 0.8 * u * u);
     if (it) {
       const am = it.accelMul;
@@ -535,8 +578,16 @@ function stepPlayer(p, slow) {
     if (s < want) s = want;
   }
 
-  vx = s * Math.cos(theta);
-  vy = s * Math.sin(theta);
+  if (s === 0 && 1 / s > 0 && theta >= -PI && theta <= PI) {
+    // A man standing still (a third of all steps): +0 * cos(theta) and +0 * sin(theta) are zeros that only carry the
+    // SIGN of the cosine / sine, and for theta in [-PI, PI] those signs follow from comparisons (cos(theta) < 0
+    // exactly when |theta| > PI / 2 as doubles; sin has theta's sign, sin(+-0) = +-0). Same bits, no trig call.
+    vx = theta > HALF_PI || theta < -HALF_PI ? -0 : 0;
+    vy = theta > 0 ? 0 : theta < 0 ? -0 : theta;
+  } else {
+    vx = s * Math.cos(theta);
+    vy = s * Math.sin(theta);
+  }
   p.vx = vx;
   p.vy = vy;
   p.speed = s;
@@ -563,7 +614,27 @@ function stepPlayer(p, slow) {
     faceAng = theta;
     turnBody = true;
   }
-  if (turnBody) heading = turnTo(heading, faceAng, maxTurn * DT);
+  if (turnBody) {
+    // turnTo(heading, faceAng, maxTurn * DT), written out
+    const tStep = maxTurn * DT;
+    let te = faceAng - heading;
+    if (te > PI) {
+      te -= 2 * PI;
+      if (te > PI) te -= 2 * PI * Math.floor((te + PI) / (2 * PI));
+    } else if (te <= -PI) {
+      te += 2 * PI;
+      if (te <= -PI) te -= 2 * PI * Math.floor((te + PI) / (2 * PI));
+    }
+    let th = te > tStep ? heading + tStep : te < -tStep ? heading - tStep : faceAng;
+    if (th > PI) {
+      th -= 2 * PI;
+      if (th > PI) th -= 2 * PI * Math.floor((th + PI) / (2 * PI));
+    } else if (th <= -PI) {
+      th += 2 * PI;
+      if (th <= -PI) th -= 2 * PI * Math.floor((th + PI) / (2 * PI));
+    }
+    heading = th;
+  }
   p.heading = heading;
 
   // fatigue: accumulates with effort (speed squared); d.fatigueRate already carries stamina and the fatigue param

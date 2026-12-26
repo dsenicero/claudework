@@ -120,6 +120,16 @@ const PLANT_MIN_SPEED = 2.5; // above this speed (yd/s) a reversal of more than 
 const PLANT_COS = -0.26;
 const ANTICIPATE_BASE = 0.2; // s ahead an underneath zone defender projects a route toward his zone ...
 const ANTICIPATE_SKILL = 0.7; // ... plus this x zoneSkill (0.55 s for an average defender)
+/**
+ * How early (s) a flat / curl-flat defender recognises a shallow route coming outward at him and leaves the route he
+ * is sinking under: FLAT_TRIGGER_MAX_SEC x clamp((zoneSkill - FLAT_TRIGGER_SKILL0) / (1 - FLAT_TRIGGER_SKILL0), 0, 1).
+ * A defender at or below FLAT_TRIGGER_SKILL0 sees it only when it is 3 yd from his landmark (the old fixed rule).
+ */
+export const FLAT_TRIGGER_MAX_SEC = 1.3;
+export const FLAT_TRIGGER_SKILL0 = 0.5;
+export function flatTriggerSec(zoneSkill) {
+  return FLAT_TRIGGER_MAX_SEC * clamp((zoneSkill - FLAT_TRIGGER_SKILL0) / (1 - FLAT_TRIGGER_SKILL0), 0, 1);
+}
 const EYES_ON_YD = 3; // a receiver this close to the quarterback's line of sight is the one he is looking at
 const EYE_READ_FROM = 0.6; // s after the snap before zone defenders start reading the quarterback's eyes ...
 const EYE_READ_RAMP = 0.6; // ... fully by EYE_READ_FROM + this
@@ -563,7 +573,13 @@ function underTarget(world, p, z, lmX, lmY, qx, qy, zs, aggr) {
   // flat is his first responsibility once somebody is in it (this is what opens the curl window)
   if (z.flat && deepK >= 0 && shK >= 0) {
     const out = lmY >= ballY ? 1 : -1;
-    if ((TH.y[shK] - lmY) * out > 1.5 || (TH.vy[shK] * out > 2.5 && (TH.y[shK] - lmY) * out > -3)) deepK = -1;
+    // ... or one he recognises as on its way there: moving outward and inside his landmark by no more than 3 yd plus
+    // the ground it covers, at the speed he observes, in his recognition time (flatTriggerSec: zone skill). A
+    // crosser at 9 yd/s covers the fixed 3 yd in a third of a second, which left the flat defender sunk 6-7 yd deep
+    // and inside the route when the ball arrived.
+    const vOut = TH.vy[shK] * out;
+    const off = (TH.y[shK] - lmY) * out;
+    if (off > 1.5 || (vOut > 2.5 && off > -3 - flatTriggerSec(zs) * vOut)) deepK = -1;
   }
   if (deepK >= 0) {
     // sink into the throwing lane underneath him
@@ -1123,6 +1139,19 @@ export const RALLY_CUSHION_FRAC = 0.2;
 /** He rallies only to a ball coming down at least this far (yd) in front of him. */
 export const RALLY_MIN_UNDER = 2;
 
+/**
+ * A defender who gets to the catch point this much (s) or more after the ball plays the man, not the spot: he aims at
+ * landing point + (receiver's observed velocity) x min(his own lateness, RALLY_MAN_MAX_SEC). `RALLY_TO_MAN` false
+ * restores the drive at the static catch point for everybody.
+ */
+export const RALLY_TO_MAN = true;
+export const RALLY_MAN_LATE_SEC = 0.3;
+export const RALLY_MAN_MAX_SEC = 1.0;
+/** The receiver he plays is the one he sees arriving within this far (yd) of the landing point with the ball ... */
+export const RALLY_MAN_NEAR_YD = 4;
+/** ... and only when that receiver is running faster than this (yd/s); a settled receiver is tackled on the spot. */
+export const RALLY_MAN_MIN_SPEED = 3;
+
 function breakOnBall(world, p, cov, i) {
   const tick = world.tick;
   if (!BALL.released || !releasePerceived(world, i)) return false;
@@ -1251,9 +1280,52 @@ function breakOnBall(world, p, cov, i) {
     else arriveIntent(p, tx, ty, p.d.maxSpeed, 'run', BALL.x, BALL.y);
   } else {
     // cannot beat the ball there: run through the catch point (the receiver's hands)
-    setIntent(p, LAND.x + (dist > 1e-6 ? (lx / dist) * 0.5 : 0), LAND.y + (dist > 1e-6 ? (ly / dist) * 0.5 : 0), p.d.maxSpeed, 'run', BALL.x, BALL.y);
+    let tx = LAND.x + (dist > 1e-6 ? (lx / dist) * 0.5 : 0);
+    let ty = LAND.y + (dist > 1e-6 ? (ly / dist) * 0.5 : 0);
+    if (RALLY_TO_MAN && eta - rem > RALLY_MAN_LATE_SEC) {
+      // He cannot contest the catch at all (he gets there RALLY_MAN_LATE_SEC or more after the ball). The spot the
+      // ball comes down on will be empty when he arrives if the receiver is running: he plays the man through the
+      // catch - the receiver HE SEES running to that spot (his own delayed observation, no route knowledge) - and
+      // aims where that receiver will be when he himself gets there, so he keeps his leverage on the runner.
+      const k = rallyReceiver(world, i, rem);
+      if (k >= 0) {
+        observe(world, i, k, CUE);
+        if (CUE.vx * CUE.vx + CUE.vy * CUE.vy > RALLY_MAN_MIN_SPEED * RALLY_MAN_MIN_SPEED) {
+          let late = clamp(eta - rem, 0, RALLY_MAN_MAX_SEC);
+          for (let n = 0; n < 2; n++) {
+            const qx = LAND.x + CUE.vx * late - p.x;
+            const qy = LAND.y + CUE.vy * late - p.y;
+            late = clamp(timeToReach(p, p.speed, Math.sqrt(qx * qx + qy * qy)) - rem, 0, RALLY_MAN_MAX_SEC);
+          }
+          tx = LAND.x + CUE.vx * late;
+          ty = LAND.y + CUE.vy * late;
+        }
+      }
+    }
+    setIntent(p, tx, ty, p.d.maxSpeed, 'run', BALL.x, BALL.y);
   }
   return true;
+}
+
+// The eligible receiver this defender sees arriving at the landing point with the ball (his own perception buffer):
+// the one whose observed position, run on at his observed velocity for the rest of the flight, is nearest to it and
+// within RALLY_MAN_NEAR_YD. -1 when he sees nobody running to the ball.
+function rallyReceiver(world, i, rem) {
+  let best = -1;
+  let bd2 = RALLY_MAN_NEAR_YD * RALLY_MAN_NEAR_YD;
+  for (let r = 0; r < OFFENSE_COUNT; r++) {
+    const t = world.players[r];
+    if (!t || t.pos === 'QB' || t.pos === 'OL') continue;
+    observe(world, i, r, CUE);
+    const px = CUE.x + CUE.vx * (CUE.age + rem) - LAND.x;
+    const py = CUE.y + CUE.vy * (CUE.age + rem) - LAND.y;
+    const d2 = px * px + py * py;
+    if (d2 < bd2) {
+      bd2 = d2;
+      best = r;
+    }
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

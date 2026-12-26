@@ -162,12 +162,19 @@ Same people, same pre-snap picture, but every coverage player gets a `match` ass
 |---|---|---|
 | `q_corner` (MOD) | #1 | #1 vertical past 8 yd: lock man. #1 under 5 yd or out short: sink in the deep outside quarter, eyes to #2 (takes #2 to the corner once the safety calls it). MEG variant: man #1 everywhere. |
 | `q_safety` | #2 | #2 vertical past 8 yd: carry him man-to-man. #2 under before 8: **rob #1** from the inside. #2 out before 8: **double #1** inside-and-over, the apex takes #2. #2 crossing: pass him to the hook, rob #1. No #2: help over #1 / poach. |
-| `q_apex` | #2 | #2 vertical: collision and carry the seam to 12 yd, pass to the safety, sink under #1. #2 to the flat: take him. #2 under: wall, pass to the hook, expand to #1's curl. Back / #3 to the flat: expand and take him. |
+| `q_apex` | #2 | #2 vertical: collision and carry the seam to 12 yd, pass to the safety, sink under #1. #2 to the flat: take him. #2 under: wall, pass to the hook, expand to #1's curl. Back / #3 to the flat: expand and take him. No #2: play the zone - curl-to-flat off #1; in the solo check against 3x1 (weak corner locked on #1) the weak apex plays the weak hook instead (the back or the first crosser). |
 | `q_hook` (MIKE) | #3 / back | #3 vertical: carry until a safety takes over. #3 under: wall and squeeze. #3 to the flat: pass to the apex and hold the hook. Any crosser: collision, carry to the far hash, hand to the far apex. |
 
 Versus 3x1 the corner on the single-receiver side is automatically MEG and the weak safety's `call` is `solo` (free to
 poach #3 vertical); strong-side players carry `call: 'stress'`. Every trigger is judged from *perceived* motion after the
 defender's recognition delay; pass-offs take `commDelay` and can be blown.
+
+*Phase 5 final:* "No #2: play the zone" no longer ends an apex defender's read. From his zone he keeps reading #3 /
+the back: a back releasing toward his sideline is his after a recognition time, unless a crosser is already coming
+into his hook (seen past the line, under 8 yd deep, moving his way) - then the crosser is his man and the back is
+rallied to. Before this the weak apex in the solo check sat in the weak hook and read nobody (Sail against Quarters
+Match: 18.6 yd/play to the back; now 5.9). Measured together on 200 seeds: Sail 5.9, Drive 6.1, Flood 4.6, Dagger 7.6
+yd/play. It may be too tight (Flood 72% complete; Levels sacked on 15-21%).
 
 ### Cover 6 (`cover6`) - shell 2-high
 Quarter-quarter-half. **Quarters to the passing strength** (corner and SS in the two deep quarters on that side), **half to

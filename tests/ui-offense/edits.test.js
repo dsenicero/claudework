@@ -376,7 +376,12 @@ test('hot route: one hot receiver, thrown to when a free rusher comes', () => {
   // (final pass, phase 4: the simulation-change claim is made with H. RB is already this play's check-down, which
   // the hot search falls back to anyway, so tagging HIM hot only changed a recording through a throw that an
   // engaged lineman's 95%-of-full reach used to abort; H is a receiver the tag really redirects the hot throw to.)
-  changes('hot receiver', blitz, (d) => E.setHotReceiver(d, 'H'), { seeds: MANY_SEEDS });
+  // (phase 5, rating effects: 36 seeds and at least 3 changed recordings instead of 12 seeds and at least 1. The tag
+  // redirects the hot throw on about one snap in eight here - 5 of the first 40 seeds before and after the
+  // time-to-contact change, seeds 3 / 17 / 18 / 22 / 33 before, 17 / 18 / 22 / 30 / 33 after - and the only one of
+  // those inside the first 12 moved out. Same claim, measured on three times the seeds with a higher minimum.)
+  const HOT_SEEDS = Array.from({ length: 36 }, (_, i) => i + 1);
+  changes('hot receiver', blitz, (d) => E.setHotReceiver(d, 'H'), { seeds: HOT_SEEDS, min: 3 });
   const hot = edit(blitz, (d) => E.setHotReceiver(d, 'RB')).play;
   assert.equal(E.hotReceiver(hot), 'RB');
   assert.equal(hot.offense.qb.progression.filter((r) => r.kind === 'hot').length, 1);
