@@ -1,0 +1,89 @@
+/* GRIDIRON LAB - feature "lab": Coaching Lab panel (.gl-lab) and Developer diagnostics panel (.gl-labdiag).
+   src/ui/features/lab/. Tokens only; layout differences hang off .gl-app.is-mobile. */
+
+/* ------------------------------------------------------------------------------------------- Coaching Lab */
+.gl-lab { display: flex; flex-direction: column; min-width: 0; }
+.gl-lab p { margin: 0; }
+.gl-lab > .gl-tabs { position: sticky; top: 0; z-index: 2; padding: 0 6px; background: var(--gl-surface); border-bottom: 1px solid var(--gl-border); }
+.gl-lab > .gl-tabs .gl-tab { flex: 1 1 0; justify-content: center; }
+.gl-lab__view { display: flex; flex-direction: column; min-width: 0; }
+
+.gl-lab__seedrow > .gl-field { flex: 1 1 0; }
+.gl-lab__seedrow .gl-input { width: 100%; }
+.gl-lab__switches { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.gl-lab__switches .gl-switch { min-height: var(--gl-ctl); }
+.gl-lab__seednote { font-size: var(--gl-fs-sm); }
+
+.gl-lab__tools { display: flex; flex-direction: column; gap: 8px; padding: 10px var(--gl-pad) 4px; }
+.gl-lab__tools .gl-input { width: 100%; }
+.gl-lab__toolrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.gl-lab__params > .gl-note { padding: 4px var(--gl-pad) 10px; border-bottom: 1px solid var(--gl-border); }
+.gl-lab__ghead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.gl-lab__ghead > .gl-note { flex: 1 1 0; min-width: 0; }
+.gl-lab__ghead > .gl-btn { flex: none; }
+.gl-lab__envrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--gl-border); border-radius: var(--gl-radius-sm); background: var(--gl-surface-2); }
+.gl-lab__envrow > .gl-note { flex: 1 1 160px; min-width: 0; }
+
+.gl-lab__param { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--gl-border); min-width: 0; }
+.gl-lab__param .gl-slider { gap: 2px; }
+.gl-lab__phead { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gl-lab__phead .gl-field__label { flex: 1 1 0; min-width: 0; color: var(--gl-fg-2); font-size: var(--gl-fs-sm); text-transform: none; letter-spacing: 0; }
+.gl-lab__now { flex: none; font: 600 var(--gl-fs-xs)/1.2 var(--gl-mono); color: var(--gl-faint); font-variant-numeric: tabular-nums; text-align: right; }
+.gl-lab__param.is-changed .gl-lab__now { color: var(--gl-accent); }
+.gl-lab__param.is-changed .gl-lab__phead .gl-field__label { color: var(--gl-fg); font-weight: 700; }
+.gl-lab__phead .gl-btn { flex: none; }
+.gl-lab__phead .gl-btn:disabled { visibility: hidden; }
+.gl-lab .gl-slider__row .gl-input--num { width: 70px; }
+.gl-lab .gl-slider__unit { width: auto; min-width: 18px; white-space: nowrap; }
+.gl-lab__track { position: relative; display: flex; flex: 1 1 0; min-width: 0; }
+.gl-lab__default {
+  position: absolute; top: calc(50% + 6px); left: calc(8px + (100% - 16px) * var(--gl-lab-at, 0.5));
+  width: 2px; height: 7px; margin-left: -1px; border-radius: 1px; background: var(--gl-fg-2); pointer-events: none;
+}
+.gl-app.is-mobile .gl-lab__default { left: calc(10px + (100% - 20px) * var(--gl-lab-at, 0.5)); top: calc(50% + 8px); }
+.gl-lab__plain { font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-fg-2); }
+.gl-lab__range { font-size: var(--gl-fs-xs); color: var(--gl-faint); font-variant-numeric: tabular-nums; }
+.gl-lab__inactive { font-size: var(--gl-fs-sm); color: var(--gl-warn); }
+
+.gl-lab__headline { padding: 10px var(--gl-pad); font-weight: 600; line-height: 1.4; color: var(--gl-fg); border-bottom: 1px solid var(--gl-border); }
+.gl-lab__presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.gl-lab__readout { font: 600 var(--gl-fs-sm)/1.3 var(--gl-mono); color: var(--gl-fg); font-variant-numeric: tabular-nums; }
+.gl-lab__situation .gl-seg { display: flex; width: 100%; }
+.gl-lab__situation .gl-seg__btn { flex: 1 1 0; justify-content: center; padding-left: 4px; padding-right: 4px; }
+.gl-lab__effects { margin: 0; padding: 0 0 0 18px; font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-fg); }
+.gl-lab__effects .is-none { color: var(--gl-muted); list-style: none; margin-left: -18px; }
+.gl-lab__reacts { grid-template-columns: 1fr; gap: 2px 0; }
+.gl-lab__reacts dt { color: var(--gl-fg); font-weight: 600; margin-top: 8px; }
+.gl-lab__reacts dd { margin: 0; color: var(--gl-fg-2); line-height: 1.45; }
+.gl-lab__stored { font-weight: 400; color: var(--gl-muted); }
+
+/* ------------------------------------------------------------------------------------------- diagnostics */
+.gl-labdiag { display: flex; flex-direction: column; min-width: 0; }
+.gl-labdiag p { margin: 0; }
+.gl-labdiag__where { padding: 10px var(--gl-pad); color: var(--gl-fg-2); border-bottom: 1px solid var(--gl-border); }
+.gl-labdiag .gl-table td { white-space: nowrap; }
+.gl-labdiag .gl-table td:last-child { white-space: normal; min-width: 120px; }
+.gl-labdiag .gl-kv dd { margin: 0; }
+.gl-labdiag__result { font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-muted); overflow-wrap: anywhere; }
+.gl-labdiag__result[data-status="pass"] { color: var(--gl-good); }
+.gl-labdiag__result[data-status="fail"] { color: var(--gl-bad); }
+.gl-labdiag__result[data-status="skip"] { color: var(--gl-fg-2); }
+.gl-labdiag__checks { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.gl-labdiag__check { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.gl-labdiag__badge {
+  flex: none; min-width: 44px; padding: 4px 6px; text-align: center; font: 700 var(--gl-fs-xs)/1 var(--gl-mono);
+  border-radius: var(--gl-radius-sm); border: 1px solid var(--gl-border-strong); color: var(--gl-muted); background: var(--gl-surface-2);
+}
+.gl-labdiag__check[data-status="pass"] .gl-labdiag__badge { color: var(--gl-good); border-color: var(--gl-good); }
+.gl-labdiag__check[data-status="fail"] .gl-labdiag__badge { color: var(--gl-bad); border-color: var(--gl-bad); }
+.gl-labdiag__ctitle { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: var(--gl-fs-sm); color: var(--gl-fg); }
+.gl-labdiag__rule { font-size: var(--gl-fs-xs); color: var(--gl-faint); }
+.gl-labdiag__detail { color: var(--gl-fg-2); line-height: 1.45; overflow-wrap: anywhere; }
+
+/* On the wide desktop bottom panel the sections sit side by side instead of in one very long column. */
+.gl-app.is-desktop .gl-host--bottom .gl-labdiag { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); align-items: start; }
+.gl-app.is-desktop .gl-host--bottom .gl-labdiag__where { grid-column: 1 / -1; }
+.gl-app.is-desktop .gl-host--bottom .gl-labdiag > .gl-section { border-right: 1px solid var(--gl-border); min-width: 0; }
+
+/* touch: the core range is 36 px tall on phones; lab sliders get the full 40 px target */
+.gl-app.is-mobile .gl-lab .gl-range { height: var(--gl-hit); }

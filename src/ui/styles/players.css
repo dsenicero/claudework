@@ -1,0 +1,107 @@
+/* GRIDIRON LAB - feature "players": the player attributes editor (src/ui/features/players/). */
+
+.gl-players { display: flex; flex-direction: column; min-width: 0; }
+.gl-players__bar { position: sticky; top: 0; z-index: 2; background: var(--gl-surface); border-bottom: 1px solid var(--gl-border); }
+.gl-players__bar .gl-seg { display: flex; width: 100%; }
+.gl-players__view { display: flex; flex-direction: column; min-width: 0; }
+.gl-players__view[hidden] { display: none; }
+.gl-players__body { display: flex; flex-direction: column; min-width: 0; }
+.gl-players__body[hidden] { display: none; }
+.gl-players__block { display: flex; flex-direction: column; gap: 8px; padding: 10px var(--gl-pad); min-width: 0; }
+.gl-players__block[hidden] { display: none; }
+.gl-players__row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; min-width: 0; }
+.gl-players__row > .gl-field { flex: 1 1 120px; }
+
+/* header of the selected player */
+.gl-players__head { display: flex; align-items: center; gap: 10px; padding: 4px var(--gl-pad) 0; min-width: 0; }
+.gl-players__who { flex: 1; min-width: 0; }
+.gl-players__name { font-size: var(--gl-fs-lg); font-weight: 700; color: var(--gl-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-players__sub { font-size: var(--gl-fs-sm); color: var(--gl-muted); }
+.gl-players__chip, .gl-players__pos {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 38px; padding: 4px 6px; flex: none;
+  font: 700 var(--gl-fs-xs)/1 var(--gl-mono); border-radius: var(--gl-radius-sm);
+  background: var(--gl-surface-3); color: var(--gl-fg); border: 1px solid var(--gl-border-strong);
+}
+.gl-players__chip { min-width: 44px; padding: 8px 6px; font-size: var(--gl-fs-sm); }
+.gl-players__chip[data-team="O"], .gl-players__pos[data-team="O"] { border-color: var(--gl-off); }
+.gl-players__chip[data-team="D"], .gl-players__pos[data-team="D"] { border-color: var(--gl-def); color: var(--gl-def); }
+.gl-players__flag { flex: none; padding: 3px 8px; border-radius: 999px; font-size: var(--gl-fs-xs); font-weight: 600; color: var(--gl-muted); border: 1px solid var(--gl-border-strong); }
+.gl-players__flag.is-on { color: var(--gl-warn); border-color: var(--gl-warn); }
+
+.gl-players__tiers { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gl-players__tiers .gl-field__label { margin-right: 4px; }
+.gl-players__tiers .gl-btn { flex: 1 1 64px; }
+.gl-players__tiers .gl-btn.is-active { background: var(--gl-accent-soft); border-color: var(--gl-accent-line); color: var(--gl-accent); }
+
+/* derived numbers */
+.gl-players__derived { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 14px; margin: 0; }
+.gl-players__derived dt { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--gl-muted); }
+.gl-players__derived dd { margin: 1px 0 0; font-size: var(--gl-fs-sm); color: var(--gl-fg); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.gl-players__derived dt { grid-row: auto; }
+.gl-players__derived { grid-auto-flow: row; }
+.gl-players__derived > dt { margin-bottom: -6px; }
+.gl-players b { font-weight: 600; }
+.gl-players b.is-good { color: var(--gl-good); }
+.gl-players b.is-bad { color: var(--gl-bad); }
+.gl-players b.is-neutral { color: var(--gl-warn); }
+.gl-players__was { color: var(--gl-faint); }
+
+/* sliders */
+.gl-players__group { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--gl-border); font-size: var(--gl-fs-xs); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--gl-fg-2); }
+.gl-players__group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.gl-players__slider .gl-field__label { text-transform: none; letter-spacing: 0; font-size: var(--gl-fs-sm); color: var(--gl-fg-2); }
+.gl-players__slider.is-changed .gl-field__label { color: var(--gl-warn); }
+.gl-players__slider.is-changed .gl-field__label::after { content: " \2022  edited"; font-weight: 500; font-size: var(--gl-fs-xs); }
+.gl-players__fx { font-size: var(--gl-fs-xs); line-height: 1.45; color: var(--gl-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.gl-players__fx b { color: var(--gl-fg-2); }
+
+/* saved profiles */
+.gl-players__profiles { display: flex; flex-direction: column; gap: 6px; }
+.gl-players__profile { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gl-players__profile-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--gl-fs-sm); color: var(--gl-fg); }
+
+/* roster table */
+.gl-players__tablewrap { margin: 0 var(--gl-pad); }
+.gl-players__table th { padding: 0; }
+.gl-players__table th.gl-players__th-check { width: 34px; }
+.gl-players__sort {
+  display: flex; align-items: center; gap: 3px; width: 100%; min-height: 32px; padding: 0 8px; background: transparent; border: 0; cursor: pointer;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; white-space: nowrap;
+}
+.gl-players__table th.is-right .gl-players__sort { justify-content: flex-end; }
+.gl-players__sort:hover, .gl-players__sort.is-active { color: var(--gl-accent); }
+.gl-players__arrow { font-size: 8px; min-width: 8px; }
+.gl-players__table td { vertical-align: middle; white-space: nowrap; }
+.gl-players__table td.gl-players__td-check { padding: 0; }
+.gl-players__check { display: flex; align-items: center; justify-content: center; min-width: 34px; min-height: 32px; cursor: pointer; }
+.gl-players__check input { width: 16px; height: 16px; margin: 0; accent-color: var(--gl-accent); cursor: pointer; }
+.gl-players__dot { color: var(--gl-warn); font-size: var(--gl-fs-xs); font-weight: 500; }
+.gl-players__chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.gl-players__count { font-size: var(--gl-fs-sm); color: var(--gl-fg-2); overflow-wrap: anywhere; }
+.gl-players__multi { display: flex; flex-direction: column; gap: 8px; }
+
+/* match-up card */
+.gl-players__pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+.gl-players__headline { font-size: var(--gl-fs); font-weight: 600; color: var(--gl-fg); }
+.gl-players__cmpcard { border: 1px solid var(--gl-border); border-radius: var(--gl-radius-sm); min-width: 0; }
+.gl-players__cmphead, .gl-players__cmpvals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+.gl-players__cmphead { padding: 8px 10px; background: var(--gl-surface-2); border-bottom: 1px solid var(--gl-border); border-radius: var(--gl-radius-sm) var(--gl-radius-sm) 0 0; }
+.gl-players__cmpwho { font-size: var(--gl-fs-sm); font-weight: 700; color: var(--gl-fg); min-width: 0; overflow-wrap: anywhere; }
+.gl-players__cmpwho[data-team="D"] { color: var(--gl-def); }
+.gl-players__cmprow { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-bottom: 1px solid var(--gl-border); min-width: 0; }
+.gl-players__cmprow:last-child { border-bottom: 0; }
+.gl-players__cmptop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.gl-players__cmplabel { font-size: var(--gl-fs-sm); font-weight: 600; color: var(--gl-fg); min-width: 0; }
+.gl-players__edge { flex: none; font-size: var(--gl-fs-xs); color: var(--gl-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gl-players__cmpval { font-size: var(--gl-fs-sm); color: var(--gl-fg-2); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.gl-players__cmpval.is-edge { color: var(--gl-accent); font-weight: 700; }
+.gl-players__cmpval.is-edge::before { content: "\25B8\00a0"; }
+.gl-players__cmpnote { font-size: var(--gl-fs-xs); color: var(--gl-muted); line-height: 1.35; }
+
+/* touch layout: 40 px targets */
+.gl-app.is-mobile .gl-players__sort { min-height: var(--gl-hit); }
+.gl-app.is-mobile .gl-players__check { min-width: var(--gl-hit); min-height: var(--gl-hit); }
+.gl-app.is-mobile .gl-players__check input { width: 20px; height: 20px; }
+.gl-app.is-mobile .gl-players__table th.gl-players__th-check { width: var(--gl-hit); }
+.gl-app.is-mobile .gl-players__table td { padding-top: 2px; padding-bottom: 2px; }
+.gl-app.is-mobile .gl-players .gl-range { height: var(--gl-hit); }

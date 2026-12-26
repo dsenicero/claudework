@@ -1,0 +1,30 @@
+/* Feature "help": Help panel + first-run hint over the field. */
+.gl-help { padding-bottom: 12px; }
+.gl-help__p { margin: 0 0 10px; color: var(--gl-fg-2); font-size: var(--gl-fs-sm); line-height: 1.5; }
+.gl-help__loop { margin: 0 0 12px; padding: 0 0 0 22px; display: grid; gap: 8px; color: var(--gl-fg-2); font-size: var(--gl-fs-sm); line-height: 1.45; }
+.gl-help__loop b { display: block; color: var(--gl-fg); }
+.gl-help__list { margin: 0; display: grid; grid-template-columns: minmax(84px, max-content) 1fr; gap: 6px 12px; font-size: var(--gl-fs-sm); line-height: 1.4; }
+.gl-help__list dt { color: var(--gl-fg); font-weight: 600; }
+.gl-help__list.is-keys dt { font-family: var(--gl-mono); }
+.gl-help__list dd { margin: 0; color: var(--gl-fg-2); }
+.gl-help__guide { display: grid; gap: 10px; }
+.gl-help__guide-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--gl-fg); font-size: var(--gl-fs-sm); }
+.gl-help__tag { color: var(--gl-muted); font-size: 11px; }
+.gl-help__guide-text { color: var(--gl-fg-2); font-size: var(--gl-fs-sm); line-height: 1.4; }
+
+.gl-help-hint {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 6; box-sizing: border-box;
+  width: min(380px, calc(100% - 84px)); max-height: calc(100% - 24px); overflow: auto; padding: 12px 14px;
+  background: var(--gl-raise); border: 1px solid var(--gl-border-strong); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  color: var(--gl-fg-2); font-size: var(--gl-fs-sm); line-height: 1.4;
+}
+.gl-app.is-mobile .gl-help-hint { left: 10px; transform: none; top: 44px; width: calc(100% - 84px); }
+.gl-help-hint__title { color: var(--gl-fg); font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+.gl-help-hint__steps { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 4px; }
+.gl-help-hint__steps b { color: var(--gl-fg); }
+.gl-help-hint__note { color: var(--gl-muted); margin-bottom: 10px; }
+.gl-help-hint__actions { display: flex; gap: 8px; flex-wrap: wrap; position: sticky; bottom: -12px; margin: 0 -14px -12px; padding: 8px 14px 12px; background: var(--gl-raise); }
+
+/* phase 4: the first-run card never runs off a short field - it scrolls inside and its two buttons stay in view */
+.gl-app.is-mobile .gl-help-hint { max-height: calc(100% - 54px); overflow-y: auto; overscroll-behavior: contain; }
+.gl-app.is-mobile.is-short-stage .gl-help-hint { top: 6px; max-height: calc(100% - 12px); width: calc(100% - 118px - var(--gl-stage-cover-r, 0px)); }

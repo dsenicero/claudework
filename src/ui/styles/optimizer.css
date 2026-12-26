@@ -1,0 +1,83 @@
+/* GRIDIRON LAB - Optimizer (src/ui/features/optimizer). Everything is scoped under .gl-optimizer / .gl-optimizer__*. */
+
+.gl-optimizer { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gl-gap); padding: var(--gl-pad); min-width: 0; }
+.gl-app.is-desktop .gl-optimizer { grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); align-items: start; }
+.gl-app.is-desktop .gl-optimizer > .gl-optimizer__estimate { grid-column: 1 / -1; }
+.gl-app.is-desktop .gl-optimizer > .gl-optimizer__sec:first-of-type { grid-row: span 2; }
+.gl-optimizer .gl-optimizer__sec { min-width: 0; margin: 0; }
+.gl-optimizer .gl-section__body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.gl-optimizer .gl-section__body[hidden] { display: none; }
+.gl-optimizer [hidden] { display: none !important; }
+
+.gl-optimizer__estimate { margin: 0; padding: 8px 10px; font-size: var(--gl-fs-sm); line-height: 1.4; color: var(--gl-fg-2); background: var(--gl-surface-2); border: 1px solid var(--gl-border); border-left: 3px solid var(--gl-info); border-radius: var(--gl-radius-sm); }
+.gl-optimizer__estimate strong { color: var(--gl-fg); }
+.gl-optimizer__note { margin: 0; font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-fg-2); overflow-wrap: anywhere; }
+.gl-optimizer__doc { font-size: var(--gl-fs-xs); color: var(--gl-muted); max-width: 86ch; }
+.gl-optimizer__plan { font-variant-numeric: tabular-nums; }
+.gl-optimizer__baseline { font-variant-numeric: tabular-nums; }
+.gl-optimizer__label { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gl-muted); }
+.gl-optimizer__field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.gl-optimizer__form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; align-items: start; }
+.gl-optimizer__form .gl-field { min-width: 0; }
+.gl-optimizer__form .gl-select { width: 100%; min-height: var(--gl-hit); }
+.gl-optimizer .gl-seg { flex-wrap: wrap; align-self: flex-start; }
+.gl-optimizer .gl-seg__btn { min-height: var(--gl-hit); }
+.gl-optimizer__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.gl-optimizer__chips .gl-chip { min-height: var(--gl-hit); }
+.gl-optimizer__weights { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 4px 14px; }
+.gl-optimizer__weights .gl-field { min-width: 0; justify-content: space-between; }
+.gl-optimizer__weights .gl-stepper__value { min-width: 78px; text-align: center; font-variant-numeric: tabular-nums; }
+.gl-optimizer__toggles { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.gl-optimizer__toggles .gl-switch { min-height: var(--gl-hit); }
+
+.gl-optimizer__run { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gl-optimizer__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gl-optimizer__actions:empty { display: none; }
+.gl-optimizer__actions .gl-btn { min-height: var(--gl-hit); }
+.gl-optimizer__status { margin: 0; min-height: 1.4em; font-size: var(--gl-fs-sm); color: var(--gl-fg-2); font-variant-numeric: tabular-nums; }
+.gl-optimizer__status.is-bad { color: var(--gl-bad); }
+.gl-optimizer__flag { margin: 0; padding: 8px 10px; font-size: var(--gl-fs-sm); line-height: 1.4; border-radius: var(--gl-radius-sm); border: 1px solid var(--gl-warn); border-left-width: 3px; color: var(--gl-fg); background: var(--gl-surface-2); }
+.gl-optimizer__headline { margin: 0; padding: 10px 12px; border-radius: var(--gl-radius); border: 1px solid var(--gl-border-strong); border-left-width: 4px; background: var(--gl-surface-2); font-size: var(--gl-fs); font-weight: 700; line-height: 1.4; color: var(--gl-fg); overflow-wrap: anywhere; }
+.gl-optimizer__headline[data-tone="good"] { border-left-color: var(--gl-good); }
+.gl-optimizer__headline[data-tone="warn"] { border-left-color: var(--gl-warn); }
+.gl-optimizer__headline[data-tone="neutral"] { border-left-color: var(--gl-muted); }
+
+.gl-optimizer__table-wrap { max-width: 100%; min-width: 0; }
+.gl-optimizer__table { width: 100%; border-collapse: collapse; font-size: var(--gl-fs-sm); }
+.gl-optimizer__table th { padding: 6px 8px; text-align: left; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--gl-muted); border-bottom: 1px solid var(--gl-border-strong); white-space: nowrap; }
+.gl-optimizer__table td { padding: 8px; vertical-align: top; border-bottom: 1px solid var(--gl-border); min-width: 0; }
+.gl-optimizer__table .is-num { text-align: right; }
+.gl-optimizer__rank { width: 28px; color: var(--gl-muted); font-weight: 700; font-variant-numeric: tabular-nums; }
+td.gl-optimizer__change { min-width: 0; overflow-wrap: anywhere; }
+td.gl-optimizer__change > * + * { margin-top: 5px; }
+.gl-optimizer__title { color: var(--gl-fg); font-weight: 600; line-height: 1.4; }
+.gl-optimizer__kind { display: inline-block; margin-right: 8px; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--gl-fg-2); background: var(--gl-surface-3); vertical-align: 1px; white-space: nowrap; }
+.gl-optimizer__changes { margin: 4px 0 0; padding: 0 0 0 18px; font-weight: 600; }
+.gl-optimizer__sentence { color: var(--gl-fg-2); line-height: 1.45; font-variant-numeric: tabular-nums; }
+.gl-optimizer__stats { color: var(--gl-muted); font-size: var(--gl-fs-xs); line-height: 1.45; font-variant-numeric: tabular-nums; }
+.gl-optimizer__row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.gl-optimizer__row-actions .gl-btn { min-height: var(--gl-hit); }
+.gl-optimizer__num { white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--gl-fg-2); }
+.gl-optimizer__num small { display: block; font-weight: 400; font-size: 10px; color: var(--gl-muted); }
+.gl-optimizer__num[data-tone="good"] { color: var(--gl-good); }
+.gl-optimizer__num[data-tone="bad"] { color: var(--gl-bad); }
+.gl-optimizer__pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: var(--gl-fs-xs); font-weight: 700; white-space: nowrap; border: 1px solid var(--gl-border-strong); color: var(--gl-fg-2); background: var(--gl-surface-2); }
+.gl-optimizer__pill[data-tone="good"] { border-color: var(--gl-good); color: var(--gl-good); }
+.gl-optimizer__pill[data-tone="warn"] { border-color: var(--gl-warn); color: var(--gl-warn); }
+.gl-optimizer__pill[data-tone="bad"] { border-color: var(--gl-bad); color: var(--gl-bad); }
+
+/* phone: the sentence under each change already carries both numbers, so the numeric columns fold away */
+.gl-app.is-mobile .gl-optimizer__table th:nth-child(3), .gl-app.is-mobile .gl-optimizer__table td:nth-child(3),
+.gl-app.is-mobile .gl-optimizer__table th:nth-child(4), .gl-app.is-mobile .gl-optimizer__table td:nth-child(4) { display: none; }
+.gl-app.is-mobile .gl-optimizer__table th:nth-child(5), .gl-app.is-mobile .gl-optimizer__table td:nth-child(5) { text-align: right; }
+.gl-app.is-mobile .gl-optimizer__table td { padding: 8px 4px; }
+.gl-app.is-mobile .gl-optimizer__pill { white-space: normal; text-align: center; }
+
+.gl-optimizer__answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 8px; min-width: 0; }
+.gl-optimizer__answers:empty { display: none; }
+.gl-optimizer__answer { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--gl-border); border-radius: var(--gl-radius); background: var(--gl-surface-2); font-size: var(--gl-fs-sm); overflow-wrap: anywhere; }
+.gl-optimizer__answer[data-verdict="real"] { border-left: 3px solid var(--gl-good); }
+.gl-optimizer__answer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--gl-fs); color: var(--gl-fg); }
+.gl-optimizer__answer-head .gl-optimizer__rank { width: auto; }
+.gl-optimizer__answer-head strong { flex: 1 1 160px; min-width: 0; }
+.gl-optimizer__reasons { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; line-height: 1.45; color: var(--gl-fg-2); font-variant-numeric: tabular-nums; }

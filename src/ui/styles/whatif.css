@@ -1,0 +1,67 @@
+/* GRIDIRON LAB - What-If A/B lab (src/ui/features/whatif). Everything is scoped under .gl-whatif / .gl-whatif__* /
+   .gl-whatif--split (the modifier the feature puts on the field stage while the side-by-side pane is open). */
+
+/* ---- panel ---------------------------------------------------------------------------------------------------- */
+.gl-whatif { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gl-gap); padding: var(--gl-pad); min-width: 0; }
+.gl-app.is-desktop .gl-whatif { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; }
+.gl-app.is-desktop .gl-whatif .gl-whatif__sec--wide { grid-column: 1 / -1; }
+.gl-whatif .gl-whatif__sec { min-width: 0; margin: 0; }
+.gl-whatif .gl-section__body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.gl-whatif .gl-section__body[hidden] { display: none; }
+.gl-whatif__hint { margin: 0; font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-muted); }
+.gl-whatif__status { margin: 0; font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-fg-2); }
+.gl-whatif__status--bad { color: var(--gl-bad); }
+.gl-whatif__h { margin: 4px 0 0; font-size: var(--gl-fs-sm); font-weight: 700; color: var(--gl-fg-2); }
+.gl-whatif__actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.gl-whatif__actions .gl-btn { min-height: var(--gl-hit); }
+.gl-whatif__actions .gl-field { flex: 0 1 150px; }
+.gl-whatif__toggles { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.gl-whatif__toggles .gl-switch { min-height: var(--gl-hit); }
+.gl-whatif__form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+.gl-whatif__form .gl-field { min-width: 0; }
+.gl-whatif__form .gl-select, .gl-whatif__actions .gl-select { width: 100%; min-height: var(--gl-hit); }
+.gl-whatif__range { display: flex; gap: 8px; min-width: 0; }
+.gl-whatif__range[hidden] { display: none; }
+.gl-whatif__range .gl-field { flex: 1 1 0; min-width: 0; }
+.gl-whatif__range .gl-input { width: 100%; min-width: 0; min-height: var(--gl-hit); }
+.gl-whatif__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.gl-whatif__chips[hidden] { display: none; }
+.gl-whatif__chips .gl-chip { min-height: var(--gl-hit); }
+
+.gl-whatif__list { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; font-size: var(--gl-fs-sm); line-height: 1.45; color: var(--gl-fg-2); overflow-wrap: anywhere; }
+.gl-whatif__list--diff { color: var(--gl-fg); font-variant-numeric: tabular-nums; }
+.gl-whatif__list--verdict { color: var(--gl-fg); }
+.gl-whatif__diff, .gl-whatif__single, .gl-whatif__timeline, .gl-whatif__verdict { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gl-whatif__diff:empty, .gl-whatif__single:empty, .gl-whatif__timeline:empty, .gl-whatif__verdict:empty, .gl-whatif__sweep-table:empty { display: none; }
+.gl-whatif__details { font-size: var(--gl-fs-sm); color: var(--gl-muted); }
+.gl-whatif__details > summary { cursor: pointer; min-height: var(--gl-hit); display: flex; align-items: center; color: var(--gl-fg-2); }
+.gl-whatif__details > summary::before { content: '+'; display: inline-block; width: 16px; font-weight: 700; color: var(--gl-muted); }
+.gl-whatif__details[open] > summary::before { content: '\2212'; }
+.gl-whatif__details > summary::-webkit-details-marker { display: none; }
+
+.gl-whatif__headline { margin: 0; padding: 10px 12px; border-radius: var(--gl-radius); border: 1px solid var(--gl-border-strong); border-left-width: 4px; background: var(--gl-surface-2); font-size: var(--gl-fs); font-weight: 700; line-height: 1.4; color: var(--gl-fg); }
+.gl-whatif__headline[data-tone="good"] { border-left-color: var(--gl-good); }
+.gl-whatif__headline[data-tone="bad"] { border-left-color: var(--gl-bad); }
+.gl-whatif__headline[data-tone="neutral"] { border-left-color: var(--gl-muted); }
+.gl-whatif__delta { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gl-whatif__delta[data-tone="good"] { color: var(--gl-good); font-weight: 700; }
+.gl-whatif__delta[data-tone="bad"] { color: var(--gl-bad); font-weight: 700; }
+.gl-whatif .gl-table-wrap { max-width: 100%; overflow-x: auto; }
+.gl-whatif .gl-table-wrap[hidden] { display: none; }
+.gl-whatif .gl-table td, .gl-whatif .gl-table th { font-variant-numeric: tabular-nums; }
+.gl-whatif .gl-table .gl-btn { min-height: var(--gl-hit); white-space: nowrap; }
+.gl-whatif .gl-progress[hidden], .gl-whatif .gl-btn[hidden], .gl-whatif .gl-field[hidden] { display: none; }
+.gl-whatif__chart { min-width: 0; max-width: 760px; }
+
+/* ---- side-by-side pane in the field stage (A left, B right; one transport) ---------------------------------------- */
+.gl-whatif--split > .gl-canvas { left: 50%; width: 50%; }
+.gl-whatif__pane { position: absolute; top: 0; bottom: 0; left: 0; width: 50%; z-index: 1; border-right: 2px solid var(--gl-border-strong); overflow: hidden; background: #0a0e13; pointer-events: none; }
+.gl-whatif__pane[hidden] { display: none; }
+.gl-whatif__pane-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.gl-whatif__tag { position: absolute; z-index: 4; bottom: 8px; max-width: calc(50% - 16px); padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; background: rgba(10, 14, 19, 0.84); border: 1px solid var(--gl-border-strong); color: var(--gl-fg); }
+.gl-whatif__tag[hidden] { display: none; }
+.gl-whatif__tag--a { left: 8px; max-width: calc(100% - 16px); border-color: #9887ef; color: #d6ccff; }
+.gl-whatif__tag--b { left: calc(50% + 8px); border-color: var(--gl-accent-line); color: var(--gl-accent); }
+.gl-app.is-mobile .gl-whatif__tag { white-space: normal; border-radius: 10px; font-size: 10.5px; bottom: calc(8px + var(--gl-stage-cover-b, 0px)); }
+/* in split view each half carries its own result tag: the phone's single result badge would sit across both */
+.gl-whatif--split > .gl-stage__badge { display: none; }

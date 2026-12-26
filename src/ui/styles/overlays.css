@@ -1,0 +1,32 @@
+/* GRIDIRON LAB - film-study overlays: the overlay menu's presets and colour legend (src/ui/overlayMenu.js).
+   Scoped under .gl-overlays (the menu container). Canvas colours live in features/overlays/catalog.js PALETTE. */
+
+.gl-overlays .gl-overlays__preset { border-style: dashed; }
+.gl-overlays .gl-overlays__preset.is-active { border-style: solid; }
+
+.gl-overlays .gl-overlays__legend-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  min-height: var(--gl-ctl); padding: 0 10px; font: inherit; font-size: var(--gl-fs-sm); font-weight: 600;
+  color: var(--gl-fg-2); background: var(--gl-surface-2); border: 1px solid var(--gl-border);
+  border-radius: var(--gl-radius-sm); cursor: pointer; text-align: left;
+}
+.gl-overlays .gl-overlays__legend-btn::after { content: '+'; font-family: var(--gl-mono); color: var(--gl-muted); }
+.gl-overlays .gl-overlays__legend-btn.is-open::after { content: '-'; }
+.gl-overlays .gl-overlays__legend-btn:hover { background: var(--gl-surface-3); color: var(--gl-fg); }
+.gl-app.is-mobile .gl-overlays .gl-overlays__legend-btn { min-height: var(--gl-hit); }
+
+.gl-overlays .gl-overlays__legend { display: flex; flex-direction: column; gap: 10px; padding: 2px 2px 4px; }
+.gl-overlays .gl-overlays__legend[hidden] { display: none; }
+.gl-overlays .gl-overlays__entry.is-idle { opacity: 0.6; }
+.gl-overlays .gl-overlays__name { font-size: var(--gl-fs-sm); font-weight: 700; color: var(--gl-fg); }
+.gl-overlays .gl-overlays__about, .gl-overlays .gl-overlays__hint { margin: 2px 0 4px; font-size: var(--gl-fs-xs); line-height: 1.4; color: var(--gl-muted); }
+.gl-overlays .gl-overlays__keys { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--gl-fs-xs); line-height: 1.35; color: var(--gl-fg-2); }
+.gl-overlays .gl-overlays__keys li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+
+/* Swatches take the entry's colour from an inline `color`, so they always match the canvas palette. */
+.gl-overlays .gl-overlays__swatch { flex: none; width: 18px; height: 12px; margin-top: 2px; box-sizing: border-box; }
+.gl-overlays .gl-overlays__swatch--line { height: 0; margin-top: 7px; border-top: 3px solid currentColor; border-radius: 2px; }
+.gl-overlays .gl-overlays__swatch--dash { height: 0; margin-top: 7px; border-top: 2px dashed currentColor; }
+.gl-overlays .gl-overlays__swatch--ring { width: 12px; margin-left: 3px; margin-right: 3px; border: 2px solid currentColor; border-radius: 50%; }
+.gl-overlays .gl-overlays__swatch--fill { background: currentColor; opacity: 0.55; border-radius: 3px; }
+.gl-overlays .gl-overlays__swatch--dot { width: 10px; height: 10px; margin: 3px 4px 0; background: currentColor; border-radius: 50%; }
